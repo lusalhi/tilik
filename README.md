@@ -106,19 +106,6 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 
 Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder.
 
-<details>
-<summary>Coming from version 0.3 or older?</summary>
-
-<br>
-
-Older versions kept uploads in SQLite. Tilik copies them to DuckDB the first time you open version 0.4, and your questions and dashboards keep working.
-
-SQL questions you wrote yourself are run on both copies first. If one gives a different result on DuckDB, it stays on the old copy, which then appears as "My files (before version 0.4)". To move such a question, open it, choose "My files" as the database and adjust the SQL.
-
-The old file, `berkas-saya.db`, stays in the data folder as a backup. You can delete it if "My files (before version 0.4)" is not in your list.
-
-</details>
-
 ## Privacy and security
 
 - **Local only.** Tilik listens on `127.0.0.1`, so other computers cannot reach it. It also refuses requests that do not come from its own page.
