@@ -142,7 +142,7 @@ textarea.input { height: auto; padding: 8px 11px; resize: vertical; line-height:
 .result .problem { margin: 16px; } .tile .problem { margin: 0; padding: 10px; font-size: 13px; }
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--ink-2); padding: 30px; height: 100%; min-height: 60px; } .loading > * { animation: late .3s .25s both; } .loading .spin { animation: spin .7s linear infinite, late .3s .25s both; } @keyframes late { from { opacity: 0; } }
 .making { display: flex; align-items: center; gap: 10px; margin-top: 22px; padding: 14px 16px; border-radius: 12px; background: var(--wash); font-weight: 600; } .making .spin { color: var(--ink-2); }
-.note { display: flex; gap: 8px; font-size: 13px; color: var(--ink-2); } .note .icon { margin-top: 2px; } .note.good { color: var(--good); font-weight: 600; }
+.note { display: flex; gap: 8px; font-size: 13px; color: var(--ink-2); } .note .icon { margin-top: 2px; } .note.good { color: var(--good); font-weight: 600; } .page > .note { margin-bottom: 16px; }
 .offline { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: color-mix(in srgb, var(--page) 88%, transparent); backdrop-filter: blur(5px); text-align: center; padding: 20px; } .offline > div { max-width: 400px; display: flex; flex-direction: column; align-items: center; gap: 6px; } .offline h2 { font-size: 21px; } .offline p { color: var(--ink-2); text-wrap: pretty; }
 
 /* Bilah atas */
