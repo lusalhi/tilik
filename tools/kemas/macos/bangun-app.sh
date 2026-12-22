@@ -6,6 +6,7 @@ hasil=$(mkdir -p "$1" && cd "$1" && pwd)
 cd "$(dirname "$0")/../../.."
 sini="$PWD/tools/kemas/macos"
 export MACOSX_DEPLOYMENT_TARGET=11.0
+export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$sini/perangkai.sh" CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$sini/perangkai.sh"
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo zigbuild --release --locked --target "$t" --target-dir "$hasil"
 done
