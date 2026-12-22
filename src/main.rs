@@ -13,6 +13,7 @@ mod starter;
 mod store;
 mod sync;
 mod types;
+mod upgrade;
 mod window;
 
 use crate::types::{Fail, Res};
@@ -176,6 +177,7 @@ fn start(a: Args) -> Res<()> {
     }
     let _ = std::fs::remove_file(&port_file);
     let app = Arc::new(app::App::new(store::Store::open(&dir.join("tilik.db"))?, dir.clone()));
+    upgrade::settle(&app)?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let l = rt.block_on(listen(a.port))?;
     let port = l.local_addr()?.port();
@@ -197,6 +199,13 @@ fn start(a: Args) -> Res<()> {
             app.preparing.store(false, Ordering::Relaxed);
         });
     }
+    let up = app.clone();
+    rt.spawn(async move {
+        let _turn = up.uploads.lock().await;
+        if let Err(e) = upgrade::run(&up).await {
+            eprintln!("  Uploaded files are still in the old format: {e}");
+        }
+    });
     for s in app.store.sources()?.iter().filter(|s| s.kind != "sample" && s.status == "new") {
         app.sync_later(s.id);
     }

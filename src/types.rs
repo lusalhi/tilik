@@ -196,6 +196,11 @@ impl From<rusqlite::Error> for Fail {
         Fail { status: 500, message: "Tilik's storage has a problem.".into(), detail: Some(e.to_string()) }
     }
 }
+impl From<duckdb::Error> for Fail {
+    fn from(e: duckdb::Error) -> Fail {
+        Fail { status: 500, message: "The DuckDB file has a problem.".into(), detail: Some(e.to_string()) }
+    }
+}
 impl From<serde_json::Error> for Fail {
     fn from(e: serde_json::Error) -> Fail {
         Fail::with("The data format isn't recognized.", e)

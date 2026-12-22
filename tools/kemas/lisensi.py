@@ -38,6 +38,8 @@ with open(os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt"), "w", encoding="utf-8")
         o.write("\nThese libraries do not ship a license file in their package, so only the license type is listed:\n" + "".join(f"  - {k}\n" for k in kurang))
     for s, n in sorted(teks.values(), key=lambda v: v[1][0]):
         o.write("\n" + "=" * 78 + "\n" + "".join(f"{x}\n" for x in sorted(set(n))) + "-" * 78 + "\n\n" + s + "\n")
+    # DuckDB membawa pustaka lain di dalam kodenya. Kalau DuckDB dinaikkan, berkas ini ikut diperbarui.
+    o.write("\n" + "=" * 78 + "\nInside DuckDB\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/duckdb-licenses.txt"), encoding="utf-8").read())
     o.write("\n" + "=" * 78 + "\nWebView2Loader.dll 1.0.3800.47 (Windows only)\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/webview2-loader/LICENSE.txt"), encoding="utf-8").read())
     o.write("\n" + "=" * 78 + "\nWeb interface libraries, fonts, and icons\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "web/vendor/LICENSES.txt"), encoding="utf-8").read())
 print(len(pakai) - 1, "pustaka,", len(teks), "teks lisensi,", len(kurang), "tanpa berkas")

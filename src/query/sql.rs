@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Dialect {
     Sqlite,
+    Duckdb,
     Postgres,
     Mysql,
 }
@@ -107,6 +108,11 @@ pub enum WeekStart {
 }
 
 impl Dialect {
+    /// Database yang membedakan tipe dengan ketat: benar dan salah bukan 1 dan 0, dan angka bukan teks.
+    pub fn strict(self) -> bool {
+        matches!(self, Dialect::Postgres | Dialect::Duckdb)
+    }
+
     pub fn ident(self, name: &str) -> String {
         match self {
             Dialect::Mysql => format!("`{}`", name.replace('`', "``")),
@@ -148,7 +154,7 @@ impl Dialect {
                 "year" => w("date(", ", 'start of year')"),
                 _ => return None,
             },
-            Dialect::Postgres => match unit {
+            Dialect::Postgres | Dialect::Duckdb => match unit {
                 "minute" | "hour" => w(&format!("date_trunc('{unit}', "), ")"),
                 "day" => w("CAST(", " AS date)"),
                 "week" => match week {
@@ -207,7 +213,7 @@ impl Dialect {
                 "year_num" => w("CAST(strftime('%Y', ", ") AS INTEGER)"),
                 _ => return None,
             },
-            Dialect::Postgres => {
+            Dialect::Postgres | Dialect::Duckdb => {
                 let p = match part {
                     "minute_of_hour" => "minute",
                     "hour_of_day" => "hour",
@@ -241,8 +247,8 @@ impl Dialect {
             (Dialect::Sqlite, "epoch_ms") => {
                 s.add("datetime(").sql(x).add(" / 1000, 'unixepoch', 'localtime')")
             }
-            (Dialect::Postgres, "epoch_s") => s.add("to_timestamp(").sql(x).add(")"),
-            (Dialect::Postgres, "epoch_ms") => s.add("to_timestamp(").sql(x).add(" / 1000.0)"),
+            (Dialect::Postgres | Dialect::Duckdb, "epoch_s") => s.add("to_timestamp(").sql(x).add(")"),
+            (Dialect::Postgres | Dialect::Duckdb, "epoch_ms") => s.add("to_timestamp(").sql(x).add(" / 1000.0)"),
             (Dialect::Mysql, "epoch_s") => s.add("FROM_UNIXTIME(").sql(x).add(")"),
             (Dialect::Mysql, "epoch_ms") => s.add("FROM_UNIXTIME(").sql(x).add(" / 1000)"),
             _ => return None,
@@ -261,6 +267,7 @@ impl Dialect {
         let (pre, post) = match self {
             Dialect::Sqlite => ("CAST(", " AS REAL)"),
             Dialect::Postgres => ("CAST(", " AS DOUBLE PRECISION)"),
+            Dialect::Duckdb => ("CAST(", " AS DOUBLE)"),
             Dialect::Mysql => ("(", " + 0e0)"),
         };
         let mut s = Sql::raw(pre);
@@ -273,7 +280,7 @@ impl Dialect {
         let mut s = Sql::new();
         let not = if negate { " NOT" } else { "" };
         match self {
-            Dialect::Postgres => {
+            Dialect::Postgres | Dialect::Duckdb => {
                 s.sql(x).add(&format!("{not} ILIKE ")).val(pattern).add(" ESCAPE '!'");
             }
             Dialect::Sqlite => {

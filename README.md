@@ -31,7 +31,7 @@ Most analytics tools are servers. Someone has to host them, create accounts and 
 Tilik is a single program that opens in its own window. There is no server to set up, no account, and no Java, Node or Docker to install. Your data stays where it is.
 
 > [!NOTE]
-> Tilik is at version 0.3 and still young, so back up your data folder before you update. It is developed and tested on Linux. The Windows and macOS packages have not been tested on real machines yet, and reports from people who try them are very welcome.
+> Tilik is at version 0.4 and still young, so back up your data folder before you update. It is developed and tested on Linux. The Windows and macOS packages have not been tested on real machines yet, and reports from people who try them are very welcome.
 
 ## Install
 
@@ -100,10 +100,24 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 | PostgreSQL | Tested with version 16 |
 | MySQL and MariaDB | Tested with MariaDB 10.11 |
 | SQLite | Any database file on your computer |
+| DuckDB | Any database file up to DuckDB 2.0. Queries can only read the file itself, so views that load other files don't work |
 | CSV, TSV and text files | Up to 300 MB per upload |
 | Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per upload |
 
-Uploaded files are copied into a local SQLite database in Tilik's data folder.
+Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder.
+
+<details>
+<summary>Coming from version 0.3 or older?</summary>
+
+<br>
+
+Older versions kept uploads in SQLite. Tilik copies them to DuckDB the first time you open version 0.4, and your questions and dashboards keep working.
+
+SQL questions you wrote yourself are run on both copies first. If one gives a different result on DuckDB, it stays on the old copy, which then appears as "My files (before version 0.4)". To move such a question, open it, choose "My files" as the database and adjust the SQL.
+
+The old file, `berkas-saya.db`, stays in the data folder as a backup. You can delete it if "My files (before version 0.4)" is not in your list.
+
+</details>
 
 ## Privacy and security
 
@@ -140,7 +154,7 @@ tilik [options]
 
 ## Build from source
 
-You need a recent stable [Rust](https://rustup.rs) and a C compiler. Tilik is currently built with Rust 1.97.
+You need a recent stable [Rust](https://rustup.rs) and a C++ compiler. Tilik is currently built with Rust 1.97. The first build takes several minutes, because DuckDB is compiled along with it.
 
 ```bash
 git clone https://github.com/lusalhi/tilik.git
@@ -162,7 +176,7 @@ cargo test
 | --- | --- |
 | `src/` | The engine: web API (axum), import, export and storage |
 | `src/query/` | Turns questions and formulas into SQL |
-| `src/drivers/` | PostgreSQL, MySQL and SQLite connections |
+| `src/drivers/` | PostgreSQL, MySQL, SQLite and DuckDB connections |
 | `src/window/` | The app window for Linux, Windows and macOS |
 | `web/` | The interface: Preact and htm as plain ES modules, with no build step |
 | `vendor/` | WebView2 bindings and loader for Windows |
@@ -178,7 +192,7 @@ All three packages can be built on Linux.
 
 | Package | Needs |
 | --- | --- |
-| Windows | `mingw-w64` |
+| Windows | `mingw-w64`, including `g++-mingw-w64-x86-64-posix` |
 | Linux | `cargo-zigbuild` |
 | macOS | `cargo-zigbuild` and `rcodesign` |
 

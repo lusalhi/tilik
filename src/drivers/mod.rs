@@ -1,5 +1,6 @@
 //! Sambungan ke database sumber. Semua kueri berjalan sebagai kueri baca dan
 //! hasilnya dialirkan sedikit demi sedikit lewat saluran.
+pub mod duck;
 pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
@@ -91,6 +92,7 @@ pub struct RawCol {
 
 pub enum Engine {
     Sqlite(sqlite::Db),
+    Duckdb(duck::Db),
     Postgres(postgres::Db),
     Mysql(mysql::Db),
 }
@@ -99,6 +101,7 @@ impl Engine {
     pub fn new(d: Dialect, spec: &ConnSpec) -> Engine {
         match d {
             Dialect::Sqlite => Engine::Sqlite(sqlite::Db::new(spec)),
+            Dialect::Duckdb => Engine::Duckdb(duck::Db::new(spec)),
             Dialect::Postgres => Engine::Postgres(postgres::Db::new(spec)),
             Dialect::Mysql => Engine::Mysql(mysql::Db::new(spec)),
         }
@@ -106,6 +109,7 @@ impl Engine {
     async fn run(&self, job: Job, tx: Tx) -> Res<bool> {
         match self {
             Engine::Sqlite(d) => d.run(job, tx).await,
+            Engine::Duckdb(d) => d.run(job, tx).await,
             Engine::Postgres(d) => d.run(job, tx).await,
             Engine::Mysql(d) => d.run(job, tx).await,
         }
@@ -115,6 +119,7 @@ impl Engine {
         let f = async {
             match self {
                 Engine::Sqlite(d) => d.ping().await,
+                Engine::Duckdb(d) => d.ping().await,
                 Engine::Postgres(d) => d.ping().await,
                 Engine::Mysql(d) => d.ping().await,
             }
@@ -124,6 +129,7 @@ impl Engine {
     pub async fn describe(&self) -> Res<Vec<RawTable>> {
         match self {
             Engine::Sqlite(d) => d.describe().await,
+            Engine::Duckdb(d) => d.describe().await,
             Engine::Postgres(d) => d.describe().await,
             Engine::Mysql(d) => d.describe().await,
         }

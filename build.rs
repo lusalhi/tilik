@@ -13,6 +13,9 @@ fn main() {
     if target != "windows" {
         return;
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        single_file();
+    }
     let mut r = winresource::WindowsResource::new();
     r.set_icon("assets/tilik.ico")
         .set("ProductName", "Tilik")
@@ -31,4 +34,24 @@ fn main() {
 </assembly>"#,
         );
     r.compile().expect("could not embed the Windows icon, make sure windres is installed");
+}
+
+/// DuckDB ditulis dengan C++. Pustaka C++ dari mingw ditaruh di folder tersendiri tanpa versi DLL-nya,
+/// supaya ikut masuk ke tilik.exe dan pengguna tidak butuh berkas tambahan.
+fn single_file() {
+    println!("cargo:rerun-if-env-changed=CXX_x86_64_pc_windows_gnu");
+    let host = std::env::var("HOST").unwrap_or_default();
+    let cxx = std::env::var("CXX_x86_64_pc_windows_gnu").unwrap_or_else(|_| if host.contains("windows") { "g++" } else { "x86_64-w64-mingw32-g++" }.into());
+    let to = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("static");
+    std::fs::create_dir_all(&to).expect("could not create the folder for static libraries");
+    for lib in ["libstdc++.a", "libpthread.a", "libwinpthread.a"] {
+        let found = std::process::Command::new(&cxx).arg(format!("-print-file-name={lib}")).output().ok().map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()));
+        match found.filter(|p| p.is_file()) {
+            Some(p) => {
+                std::fs::copy(p, to.join(lib)).expect("could not copy a static library");
+            }
+            None => println!("cargo:warning={lib} was not found, so tilik.exe may need extra DLL files"),
+        }
+    }
+    println!("cargo:rustc-link-search=native={}", to.display());
 }

@@ -1,8 +1,10 @@
-//! Baca CSV dan Excel, tebak tipe tiap kolom, lalu simpan sebagai tabel SQLite.
+//! Baca CSV dan Excel, tebak tipe tiap kolom, lalu simpan sebagai tabel DuckDB.
+use crate::drivers::duck;
 use crate::types::{Fail, Res};
 use calamine::{Data, Reader, open_workbook_auto_from_rs};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
-use rusqlite::{Connection, types::Value as Sq};
+use duckdb::types::{TimeUnit, Value as Duck};
+use duckdb::{Connection, appender_params_from_iter};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -192,7 +194,7 @@ fn show(c: &Cell) -> String {
         Cell::Text(s) => s.clone(),
         Cell::Int(n) => n.to_string(),
         Cell::Num(n) => n.to_string(),
-        Cell::Bool(b) => if *b { "ya" } else { "tidak" }.into(),
+        Cell::Bool(b) => if *b { "yes" } else { "no" }.into(),
         Cell::Moment(t) if t.time() == NaiveTime::MIN => t.format("%Y-%m-%d").to_string(),
         Cell::Moment(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
     }
@@ -415,6 +417,87 @@ pub enum Mode {
     Append,
 }
 
+/// Tipe kolom di berkas unggahan.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Form {
+    Bool,
+    Int,
+    Num,
+    Date,
+    Moment,
+    Text,
+}
+
+impl Form {
+    pub fn sql(self) -> &'static str {
+        match self {
+            Form::Bool => "BOOLEAN",
+            Form::Int => "BIGINT",
+            Form::Num => "DOUBLE",
+            Form::Date => "DATE",
+            Form::Moment => "TIMESTAMP",
+            Form::Text => "VARCHAR",
+        }
+    }
+
+    fn parse(sql: &str) -> Form {
+        [Form::Bool, Form::Int, Form::Num, Form::Date, Form::Moment].into_iter().find(|f| f.sql() == sql).unwrap_or(Form::Text)
+    }
+
+    /// Tipe tersempit yang bisa memuat keduanya tanpa mengubah isi.
+    fn with(self, other: Form) -> Form {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Form::Int, Form::Num) | (Form::Num, Form::Int) => Form::Num,
+            (Form::Date, Form::Moment) | (Form::Moment, Form::Date) => Form::Moment,
+            _ => Form::Text,
+        }
+    }
+
+    pub fn fit<'a>(self, cells: impl Iterator<Item = &'a Cell>) -> Form {
+        cells.fold(self, |f, c| match c {
+            Cell::Empty => f,
+            Cell::Text(_) => Form::Text,
+            Cell::Int(_) => f.with(Form::Int),
+            Cell::Num(_) => f.with(Form::Num),
+            Cell::Bool(_) => f.with(Form::Bool),
+            Cell::Moment(m) => f.with(if m.time() == NaiveTime::MIN { Form::Date } else { Form::Moment }),
+        })
+    }
+}
+
+fn value(c: &Cell, f: Form) -> Duck {
+    match (c, f) {
+        (Cell::Empty, _) => Duck::Null,
+        (Cell::Bool(b), Form::Bool) => Duck::Boolean(*b),
+        (Cell::Int(n), Form::Int) => Duck::BigInt(*n),
+        (Cell::Int(n), Form::Num) => Duck::Double(*n as f64),
+        (Cell::Num(n), Form::Num) => Duck::Double(*n),
+        (Cell::Moment(m), Form::Date) => Duck::Date32(m.date().signed_duration_since(NaiveDate::default()).num_days() as i32),
+        (Cell::Moment(m), Form::Moment) => Duck::Timestamp(TimeUnit::Microsecond, m.and_utc().timestamp_micros()),
+        (c, _) => Duck::Text(show(c)),
+    }
+}
+
+pub fn quote(n: &str) -> String {
+    format!("\"{}\"", n.replace('"', "\"\""))
+}
+
+/// Buat tabel baru yang kosong.
+pub fn create(c: &Connection, name: &str, cols: &[(String, Form)]) -> Res<()> {
+    let defs: Vec<String> = cols.iter().map(|(n, f)| format!("{} {}", quote(n), f.sql())).collect();
+    Ok(c.execute_batch(&format!("CREATE TABLE {} ({})", quote(name), defs.join(", ")))?)
+}
+
+/// Tambahkan baris ke tabel. Urutan dan jumlah isinya harus sama dengan kolom tabelnya.
+pub fn fill(c: &Connection, name: &str, forms: &[Form], rows: impl Iterator<Item = Res<Vec<Cell>>>) -> Res<()> {
+    let mut to = c.appender(name)?;
+    for r in rows {
+        to.append_row(appender_params_from_iter(r?.iter().zip(forms).map(|(c, f)| value(c, *f)).collect::<Vec<_>>()))?;
+    }
+    Ok(to.flush()?)
+}
+
 /// Simpan lembar sebagai tabel. Semua atau tidak sama sekali.
 pub fn store(path: &Path, s: &Sheet, picks: &[ColPick], want: &str, mode: Mode) -> Res<String> {
     if picks.len() != s.head.len() {
@@ -424,74 +507,75 @@ pub fn store(path: &Path, s: &Sheet, picks: &[ColPick], want: &str, mode: Mode) 
     if cols.is_empty() {
         return Err(Fail::new("Pick at least one column."));
     }
-    let q = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
-    let mut c = Connection::open(path)?;
-    let t = c.transaction()?;
-    let exists = |n: &str| t.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE name = ?1 COLLATE NOCASE", [n], |r| r.get::<_, bool>(0));
-    let mut name = if mode == Mode::New { slug(want) } else { want.to_string() };
-    if mode == Mode::New {
-        let base = name.clone();
-        let mut i = 2;
-        while exists(&name)? {
-            name = format!("{base}_{i}");
-            i += 1;
-        }
-    } else if !exists(&name)? {
-        return Err(Fail::not_found("The target table"));
-    }
     let mut used = HashSet::new();
     let names: Vec<String> = cols.iter().map(|i| crate::query::compile::unique(&mut used, &picks[*i].name)).collect();
-    if mode == Mode::Append {
-        let mut st = t.prepare(&format!("SELECT name FROM pragma_table_info({})", q(&name).replace('"', "'")))?;
-        let have: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        if let Some(n) = names.iter().find(|n| !have.iter().any(|h| h.eq_ignore_ascii_case(n))) {
+    let cell = |r: &[Cell], i: usize| convert(&r[i], picks[i].kind).unwrap_or(Cell::Empty);
+    // Mulai dari tipe yang dipilih, lalu diperlebar kalau isinya butuh, misalnya bilangan bulat jadi pecahan.
+    let form = |i: usize, start: Form| s.rows.iter().fold(start, |f, r| f.fit(std::iter::once(&cell(r, i))));
+    duck::write(path, |c| {
+        let exists = |n: &str| c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE lower(table_name) = lower(?)", [n], |r| r.get::<_, bool>(0));
+        let mut name = if mode == Mode::New { slug(want) } else { want.to_string() };
+        if mode == Mode::New {
+            let base = name.clone();
+            let mut i = 2;
+            while exists(&name)? {
+                name = format!("{base}_{i}");
+                i += 1;
+            }
+        } else if !exists(&name)? {
+            return Err(Fail::not_found("The target table"));
+        }
+        if mode != Mode::Append {
+            if mode == Mode::Replace {
+                c.execute_batch(&format!("DROP TABLE {}", quote(&name)))?;
+            }
+            let forms: Vec<Form> = cols
+                .iter()
+                .map(|i| {
+                    let start = match picks[*i].kind {
+                        Kind::Text | Kind::Skip => Form::Text,
+                        Kind::Bool => Form::Bool,
+                        Kind::Number | Kind::NumberDot | Kind::NumberComma => Form::Int,
+                        Kind::Date | Kind::DateDmy | Kind::DateMdy => Form::Date,
+                    };
+                    form(*i, start)
+                })
+                .collect();
+            create(c, &name, &names.into_iter().zip(forms.iter().copied()).collect::<Vec<_>>())?;
+            fill(c, &name, &forms, s.rows.iter().map(|r| Ok(cols.iter().map(|i| cell(r, *i)).collect())))?;
+            return Ok(name);
+        }
+        let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
+        let have: Vec<(String, String)> = st.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        if let Some(n) = names.iter().find(|n| !have.iter().any(|h| h.0.eq_ignore_ascii_case(n))) {
             return Err(Fail::new(format!("Column \"{n}\" doesn't exist in the target table. Match the column headings, or choose to replace the contents.")));
         }
-    } else {
-        if mode == Mode::Replace {
-            t.execute(&format!("DROP TABLE {}", q(&name)), [])?;
-        }
-        let defs: Vec<String> = cols
-            .iter()
-            .zip(&names)
-            .map(|(i, n)| {
-                let k = picks[*i].kind;
-                let part = |f: &dyn Fn(&Cell) -> bool| s.rows.iter().filter_map(|r| convert(&r[*i], k)).any(|c| f(&c));
-                let ty = match k {
-                    Kind::Text | Kind::Skip => "TEXT",
-                    Kind::Bool => "BOOLEAN",
-                    Kind::Number | Kind::NumberDot | Kind::NumberComma => if part(&|c| matches!(c, Cell::Num(_))) { "REAL" } else { "INTEGER" },
-                    _ => if part(&|c| matches!(c, Cell::Moment(m) if m.time() != NaiveTime::MIN)) { "DATETIME" } else { "DATE" },
+        // Isi baru yang tidak muat di tipe lama membuat kolomnya diperlebar, bukan ditolak.
+        let mut forms = vec![];
+        let mut from = vec![];
+        for (h, ty) in &have {
+            let old = Form::parse(ty);
+            let i = names.iter().position(|n| n.eq_ignore_ascii_case(h)).map(|k| cols[k]);
+            let new = i.map_or(old, |i| form(i, old));
+            if new != old {
+                let q = quote(h);
+                let kept = match (old, new) {
+                    (Form::Num, Form::Text) => format!("regexp_replace(CAST({q} AS VARCHAR), '\\.0$', '')"),
+                    (Form::Bool, Form::Text) => format!("CASE WHEN {q} THEN 'yes' WHEN NOT {q} THEN 'no' END"),
+                    _ => format!("CAST({q} AS {})", new.sql()),
                 };
-                format!("{} {ty}", q(n))
-            })
-            .collect();
-        t.execute(&format!("CREATE TABLE {} ({})", q(&name), defs.join(", ")), [])?;
-    }
-    {
-        let marks = vec!["?"; cols.len()].join(", ");
-        let list: Vec<String> = names.iter().map(|n| q(n)).collect();
-        let timed: Vec<bool> = cols.iter().map(|i| s.rows.iter().filter_map(|r| convert(&r[*i], picks[*i].kind)).any(|c| matches!(c, Cell::Moment(m) if m.time() != NaiveTime::MIN))).collect();
-        let mut st = t.prepare(&format!("INSERT INTO {} ({}) VALUES ({marks})", q(&name), list.join(", ")))?;
-        for r in &s.rows {
-            let vals = cols.iter().zip(&timed).map(|(i, timed)| match convert(&r[*i], picks[*i].kind) {
-                None | Some(Cell::Empty) => Sq::Null,
-                Some(Cell::Text(x)) => Sq::Text(x),
-                Some(Cell::Int(n)) => Sq::Integer(n),
-                Some(Cell::Num(n)) => Sq::Real(n),
-                Some(Cell::Bool(b)) => Sq::Integer(b as i64),
-                Some(Cell::Moment(m)) => Sq::Text(m.format(if *timed { "%Y-%m-%d %H:%M:%S" } else { "%Y-%m-%d" }).to_string()),
-            });
-            st.execute(rusqlite::params_from_iter(vals))?;
+                c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {q} TYPE {} USING {kept}", quote(&name), new.sql()))?;
+            }
+            forms.push(new);
+            from.push(i);
         }
-    }
-    t.commit()?;
-    Ok(name)
+        fill(c, &name, &forms, s.rows.iter().map(|r| Ok(from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, i))).collect())))?;
+        Ok(name)
+    })
 }
 
 pub fn drop_table(path: &Path, name: &str) -> Res<()> {
-    Connection::open(path)?.execute(&format!("DROP TABLE IF EXISTS \"{}\"", name.replace('"', "\"\"")), [])?;
-    Ok(())
+    duck::write(path, |c| Ok(c.execute_batch(&format!("DROP TABLE IF EXISTS {}", quote(name)))?))
 }
 
 #[cfg(test)]
@@ -547,17 +631,45 @@ mod tests {
     fn tables_can_be_created_replaced_and_extended() {
         let dir = std::env::temp_dir().join(format!("tilik-import-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("u.db");
+        let db = dir.join("u.duckdb");
         let (s, p) = one("Tanggal,Kota \"A\",Total\n2024-01-01,Solo,10\n2024-01-02,,2.5\n");
         let picks: Vec<ColPick> = p.iter().map(|c| ColPick { name: c.name.clone(), kind: c.kind }).collect();
         assert_eq!(store(&db, &s, &picks, "Data Toko!", Mode::New).unwrap(), "data_toko");
         assert_eq!(store(&db, &s, &picks, "Data Toko!", Mode::New).unwrap(), "data_toko_2");
         store(&db, &s, &picks, "data_toko", Mode::Append).unwrap();
-        let q = |x: &str| -> (i64, f64, i64) { Connection::open(&db).unwrap().query_row(x, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap() };
+        let q = |x: &str| -> (i64, f64, i64) { duck::read(&db, |c| Ok(c.query_row(x, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)).unwrap() };
         assert_eq!(q("SELECT COUNT(*), SUM(Total), COUNT(\"Kota \"\"A\"\"\") FROM data_toko"), (4, 25.0, 2));
         store(&db, &s, &picks, "data_toko", Mode::Replace).unwrap();
         assert_eq!(q("SELECT COUNT(*), SUM(Total), 0 FROM data_toko").0, 2);
         assert!(store(&db, &s, &picks, "tidak_ada", Mode::Append).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn added_rows_widen_the_columns() {
+        let dir = std::env::temp_dir().join(format!("tilik-widen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("u.duckdb");
+        let save = |text: &str, mode| {
+            let (s, p) = one(text);
+            let picks: Vec<ColPick> = p.iter().map(|c| ColPick { name: c.name.clone(), kind: c.kind }).collect();
+            store(&db, &s, &picks, "t", mode).unwrap();
+        };
+        let all = |want: &str| {
+            let got = duck::read(&db, |c| {
+                let types: String = c.query_row("SELECT string_agg(data_type, ' ' ORDER BY ordinal_position) FROM information_schema.columns", [], |r| r.get(0))?;
+                let rows: String = c.query_row("SELECT string_agg(concat_ws('|', n, p, d, b, k), '; ' ORDER BY n) FROM t", [], |r| r.get(0))?;
+                Ok(format!("{types}: {rows}"))
+            });
+            assert_eq!(got.unwrap(), want);
+        };
+        save("n,p,d,b,k\n1,2.5,2024-01-01,ya,7\n2,3,2024-01-02,tidak,8\n", Mode::New);
+        all("BIGINT DOUBLE DATE BOOLEAN BIGINT: 1|2.5|2024-01-01|true|7; 2|3.0|2024-01-02|false|8");
+        // Kolom yang tidak ada di berkas baru dibiarkan kosong, dan urutannya boleh berbeda.
+        save("d,n\n2024-01-03 10:30,3.5\n", Mode::Append);
+        all("DOUBLE DOUBLE TIMESTAMP BOOLEAN BIGINT: 1.0|2.5|2024-01-01 00:00:00|true|7; 2.0|3.0|2024-01-02 00:00:00|false|8; 3.5|2024-01-03 10:30:00");
+        save("n,p,b,k\n4,abc,x,0812\n", Mode::Append);
+        all("DOUBLE VARCHAR TIMESTAMP VARCHAR VARCHAR: 1.0|2.5|2024-01-01 00:00:00|yes|7; 2.0|3|2024-01-02 00:00:00|no|8; 3.5|2024-01-03 10:30:00; 4.0|abc|x|0812");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

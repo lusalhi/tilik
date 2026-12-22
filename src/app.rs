@@ -32,6 +32,8 @@ pub struct App {
     pub dir: PathBuf,
     engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
     pub pending: Mutex<HashMap<String, Pending>>,
+    /// Dipegang selama berkas unggahan diubah atau dipindah.
+    pub uploads: tokio::sync::Mutex<()>,
     pub quit: Notify,
     /// true selama data contoh sedang dibuat, supaya halaman depan tidak mengira datanya kosong.
     pub preparing: AtomicBool,
@@ -68,11 +70,11 @@ pub struct Answer {
 
 impl App {
     pub fn new(store: Store, dir: PathBuf) -> App {
-        App { store, dir, engines: Mutex::default(), pending: Mutex::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+        App { store, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {
-        self.dir.join("berkas-saya.db")
+        self.dir.join("my-files.duckdb")
     }
 
     pub fn engine(&self, id: i64) -> Res<(Dialect, Arc<Engine>)> {
@@ -187,8 +189,8 @@ impl App {
             return Ok(s.id);
         }
         let path = self.uploads_path();
-        rusqlite::Connection::open(&path)?.execute_batch("PRAGMA user_version = 1")?;
+        crate::drivers::duck::write(&path, |_| Ok(()))?;
         let spec = crate::drivers::ConnSpec { path: Some(path.to_string_lossy().into_owned()), ..Default::default() };
-        self.store.add_source("My files", Dialect::Sqlite, &spec, "uploads")
+        self.store.add_source("My files", Dialect::Duckdb, &spec, "uploads")
     }
 }

@@ -86,7 +86,7 @@ export function SqlPane({ n, S, setN, onRun, onStop, busy, handle }) {
   return html`<div class="sqlpane">
     <div class="sqlbar"><${Select} value=${n.db} aria-label="Database" options=${list.map((s) => ({ value: s.id, label: s.name }))} onChange=${(db) => setN((c) => ({ ...c, db }))} /><span class="grow"></span>
       ${busy ? html`<${Btn} icon="x" onClick=${onStop}>Stop<//>` : html`<${Btn} kind="main" icon="play" onClick=${onRun} title="Ctrl+Enter">Run<//>`}</div>
-    <${Editor} value=${n.sql} dialect=${S.source.engine} schema=${dict} handle=${handle} onRun=${onRun} hint="SELECT ..." onChange=${(sql) => setN((c) => ({ ...c, sql }))} />
+    <${Editor} value=${n.sql} dialect=${S.source.engine === "duckdb" ? "postgres" : S.source.engine} schema=${dict} handle=${handle} onRun=${onRun} hint="SELECT ..." onChange=${(sql) => setN((c) => ({ ...c, sql }))} />
   </div>`;
 }
 

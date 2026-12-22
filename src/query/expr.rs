@@ -383,8 +383,8 @@ pub fn compile(e: &E, env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
 
 fn bool_lit(d: Dialect, b: bool) -> &'static str {
     match (d, b) {
-        (Dialect::Postgres, true) => "TRUE",
-        (Dialect::Postgres, false) => "FALSE",
+        (d, true) if d.strict() => "TRUE",
+        (d, false) if d.strict() => "FALSE",
         (_, true) => "1",
         (_, false) => "0",
     }
@@ -479,7 +479,7 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
         o.sql(x).add(")");
         o
     };
-    let text = |x: &Sql| if d == Dialect::Postgres { d.to_text(x) } else { x.clone() };
+    let text = |x: &Sql| if d.strict() { d.to_text(x) } else { x.clone() };
 
     Ok(match name {
         "abs" => {
@@ -707,7 +707,7 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
 }
 
 fn cast_moment(d: Dialect, v: &str, pg: &str) -> Sql {
-    if d == Dialect::Postgres {
+    if d.strict() {
         let mut o = Sql::raw("CAST(");
         o.val(v).add(&format!(" AS {pg})"));
         o
@@ -745,7 +745,7 @@ pub fn aggregate(d: Dialect, name: &str, x: &Sql, t: Ty) -> Res<(Sql, Ty)> {
         "median" => {
             number(t)?;
             match d {
-                Dialect::Sqlite => (wrap("median"), Ty::Float),
+                Dialect::Sqlite | Dialect::Duckdb => (wrap("median"), Ty::Float),
                 Dialect::Postgres => {
                     let mut o = Sql::raw("PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ");
                     o.sql(x).add(")");
@@ -776,7 +776,7 @@ fn date_add(d: Dialect, x: &Sql, t: Ty, n: &Sql, unit: &str) -> (Sql, Ty) {
         Dialect::Sqlite => {
             o.add(if keep_date { "date(" } else { "datetime(" }).sql(x).add(", (").sql(&k).add(&format!(") || ' {base}s')"));
         }
-        Dialect::Postgres => {
+        Dialect::Postgres | Dialect::Duckdb => {
             if keep_date {
                 o.add("CAST(");
             }
@@ -814,7 +814,7 @@ fn date_diff(d: Dialect, a: &Sql, b: &Sql, unit: &str) -> Sql {
                 Dialect::Sqlite => {
                     days.add("CAST(julianday(date(").sql(b).add(")) - julianday(date(").sql(a).add(")) AS INTEGER)");
                 }
-                Dialect::Postgres => {
+                Dialect::Postgres | Dialect::Duckdb => {
                     days.add("(CAST(").sql(b).add(" AS date) - CAST(").sql(a).add(" AS date))");
                 }
                 Dialect::Mysql => {
@@ -822,7 +822,12 @@ fn date_diff(d: Dialect, a: &Sql, b: &Sql, unit: &str) -> Sql {
                 }
             }
             if unit == "week" {
-                o.add("(").sql(&days).add(if d == Dialect::Mysql { " DIV 7)" } else { " / 7)" });
+                o.add("(").sql(&days).add(match d {
+                    Dialect::Mysql => " DIV 7)",
+                    // Di DuckDB garis miring tunggal selalu menghasilkan pecahan.
+                    Dialect::Duckdb => " // 7)",
+                    _ => " / 7)",
+                });
             } else {
                 o = days;
             }
@@ -835,6 +840,9 @@ fn date_diff(d: Dialect, a: &Sql, b: &Sql, unit: &str) -> Sql {
                 }
                 Dialect::Postgres => {
                     o.add("CAST(TRUNC(EXTRACT(EPOCH FROM (CAST(").sql(b).add(" AS timestamp) - CAST(").sql(a).add(&format!(" AS timestamp))) / {secs}) AS bigint)"));
+                }
+                Dialect::Duckdb => {
+                    o.add(&format!("date_sub('{unit}', CAST(")).sql(a).add(" AS timestamp), CAST(").sql(b).add(" AS timestamp))");
                 }
                 Dialect::Mysql => {
                     o.add(&format!("TIMESTAMPDIFF({}, ", unit.to_uppercase())).sql(a).add(", ").sql(b).add(")");

@@ -14,6 +14,8 @@ pub struct Store {
     meta: RwLock<Arc<Meta>>,
 }
 
+/// Naik jadi 2 sejak unggahan disimpan di DuckDB, supaya Tilik lama menolak membukanya dengan pesan yang jelas.
+const VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE setting(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE source(
@@ -222,12 +224,13 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if v > 1 {
+        if v > VERSION {
             return Err(Fail::new("This data was created by a newer version of Tilik. Update Tilik first."));
         }
         if v == 0 {
-            conn.execute_batch(&format!("BEGIN; {SCHEMA} PRAGMA user_version = 1; COMMIT;"))?;
+            conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
         }
+        conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         let s = Store { conn: Mutex::new(conn), meta: RwLock::new(Arc::new(Meta::default())) };
         s.reload_meta()?;
@@ -393,6 +396,20 @@ impl Store {
     }
     pub fn cards_using(&self, source: i64) -> Res<i64> {
         Ok(self.conn().query_row("SELECT COUNT(*) FROM card WHERE source_id = ?1 AND trashed_at IS NULL", [source], |r| r.get(0))?)
+    }
+
+    pub fn cards_of(&self, source: i64) -> Res<Vec<Card>> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT * FROM card WHERE source_id = ?1 ORDER BY id")?;
+        Ok(st.query_map([source], card_row)?.collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
+    }
+    /// Semua tempat yang bisa menyebut nama kolom hasil sebuah pertanyaan: susunan kueri dan tampilan di dashboard.
+    pub fn looks(&self) -> Res<String> {
+        Ok(self.conn().query_row(
+            "SELECT json_group_array(json(x)) FROM (SELECT ask AS x FROM card WHERE json_type(ask, '$.query') IS NOT NULL UNION ALL SELECT opts FROM tile UNION ALL SELECT viz FROM card WHERE json_type(ask, '$.query') IS NOT NULL)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     // Metadata yang disunting pengguna

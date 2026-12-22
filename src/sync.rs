@@ -301,7 +301,7 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
 
     let whole = got.rows.len() < SAMPLE;
     let mut count = whole.then_some(got.rows.len() as i64);
-    if count.is_none() && (t.row_count.is_none() || d == Dialect::Sqlite) {
+    if count.is_none() && (t.row_count.is_none() || matches!(d, Dialect::Sqlite | Dialect::Duckdb)) {
         count = collect(e.clone(), job(format!("SELECT COUNT(*) FROM {from}"), 1, 15)).await.ok().and_then(|r| r.rows.first()?.first()?.as_i64());
     }
 

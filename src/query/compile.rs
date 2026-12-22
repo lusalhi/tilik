@@ -817,8 +817,8 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
                 _ => false,
             };
             return Ok(Sql::raw(match (d, b) {
-                (Dialect::Postgres, true) => "TRUE",
-                (Dialect::Postgres, false) => "FALSE",
+                (d, true) if d.strict() => "TRUE",
+                (d, false) if d.strict() => "FALSE",
                 (_, true) => "1",
                 (_, false) => "0",
             }));

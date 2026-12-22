@@ -7,9 +7,11 @@ import { ColumnPicker } from "./filters.js";
 import { typeIcon, TYPE_NAME, SEMANTIC, askUrl, newQuery } from "./model.js";
 import { go } from "./router.js";
 
-export const ENGINE = { sqlite: "SQLite", postgres: "PostgreSQL", mysql: "MySQL / MariaDB" };
-const kindName = (s) => (s.kind === "sample" ? "Sample data" : s.kind === "uploads" ? "Uploaded files" : ENGINE[s.engine]);
-const srcIcon = (s) => (s.kind === "uploads" ? "sheet" : "database");
+export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB" };
+/** Database yang berupa satu berkas di komputer ini. */
+const FILE = { sqlite: { ext: ".db or .sqlite", name: "store.db" }, duckdb: { ext: ".duckdb or .db", name: "store.duckdb" } };
+const kindName = (s) => (s.kind === "sample" ? "Sample data" : s.kind === "uploads" ? "Uploaded files" : s.kind === "old_uploads" ? "Old copy of uploaded files" : ENGINE[s.engine]);
+const srcIcon = (s) => (s.kind.endsWith("uploads") ? "sheet" : "database");
 const where = (s) => (s.kind !== "user" ? null : s.spec.path || `${s.spec.host || "localhost"}/${s.spec.database || ""}`);
 const browse = (t) => askUrl({ query: newQuery(t.db_id, { table: t.id }) }, {});
 
@@ -60,7 +62,7 @@ export function SourceForm({ s, onClose }) {
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState(null);
   const up = (k) => (v) => { setSpec({ ...spec, [k]: v }); setState(null); };
-  const lite = engine === "sqlite";
+  const lite = FILE[engine];
   const body = () => {
     const x = lite ? { path: (spec.path || "").trim() } : { host: (spec.host || "").trim(), port: spec.port ? Number(spec.port) : null, user: spec.user || "", password: spec.password || (s?.spec.has_password ? undefined : ""), database: (spec.database || "").trim(), ssl: spec.ssl || "auto", ca_path: spec.ca_path || null };
     for (const k of Object.keys(x)) if (x[k] === undefined || x[k] === null) delete x[k];
@@ -87,7 +89,7 @@ export function SourceForm({ s, onClose }) {
     <div class="form" onKeyDown=${(e) => e.key === "Enter" && e.target.tagName === "INPUT" && ready && !busy && save()}>
       ${!s && html`<${Seg} label="Database type" value=${engine} options=${Object.entries(ENGINE).map(([value, label]) => ({ value, label }))} onChange=${(e) => { setEngine(e); setState(null); }} />`}
       <${Field} label="Name" hint="How it appears in Tilik. Optional."><${Input} value=${name} onInput=${setName} placeholder=${lite ? "e.g. Store data" : "e.g. Production"} /><//>
-      ${lite ? html`<${Field} label="File location" hint="Full path of a .db or .sqlite file on this computer."><${Input} class="input mono" autofocus value=${spec.path} onInput=${up("path")} placeholder=${/Win/.test(navigator.platform) ? "C:\\data\\store.db" : "/home/me/store.db"} /><//>`
+      ${lite ? html`<${Field} label="File location" hint=${`Full path of a ${lite.ext} file on this computer.`}><${Input} class="input mono" autofocus value=${spec.path} onInput=${up("path")} placeholder=${(/Win/.test(navigator.platform) ? "C:\\data\\" : /Mac/.test(navigator.platform) ? "/Users/me/" : "/home/me/") + lite.name} /><//>`
         : html`<div class="two wide-l"><${Field} label="Host"><${Input} autofocus value=${spec.host} onInput=${up("host")} placeholder="localhost" /><//><${Field} label="Port"><${Input} type="number" value=${spec.port} onInput=${up("port")} placeholder=${engine === "mysql" ? "3306" : "5432"} /><//></div>
         <${Field} label="Database name"><${Input} value=${spec.database} onInput=${up("database")} /><//>
         <div class="two"><${Field} label="User"><${Input} value=${spec.user} onInput=${up("user")} placeholder=${engine === "mysql" ? "root" : "postgres"} /><//><${Field} label="Password"><${Input} type="password" value=${spec.password} onInput=${up("password")} placeholder=${s?.spec.has_password ? "Unchanged" : ""} autocomplete="new-password" /><//></div>
@@ -109,7 +111,7 @@ export function SourcePage({ id }) {
   const drop = async () => {
     const lib = await get("/api/library").catch(() => []);
     const n = lib.filter((x) => x.kind === "card" && x.source_id === id).length;
-    if (!(await confirm({ title: `Remove "${s.name}"?`, text: `${n ? `${count(n, "question")} using this data will be deleted too. ` : ""}${s.kind === "uploads" ? "Uploaded tables will be removed from Tilik." : "The original database is not touched."}`, yes: "Remove", danger: true }))) return;
+    if (!(await confirm({ title: `Remove "${s.name}"?`, text: `${n ? `${count(n, "question")} using this data will be deleted too. ` : ""}${s.kind.endsWith("uploads") ? "Uploaded tables will be removed from Tilik." : "The original database is not touched."}`, yes: "Remove", danger: true }))) return;
     try { await del(`/api/sources/${id}`); dropSchema(id); await loadSources(); go("/data"); toast(`"${s.name}" removed.`); } catch (e) { failed(e); }
   };
   const w = q.trim().toLowerCase();
@@ -120,6 +122,7 @@ export function SourcePage({ id }) {
     <header class="page-head"><div class="grow"><h1>${s.name}</h1><p class="muted">${kindName(s)}${s.version ? ` \u00b7 ${s.version}` : ""}${where(s) ? ` \u00b7 ${where(s)}` : ""}${s.synced_at ? ` \u00b7 read ${ago(s.synced_at)}` : ""}</p></div>
       ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//><${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>
       <${Menu} items=${[s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
+    ${s.kind === "old_uploads" && html`<${Note}>Uploads now live in "My files". Some SQL questions give a different result there, so they still read this old copy. New uploads are not added here.<//>`}
     ${s.status === "error" && html`<${Problem} error=${{ message: "This database can't be read yet.", detail: s.error }} retry=${sync} />`}
     ${error ? html`<${Problem} error=${error} retry=${again} />` : !S ? html`<${Loading} text=${s.status === "syncing" ? "Reading tables and their contents\u2026" : ""} />` : html`
       ${all.length > 6 && html`<div class="searchbar"><${Icon} n="search" /><input value=${q} placeholder="Search tables" aria-label="Search tables" onInput=${(e) => setQ(e.target.value)} /></div>`}
