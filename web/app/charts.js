@@ -1,0 +1,696 @@
+// Grafik buatan sendiri: satu sumbu, tanda tipis, jarak antar bidang dari warna latar.
+import { html, useState, useMemo, useRef, useEffect, createPortal, useSize, cls } from "./kit.js";
+import { num, axisFormat, brief, short, show, date, part, pieces, stamp, iso, prefs, isTime, isNum, MONTHS } from "./format.js";
+import { Icon } from "./ui.js";
+
+export const COLORS = 8;
+export const color = (slot) => (slot >= 0 && slot < COLORS ? `var(--c${slot + 1})` : "var(--c-rest)");
+
+const pen = document.createElement("canvas").getContext("2d");
+const widths = new Map();
+export function textWidth(s, font = "500 11px 'Plus Jakarta Sans'") {
+  const k = font + s;
+  if (!widths.has(k)) {
+    if (widths.size > 5000) widths.clear();
+    pen.font = font;
+    widths.set(k, pen.measureText(s).width);
+  }
+  return widths.get(k);
+}
+document.fonts?.ready.then(() => widths.clear());
+export function clip(s, max, font) {
+  if (textWidth(s, font) <= max) return s;
+  let lo = 0, hi = s.length;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; textWidth(s.slice(0, m) + "\u2026", font) <= max ? (lo = m) : (hi = m - 1); }
+  return lo ? s.slice(0, lo).trimEnd() + "\u2026" : "";
+}
+
+/** Batas dan garis sumbu dengan angka bulat. whole: isinya hitungan utuh, jadi tidak ada garis 0,5. */
+export function niceScale(lo, hi, want = 5, whole = false) {
+  if (!(hi > lo)) hi = lo + (lo === 0 ? 1 : Math.abs(lo) * 0.2 || 1);
+  const raw = (hi - lo) / Math.max(1, want), mag = 10 ** Math.floor(Math.log10(raw));
+  let step = [1, 2, 2.5, 5, 10].map((s) => s * mag).find((s) => s >= raw * 0.999) || 10 * mag;
+  if (whole && step % 1) step = Math.ceil(step);
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  const ticks = [];
+  for (let i = 0; i <= Math.round((b - a) / step); i++) ticks.push(Number((a + i * step).toPrecision(12)));
+  return { lo: a, hi: b, ticks };
+}
+
+// Menyusun baris hasil menjadi sumbu dan deret
+
+const FIXED = { minute: 6e4, hour: 36e5, day: 864e5, week: 6048e5 };
+const LEAP = { month: 1, quarter: 3, year: 12 };
+export function nextBucket(s, unit) {
+  if (FIXED[unit]) return iso(stamp(s) + FIXED[unit], unit === "hour" || unit === "minute");
+  const p = pieces(s);
+  return iso(Date.UTC(p.y, p.m - 1 + LEAP[unit], 1));
+}
+/** Satuan waktu yang sedang berjalan, jadi angkanya belum lengkap. */
+export const running = (key, unit) => {
+  if (!unit || unit.includes("_of_") || !FIXED[unit] && !LEAP[unit] || key === null) return false;
+  const now = stamp(prefs.now);
+  return stamp(key) <= now && now < stamp(nextBucket(key, unit));
+};
+
+function fillKeys(col, keys) {
+  const b = col.bucket;
+  const has = keys.filter((k) => k !== null), blank = keys.length !== has.length ? [null] : [];
+  if (!has.length) return keys;
+  if (b && !b.includes("_of_")) {
+    const out = [];
+    const end = has[has.length - 1];
+    for (let k = has[0], i = 0; i < 3000; i++, k = nextBucket(k, b)) {
+      out.push(k);
+      if (k >= end) return [...out, ...blank];
+    }
+    return keys;
+  }
+  if (b) {
+    const [lo, hi] = { day_of_week: [1, 7], month_of_year: [1, 12], quarter_of_year: [1, 4] }[b] || [Math.min(...has), Math.max(...has)];
+    let all = Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+    if (b === "day_of_week" && prefs.week_start === "sunday") all = [7, 1, 2, 3, 4, 5, 6];
+    return [...all, ...blank];
+  }
+  if (col.bin_width) {
+    const w = col.bin_width, lo = Number(has[0]), n = Math.round((Number(has[has.length - 1]) - lo) / w);
+    if (n > 400) return keys;
+    return [...Array.from({ length: n + 1 }, (_, i) => Number((lo + i * w).toPrecision(12))), ...blank];
+  }
+  return keys;
+}
+
+const keyOf = (v) => (v === null || v === undefined ? "\u0000" : typeof v + ":" + v);
+const byValue = (a, b) => (a === null ? 1 : b === null ? -1 : typeof a === "number" && typeof b === "number" ? a - b : a < b ? -1 : a > b ? 1 : 0);
+
+/**
+ * res: {cols, rows}; pick: {x, ys, by} nomor kolom; opts: {add(metricIndex), slots, max}.
+ * Hasilnya sumbu X lengkap (celah waktu ikut diisi) dan paling banyak delapan deret.
+ */
+export function shape(res, pick, opts = {}) {
+  const { cols, rows } = res, xc = cols[pick.x];
+  const ordered = xc.bucket || xc.bin_width || isTime(xc.ty) || (isNum(xc.ty) && xc.role !== "raw");
+  const seen = new Map();
+  for (const r of rows) { const k = keyOf(r[pick.x]); if (!seen.has(k)) seen.set(k, r[pick.x]); }
+  let keys = [...seen.values()];
+  if (ordered) keys = fillKeys(xc, keys.sort(byValue));
+  const index = new Map(keys.map((k, i) => [keyOf(k), i]));
+  const make = (key, name, ci, add) => ({ key, name, ci, add, values: Array(keys.length).fill(null), rows: Array(keys.length).fill(-1) });
+  const list = new Map();
+  if (pick.by !== null && pick.by !== undefined) {
+    const bc = cols[pick.by], y = pick.ys[0], add = !!opts.add?.(y);
+    rows.forEach((r, ri) => {
+      const k = keyOf(r[pick.by]);
+      if (!list.has(k)) list.set(k, Object.assign(make(k, r[pick.by] === null ? "(empty)" : show(r[pick.by], bc), y, add), { raw: r[pick.by] }));
+      const s = list.get(k), i = index.get(keyOf(r[pick.x]));
+      s.values[i] = add && s.values[i] !== null ? s.values[i] + Number(r[y] ?? 0) : r[y] === null ? null : Number(r[y]);
+      s.rows[i] = ri;
+    });
+  } else {
+    for (const y of pick.ys) {
+      const s = make("m:" + cols[y].name, cols[y].label, y, !!opts.add?.(y));
+      rows.forEach((r, ri) => {
+        const i = index.get(keyOf(r[pick.x])), v = r[y] === null || r[y] === undefined ? null : Number(r[y]);
+        // Beberapa baris di titik yang sama dijumlahkan, jangan sampai yang terakhir menimpa yang lain.
+        s.values[i] = s.values[i] === null ? v : v === null ? s.values[i] : s.values[i] + v;
+        s.rows[i] = ri;
+      });
+      list.set(s.key, s);
+    }
+  }
+  let series = [...list.values()];
+  const sum = (s) => s.values.reduce((a, v) => a + Math.abs(v || 0), 0);
+  let hidden = 0;
+  const cap = opts.max || COLORS;
+  if (series.length > cap) {
+    const rank = [...series].sort((a, b) => sum(b) - sum(a));
+    const add = series[0].add;
+    const keep = new Set(rank.slice(0, add ? cap - 1 : cap));
+    const rest = series.filter((s) => !keep.has(s));
+    series = series.filter((s) => keep.has(s));
+    if (add) {
+      const o = make("\u0001rest", `Other (${rest.length})`, rest[0].ci, true);
+      for (const s of rest) s.values.forEach((v, i) => { if (v !== null) o.values[i] = (o.values[i] || 0) + v; });
+      o.rest = true;
+      series.push(o);
+    } else hidden = rest.length;
+  }
+  if (ordered) for (const s of series) if (s.add) s.values = s.values.map((v) => v ?? 0);
+  paint(series, opts.slots);
+  return { x: { col: xc, keys, ordered }, series, hidden };
+}
+
+/** Warna menempel ke nama deret, bukan urutannya, supaya tidak berganti saat disaring. */
+export function paint(series, slots = new Map()) {
+  const used = new Set(slots.values());
+  for (const s of series) if (!s.rest && slots.has(s.key)) used.add(slots.get(s.key));
+  for (const s of series) {
+    if (s.rest) { s.slot = -1; continue; }
+    if (!slots.has(s.key)) {
+      let i = 0;
+      const now = new Set(series.map((o) => slots.get(o.key)).filter((n) => n !== undefined));
+      while (i < COLORS && (used.size < COLORS ? used.has(i) : now.has(i))) i++;
+      slots.set(s.key, Math.min(i, COLORS - 1));
+      used.add(slots.get(s.key));
+    }
+    s.slot = slots.get(s.key);
+  }
+}
+
+// Bagian bersama
+
+export function Tip({ at, title, rows, foot }) {
+  const ref = useRef(null);
+  const [p, set] = useState(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    let x = at.x + 14, y = at.y - h - 12;
+    if (x + w > innerWidth - 8) x = at.x - w - 14;
+    if (y < 8) y = at.y + 16;
+    set({ x: Math.max(8, x), y: Math.min(y, innerHeight - h - 8) });
+  }, [at.x, at.y, title, rows.length]);
+  return createPortal(html`<div class="tip" ref=${ref} style=${{ left: p?.x ?? 0, top: p?.y ?? 0, opacity: p ? 1 : 0 }}>
+    ${title && html`<div class="tip-t">${title}</div>`}
+    ${rows.map((r) => html`<div class=${cls("tip-r", r.on && "on")}><i style=${{ background: r.color || "transparent" }}></i><b>${r.value}</b><span>${r.name}</span></div>`)}
+    ${foot && html`<div class="tip-f">${foot}</div>`}
+  </div>`, document.querySelector("dialog[open]:last-of-type") || document.body);
+}
+
+export function Legend({ series, off, onToggle, mark = "box" }) {
+  return html`<div class="legend">${series.map((s) => html`<button type="button" key=${s.key} class=${cls(off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${onToggle ? "Click to hide or show" : undefined} onClick=${() => onToggle?.(s.key)}>
+    <i class=${typeof mark === "function" ? mark(s) : mark} style=${{ background: color(s.slot) }}></i>${s.name}</button>`)}</div>`;
+}
+const useOff = (series) => {
+  const [off, set] = useState(() => new Set());
+  const toggle = (k) => set((o) => {
+    const n = new Set(o);
+    n.has(k) ? n.delete(k) : n.add(k);
+    return series.every((s) => n.has(s.key)) ? new Set() : n;
+  });
+  return [off, toggle];
+};
+
+/** Label sumbu waktu dua tingkat: rincian di atas, tahun atau tanggal di bawah saat berganti. */
+function timeLabel(k, unit) {
+  const p = pieces(k);
+  if (!p) return [String(k), ""];
+  const two = (n) => String(n).padStart(2, "0");
+  switch (unit) {
+    case "year": return [String(p.y), ""];
+    case "quarter": return ["Q" + Math.ceil(p.m / 3), String(p.y)];
+    case "month": return [MONTHS[p.m - 1], String(p.y)];
+    case "hour": case "minute": return [`${two(p.h)}:${two(p.i)}`, `${p.d} ${MONTHS[p.m - 1]}`];
+    default: return [`${p.d} ${MONTHS[p.m - 1]}`, String(p.y)];
+  }
+}
+function pickTimeTicks(keys, unit, gap) {
+  const labels = keys.map((k) => (k === null ? ["(empty)", ""] : timeLabel(k, unit)));
+  const wide = Math.max(...labels.map((l) => Math.max(textWidth(l[0]), l[1] ? textWidth(l[1]) : 0))) + 12;
+  const need = Math.max(1, Math.ceil(wide / gap));
+  let ok;
+  if (unit === "month" && need > 1) {
+    const k = [2, 3, 4, 6, 12, 24, 60, 120].find((n) => n >= need) || need;
+    ok = keys.map((s) => { const p = pieces(s); return p && (p.y * 12 + p.m - 1) % k === 0; });
+  } else if (unit === "quarter" && need > 1) {
+    const k = need <= 2 ? 2 : Math.ceil(need / 4) * 4;
+    ok = keys.map((s) => { const p = pieces(s); return p && (p.y * 4 + (p.m - 1) / 3) % k === 0; });
+  }
+  if (!ok || !ok.some(Boolean)) ok = keys.map((_, i) => i % need === 0);
+  let last = null;
+  return keys.map((_, i) => {
+    if (!ok[i]) return null;
+    const sub = labels[i][1] !== last ? labels[i][1] : "";
+    last = labels[i][1];
+    return [labels[i][0], sub];
+  });
+}
+
+const barPath = (x, y, w, h, r, end) => {
+  if (h <= 0.01 || w <= 0) return "";
+  r = Math.min(r, w / 2, h);
+  if (end === "up") return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
+  if (end === "down") return `M${x} ${y}V${y + h - r}Q${x} ${y + h} ${x + r} ${y + h}H${x + w - r}Q${x + w} ${y + h} ${x + w} ${y + h - r}V${y}Z`;
+  return `M${x} ${y}H${x + w}V${y + h}H${x}Z`;
+};
+
+/** Batang dan garis dalam satu grafik. Kalau satuannya beda, jadi dua panel yang sumbunya sejajar. */
+export function Duo({ model, opts, split, onPick, mini }) {
+  const [pads, setPads] = useState({});
+  const [hot, setHot] = useState(null);
+  const parts = useMemo(() => [{ ...model, series: model.series.slice(0, 1) }, { ...model, series: model.series.slice(1) }], [model]);
+  if (!split) return html`<${Cartesian} model=${model} opts=${opts} onPick=${onPick} mini=${mini} />`;
+  const all = Object.values(pads), l = Math.max(0, ...all.map((p) => p[0])), r = Math.max(0, ...all.map((p) => p[1]));
+  const also = (i, own) => model.series.filter((s) => !own.includes(s.key)).map((s) => ({ color: color(s.slot), name: s.name, value: s.values[i] === null ? "\u2013" : show(s.values[i], opts.cols[s.ci], opts.formats?.[opts.cols[s.ci].name]) }));
+  return html`<div class="duo">${parts.map((m, k) => html`<div class="duo-p" key=${k}>
+    <div class="legend">${m.series.map((s) => html`<span key=${s.key}><i class=${k && model.x.ordered ? "line" : "box"} style=${{ background: color(s.slot) }}></i>${s.name}</span>`)}</div>
+    <${Cartesian} model=${m} mini=${mini} onPick=${onPick} opts=${{ ...opts, type: k && model.x.ordered ? "line" : "bar", stack: "none", goal: k ? null : opts.goal, plain: true, also, hot, setHot, bare: !k, pad: { l, r, set: (a, b) => setPads((o) => (o[k]?.[0] === a && o[k]?.[1] === b ? o : { ...o, [k]: [a, b] })) } }} />
+  </div>`)}</div>`;
+}
+
+/**
+ * Garis, area, batang, dan gabungannya. opts: {type, stack: none|stack|full, labels: auto|all|none,
+ * missing: gap|line, goal: {value, label}, zero, fmt}. Isian pad, hot, also, bare, dan plain dipakai Duo.
+ */
+export function Cartesian({ model, opts, onPick, mini }) {
+  const [box, { w, h }] = useSize();
+  const [own, setOwn] = useState(null);
+  const setAct = (a) => { setOwn(a); opts.setHot?.(a ? a.i : null); };
+  // Panel pasangannya ikut menyorot titik yang sama.
+  const act = own || (opts.hot !== null && opts.hot !== undefined ? { i: opts.hot, s: -1 } : null);
+  const [off, toggle] = useOff(model.series);
+  const { x } = model;
+  const series = model.series.filter((s) => !off.has(s.key));
+  const unit = x.col.bucket && !x.col.bucket.includes("_of_") ? x.col.bucket : null;
+  const n = x.keys.length;
+  const type = opts.type, combo = type === "combo", bars = type === "bar" || combo;
+  const barS = combo ? series.filter((s) => s === model.series[0]) : bars ? series : [], lineS = combo ? series.filter((s) => s !== model.series[0]) : bars ? [] : series;
+  const stack = (type !== "line" && !combo && opts.stack) || "none";
+  const col = (s) => opts.cols[s.ci];
+  const f = (s) => opts.formats?.[col(s).name] || {};
+
+  const stacked = useMemo(() => {
+    if (stack === "none") return null;
+    const up = Array(n).fill(0), down = Array(n).fill(0);
+    const total = Array.from({ length: n }, (_, i) => series.reduce((a, s) => a + Math.abs(s.values[i] || 0), 0));
+    return series.map((s) => s.values.map((v, i) => {
+      if (v === null) return null;
+      const y = stack === "full" ? (total[i] ? v / total[i] : 0) : v;
+      const side = y >= 0 ? up : down, a = side[i];
+      side[i] += y;
+      return [a, side[i]];
+    }));
+  }, [model, off, stack, n]);
+
+  const scale = useMemo(() => {
+    let lo = Infinity, hi = -Infinity;
+    if (stacked) for (const s of stacked) for (const p of s) { if (p) { lo = Math.min(lo, p[0], p[1]); hi = Math.max(hi, p[0], p[1]); } }
+    else for (const s of series) for (const v of s.values) if (v !== null && Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    if (opts.goal && Number.isFinite(opts.goal.value) && stack !== "full") { lo = Math.min(lo, opts.goal.value); hi = Math.max(hi, opts.goal.value); }
+    if (!Number.isFinite(lo)) [lo, hi] = [0, 1];
+    if (stack === "full") return niceScale(Math.min(0, lo), Math.max(hi, 0), 4);
+    // Batang dan area selalu mulai dari nol. Garis boleh tidak kalau rentangnya sempit dan jauh dari nol.
+    if (type !== "line" || opts.zero || (lo >= 0 && lo < hi * 0.6) || (hi <= 0 && hi > lo * 0.6)) { lo = Math.min(0, lo); hi = Math.max(0, hi); }
+    const whole = series.every((s) => s.values.every((v) => v === null || Number.isInteger(v)));
+    return niceScale(lo, hi, Math.max(2, Math.min(6, Math.floor(h / 52))), whole);
+  }, [model, off, stacked, opts.goal?.value, opts.zero, type, h]);
+
+  const main = series[0] || model.series[0];
+  const tick = stack === "full" ? (v) => num(v * 100, { max: 0 }) + "%" : axisFormat(Math.max(Math.abs(scale.lo), Math.abs(scale.hi)), col(main), f(main));
+  const yLabels = scale.ticks.map(tick);
+  const ownL = Math.ceil(Math.max(...yLabels.map((t) => textWidth(t)))) + 12, left = Math.max(ownL, opts.pad?.l || 0);
+  const last = series.map((s) => { let i = n - 1; while (i >= 0 && s.values[i] === null) i--; return i; });
+  const ends = type === "line" && !mini && series.length <= 4 && opts.labels !== "none" ? series.map((s, k) => (last[k] === n - 1 ? brief(s.values[n - 1], col(s), f(s)) : "")) : [];
+  const goal = opts.goal && Number.isFinite(opts.goal.value) && stack !== "full" ? { name: clip(opts.goal.label || "Target", 110, "600 11px 'Plus Jakarta Sans'"), value: brief(opts.goal.value, col(main), f(main)) } : null;
+  const ownR = Math.ceil(Math.max(10, ...[...ends, goal?.name, goal?.value].map((t) => (t ? textWidth(t, "600 11px 'Plus Jakarta Sans'") + 14 : 0)))), right = Math.max(ownR, opts.pad?.r || 0);
+  useEffect(() => { opts.pad?.set(ownL, ownR); }, [ownL, ownR]);
+  const iw = Math.max(10, w - left - right);
+  const band = iw / n;
+  const capRoom = bars && opts.labels !== "none" ? 16 : 8;
+
+  // Label sumbu X
+  const xt = useMemo(() => {
+    if (!w) return { items: [], h: 22 };
+    if (opts.bare) return { items: [], h: 6 };
+    const room = opts.pad ? 0.5 : 0.32;
+    if (unit) {
+      const t = pickTimeTicks(x.keys, unit, band);
+      return { items: t, h: t.some((l) => l?.[1]) ? 36 : 22, two: true };
+    }
+    if (isTime(x.col.ty)) {
+      const t = pickTimeTicks(x.keys, "day", band);
+      return { items: t, h: 36, two: true };
+    }
+    // Histogram: label di batas batang, bukan di tengahnya.
+    if (x.col.bin_width) {
+      const f = axisFormat(Math.max(...x.keys.map((k) => Math.abs(Number(k || 0)))), x.col, opts.formats?.[x.col.name]);
+      const t = x.keys.map((k) => (k === null ? "(empty)" : f(Number(k))));
+      const need = Math.max(1, Math.ceil((Math.max(...t.map((s) => textWidth(s))) + 14) / band));
+      return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22, edge: true };
+    }
+    const t = x.keys.map((k) => (k === null ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name])));
+    const wide = Math.max(...t.map((s) => textWidth(s)));
+    if (wide + 8 <= band) return { items: t.map((s) => [s, ""]), h: 22 };
+    if (x.col.bucket) {
+      const need = Math.max(1, Math.ceil((wide + 10) / band));
+      return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22 };
+    }
+    if (band >= 13) {
+      const max = Math.min(110, h * room);
+      const cut = t.map((s) => clip(s, max));
+      return { items: cut.map((s) => [s, ""]), h: Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18), tilt: true };
+    }
+    const need = Math.ceil(13 / band);
+    const max = Math.min(110, h * room), cut = t.map((s) => clip(s, max));
+    return { items: cut.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18), tilt: true };
+  }, [model, w, h, band, unit, opts.bare]);
+
+  const ih = Math.max(10, h - xt.h - capRoom);
+  const Y = (v) => capRoom + ih - ((v - scale.lo) / (scale.hi - scale.lo)) * ih;
+  const timed = !unit && isTime(x.col.ty) && !bars && !opts.pad && n > 1;
+  const t0 = timed ? stamp(x.keys[0]) : 0, t1 = timed ? stamp(x.keys.filter((k) => k !== null).pop()) : 1;
+  const edge = bars || opts.pad ? band / 2 : Math.min(14, band / 2);
+  const X = (i) => left + (timed && x.keys[i] !== null ? edge + ((stamp(x.keys[i]) - t0) / Math.max(1, t1 - t0)) * (iw - edge * 2) : n === 1 ? iw / 2 : edge + (i * (iw - edge * 2)) / (n - 1));
+  const part_ = unit ? x.keys.findIndex((k) => running(k, unit)) : -1;
+
+  // Batang: paling tebal 24px, kecuali histogram yang memang sambung-menyambung.
+  const groupN = stacked ? 1 : Math.max(1, barS.length);
+  const hist = !!x.col.bin_width;
+  const slot = hist ? band - 2 : Math.min(band * 0.78, groupN * 24 + (groupN - 1) * 2);
+  const bw = Math.max(1, (slot - (groupN - 1) * 2) / groupN);
+  const geo = bars ? barS.map((s, k) => s.values.map((v, i) => {
+    if (v === null) return null;
+    const a = stacked ? stacked[k][i][0] : 0, b = stacked ? stacked[k][i][1] : v;
+    const y0 = Y(Math.max(scale.lo, Math.min(scale.hi, a))), y1 = Y(b);
+    const px = X(i) - slot / 2 + (stacked ? 0 : k * (bw + 2));
+    const top = !stacked || !barS.slice(k + 1).some((o) => o.values[i] !== null && o.values[i] !== 0 && Math.sign(o.values[i]) === Math.sign(v));
+    const cut = stacked && !top ? 2 : 0;
+    const y = Math.min(y0, y1), hh = Math.abs(y1 - y0);
+    return { x: px, y: b >= a ? y + cut : y, w: bw, h: Math.max(v ? Math.min(1, hh) : 0, hh - cut), end: top ? (b >= a ? "up" : "down") : null };
+  })) : null;
+
+  const where = (e) => {
+    const r = e.currentTarget.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    let i = 0;
+    if (timed) { let best = Infinity; x.keys.forEach((_, k) => { const d = Math.abs(X(k) - px); if (d < best) { best = d; i = k; } }); }
+    else i = Math.max(0, Math.min(n - 1, bars ? Math.floor((px - left) / band) : Math.round(((px - left - edge) / Math.max(1, iw - edge * 2)) * (n - 1))));
+    let s = 0;
+    if (combo) {
+      let best = 14;
+      s = -1;
+      for (const o of lineS) { const v = o.values[i]; if (v === null) continue; const d = Math.abs(Y(v) - py); if (d < best) { best = d; s = series.indexOf(o); } }
+      const b = geo[0]?.[i];
+      if (s < 0 && b && px >= b.x - 1 && px <= b.x + b.w + 1) s = series.indexOf(barS[0]);
+    } else if (bars) {
+      s = geo.findIndex((g) => { const b = g[i]; return b && px >= b.x - 1 && px <= b.x + b.w + 1 && (stacked ? py >= b.y - 1 && py <= b.y + b.h + 1 : true); });
+      if (s < 0) s = stacked || series.length > 1 ? -1 : 0;
+    } else {
+      let best = Infinity;
+      series.forEach((o, k) => { const v = stacked ? stacked[k][i]?.[1] : o.values[i]; if (v === null || v === undefined) return; const d = Math.abs(Y(v) - py); if (d < best) { best = d; s = k; } });
+    }
+    return { i, s, x: e.clientX, y: e.clientY };
+  };
+  const choose = (a) => { if (a && onPick && series.length) { const k = a.s >= 0 ? a.s : 0; onPick({ i: a.i, s: series[k], all: a.s < 0, x: a.x, y: a.y }); } };
+  const keys = (e) => {
+    const move = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    const r = e.currentTarget.getBoundingClientRect();
+    if (move) {
+      e.preventDefault();
+      const i = Math.max(0, Math.min(n - 1, (act?.i ?? (move > 0 ? -1 : n)) + move));
+      setAct({ i, s: 0, x: r.left + X(i), y: r.top + capRoom + 20 });
+    } else if (e.key === "Enter" && act) choose(act);
+    else if (e.key === "Escape") setAct(null);
+  };
+  const title = (i) => (x.keys[i] === null ? "(empty)" : unit ? date(x.keys[i], unit) : show(x.keys[i], x.col, opts.formats?.[x.col.name]));
+  const total = (i) => series.reduce((a, s) => a + (s.values[i] || 0), 0);
+
+  const lines = lineS.length && w ? lineS.map((s, k) => {
+    const pts = s.values.map((v, i) => (v === null ? null : [X(i), Y(stacked ? stacked[k][i][1] : v), i]));
+    const runs = [];
+    let run = [];
+    for (const p of pts) { if (p) run.push(p); else if (opts.missing !== "line" && run.length) { runs.push(run); run = []; } }
+    if (run.length) runs.push(run);
+    const d = (a) => a.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join("");
+    // Ruas menuju satuan waktu yang masih berjalan digambar putus-putus.
+    const cut = part_ === n - 1 && n > 1;
+    const solid = runs.map((r) => d(cut ? r.filter((p) => p[2] < n - 1) : r)).join("");
+    const tail = cut ? d(pts.filter((p) => p && p[2] >= n - 2)) : "";
+    const floor = (p) => Y(stacked ? stacked[k][p[2]][0] : Math.max(scale.lo, Math.min(scale.hi, 0)));
+    const area = type === "area" ? runs.map((r) => d(r) + [...r].reverse().map((p) => `L${p[0].toFixed(1)} ${floor(p).toFixed(1)}`).join("") + "Z").join("") : "";
+    return { s, solid, tail, area, pts, end: pts.filter(Boolean).pop(), lone: runs.filter((r) => r.length === 1).map((r) => r[0]) };
+  }) : [];
+
+  const goalY = goal ? Y(opts.goal.value) : null;
+  const spots = goal ? [{ y: goalY - 6, t: goal.name }, { y: goalY + 7, t: goal.value, soft: true }] : [];
+  if (ends.length) series.forEach((s, k) => { if (ends[k]) { const y = Y(s.values[n - 1]); if (!spots.some((o) => Math.abs(o.y - y) < 14)) spots.push({ y, t: ends[k] }); } });
+  const showCaps = bars && !lineS.length && !mini && stack !== "full" && (stacked || series.length === 1) && opts.labels !== "none" && (opts.labels === "all" ? band >= 16 : n <= 8);
+  const capV = (i) => (stacked ? total(i) || null : series[0]?.values[i]) ?? null;
+  const capW = (t) => textWidth(t, "600 11px 'Plus Jakarta Sans'");
+  // Kalau tidak muat dengan "Rp"-nya, tulis angkanya saja. Yang masih bertabrakan dengan tetangganya dilewati.
+  const tight = showCaps && f(main).style !== "percent" && x.keys.some((_, i) => capV(i) !== null && capW(brief(capV(i), col(main), f(main))) > band - 4);
+  let prev = null;
+  const caps = showCaps ? x.keys.map((_, i) => {
+    const v = capV(i);
+    if (v === null) return null;
+    const t = tight ? short(v) : brief(v, col(main), f(main));
+    const hi = stacked ? Math.max(...stacked.map((s) => s[i]?.[1] ?? 0)) : Math.max(v, 0);
+    const c = { x: X(i), y: v < 0 && !stacked ? Y(v) + 14 : Y(hi) - 6, t, w: capW(t) };
+    if (prev && c.x - prev.x < (c.w + prev.w) / 2 + 4 && Math.abs(c.y - prev.y) < 12) return null;
+    return (prev = c);
+  }) : [];
+
+  return html`<div class="chart">
+    ${model.series.length > 1 && !opts.plain && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} mark=${(s) => (type === "line" || (combo && s !== model.series[0]) ? "line" : "box")} />`}
+    <div class="chart-in" ref=${box}>
+      ${w > 40 && h > 40 && html`<svg width=${w} height=${h} role="img" aria-label=${`Chart of ${model.series.map((s) => s.name).join(", ")} by ${x.col.label}. Use the left and right arrow keys to read the values.`} tabindex="0" class=${cls("plot", onPick && "pickable")}
+        onPointerMove=${(e) => setAct(where(e))} onPointerLeave=${() => setAct(null)} onClick=${(e) => { const a = where(e); if (onPick) setAct(null); choose(a); }} onKeyDown=${keys} onBlur=${() => setAct(null)}>
+        <g class="grid">${scale.ticks.map((t, i) => html`<g key=${i}><line x1=${left} x2=${w - right} y1=${Math.round(Y(t)) + 0.5} y2=${Math.round(Y(t)) + 0.5} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${yLabels[i]}</text></g>`)}</g>
+        ${bars && act && html`<rect class="hoverband" x=${left + act.i * band} y=${capRoom} width=${band} height=${ih} />`}
+        ${bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
+        ${bars && geo.map((g, k) => html`<g key=${barS[k].key} fill=${color(barS[k].slot)}>${g.map((b, i) => b && html`<path key=${i} d=${barPath(b.x, b.y, b.w, b.h, 4, b.end)} class=${cls("batang", i === part_ && "part", act && act.i === i && (act.s < 0 || series[act.s] === barS[k]) && "on")} />`)}</g>`)}
+        ${lines.map((l) => html`<g key=${l.s.key}>${l.area && html`<path d=${l.area} fill=${color(l.s.slot)} class=${stacked && series.length > 1 ? "area thick" : "area"} />`}</g>`)}
+        ${!bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
+        ${!bars && act && html`<line class="cross" x1=${X(act.i)} x2=${X(act.i)} y1=${capRoom} y2=${capRoom + ih} />`}
+        ${lines.map((l) => html`<g key=${"l" + l.s.key} stroke=${color(l.s.slot)} class="line">${(!combo || x.ordered) && html`<path d=${l.solid} />`}${l.tail && html`<path d=${l.tail} class="tail" />`}
+          ${(combo && !x.ordered ? l.pts.filter(Boolean) : l.lone).map((p) => html`<circle cx=${p[0]} cy=${p[1]} r="4" fill=${color(l.s.slot)} class="dot" />`)}
+          ${!mini && l.end && html`<circle cx=${l.end[0]} cy=${l.end[1]} r="4" fill=${color(l.s.slot)} class="dot" />`}
+          ${act && l.pts[act.i] && html`<circle cx=${l.pts[act.i][0]} cy=${l.pts[act.i][1]} r="5" fill=${color(l.s.slot)} class="dot" />`}</g>`)}
+        ${spots.map((s) => html`<text class=${cls("cap", s.soft && "soft")} x=${w - right + 9} y=${s.y + 4}>${s.t}</text>`)}
+        ${caps.map((c, i) => c && html`<text key=${i} class="cap halo" x=${c.x} y=${c.y} text-anchor="middle">${c.t}</text>`)}
+        <g class="xaxis">${xt.items.map((l, i) => l && html`<g key=${i} transform=${`translate(${xt.edge ? left + i * band : X(i)} ${capRoom + ih + 15})`}>${xt.tilt ? html`<text transform="rotate(-38)" text-anchor="end" x="2" y="0">${l[0]}</text>` : html`<text text-anchor="middle">${l[0]}</text>${l[1] && html`<text text-anchor="middle" y="14" class="sub">${l[1]}</text>`}`}</g>`)}</g>
+      </svg>`}
+    </div>
+    ${own && series.length > 0 && html`<${Tip} at=${own} title=${title(own.i)} foot=${act.i === part_ ? "Still in progress, so this number is not final" : null}
+      rows=${[...series.map((s, k) => ({ color: color(s.slot), name: s.name, on: act.s === k && series.length > 1, value: s.values[act.i] === null ? "\u2013" : show(s.values[act.i], col(s), f(s)) + (stack === "full" ? ` (${num((Math.abs(s.values[act.i]) / (series.reduce((a, o) => a + Math.abs(o.values[act.i] || 0), 0) || 1)) * 100, { max: 1 })}%)` : "") })),
+        ...(opts.also?.(own.i, series.map((s) => s.key)) || []),
+        ...(stacked && stack !== "full" && series.length > 1 && series.every((s) => s.add) ? [{ name: "Total", value: show(total(act.i), col(main), f(main)) }] : [])]} />`}
+  </div>`;
+}
+
+/** Batang mendatar, cocok untuk nama yang panjang. Isinya bisa digulir. */
+export function RowBars({ model, opts, onPick }) {
+  const [act, setAct] = useState(null);
+  const [off, toggle] = useOff(model.series);
+  const series = model.series.filter((s) => !off.has(s.key));
+  const { x } = model;
+  const full = opts.stack === "full";
+  const col = (s) => opts.cols[s.ci], f = (s) => opts.formats?.[col(s).name] || {};
+  const sums = x.keys.map((_, i) => series.reduce((a, s) => a + (s.values[i] || 0), 0));
+  const abs = x.keys.map((_, i) => series.reduce((a, s) => a + Math.abs(s.values[i] || 0), 0));
+  const lo = full ? 0 : Math.min(0, ...sums), hi = full ? 1 : Math.max(0, ...(series.length > 1 ? abs : sums), 1e-12);
+  const main = series[0] || model.series[0];
+  const name = (k) => (k === null ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name]));
+  const text = (i) => (full ? "" : opts.labels === "none" ? "" : series.length === 1 && series[0].values[i] === null ? "\u2013" : opts.exact ? show(sums[i], col(main), f(main)) : brief(sums[i], col(main), f(main)));
+  const wide = Math.min(190, Math.max(...x.keys.map((k) => textWidth(name(k), "500 12.5px 'Plus Jakarta Sans'"))) + 6);
+  const vals = Math.ceil(Math.max(...x.keys.map((_, i) => textWidth(text(i), "600 12px 'Plus Jakarta Sans'")))) + 13;
+  const at = (e, i, s) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ i, s, x: e.clientX || r.left + 120, y: e.clientY || r.top }); };
+  return html`<div class="chart">
+    ${model.series.length > 1 && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} />`}
+    <div class="rowbars" style=${{ "--name": wide + "px", "--val": (lo < 0 ? vals : vals) + "px" }}>
+      ${x.keys.map((k, i) => {
+        const part_ = 100 / (hi - lo);
+        return html`<button type="button" key=${keyOf(k)} class=${cls("rowbar", act?.i === i && "on")} disabled=${!onPick} onPointerMove=${(e) => at(e, i, e.target.dataset?.s)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)}
+          onClick=${(e) => onPick?.({ i, s: series[Number(e.target.dataset?.s) || 0], all: series.length > 1 && e.target.dataset?.s === undefined, x: e.clientX, y: e.clientY })}>
+          <span class="rowbar-n" title=${name(k)}>${name(k)}</span>
+          <span class="rowbar-t"><span class="rowbar-w">
+            ${series.length === 1 && !full ? html`<i data-s="0" style=${{ background: color(main.slot), left: `${((Math.min(sums[i], 0) - lo) * part_).toFixed(3)}%`, width: `${(Math.abs(sums[i]) * part_).toFixed(3)}%` }} class=${sums[i] < 0 ? "neg" : ""}></i>`
+              : html`<span class="rowbar-s" style=${{ width: full ? "100%" : `${(abs[i] * part_).toFixed(3)}%` }}>${series.map((s, j) => s.values[i] ? html`<i data-s=${j} style=${{ background: color(s.slot), flexGrow: Math.abs(s.values[i]) }}></i>` : null)}</span>`}
+            ${text(i) && html`<b style=${{ left: `${((Math.max(series.length > 1 ? abs[i] : sums[i], 0) - lo) * part_).toFixed(3)}%` }}>${text(i)}</b>`}
+          </span></span>
+        </button>`;
+      })}
+    </div>
+    ${act && html`<${Tip} at=${act} title=${name(x.keys[act.i])} rows=${series.map((s, j) => ({ color: color(s.slot), name: s.name, on: String(j) === String(act.s) && series.length > 1, value: s.values[act.i] === null ? "\u2013" : show(s.values[act.i], col(s), f(s)) + (series.length > 1 && full ? ` (${num((Math.abs(s.values[act.i]) / (abs[act.i] || 1)) * 100, { max: 1 })}%)` : "") }))} />`}
+  </div>`;
+}
+
+/** Bagian-bagian dari satu keseluruhan, dipakai batang komposisi dan pai. */
+function slices(model, max) {
+  const s = model.series[0];
+  let list = model.x.keys.map((k, i) => ({ k, i, v: Math.max(0, s.values[i] || 0) })).filter((p) => p.v > 0);
+  const total = list.reduce((a, p) => a + p.v, 0);
+  if (list.length > max) {
+    const rank = [...list].sort((a, b) => b.v - a.v), keep = new Set(rank.slice(0, max - 1));
+    const rest = list.filter((p) => !keep.has(p));
+    list = [...list.filter((p) => keep.has(p)), { k: "\u0001", rest: rest.length, v: rest.reduce((a, p) => a + p.v, 0), i: -1 }];
+  }
+  return { list, total };
+}
+function useSlices(model, opts, max) {
+  const { list, total } = slices(model, max);
+  const parts = list.map((p) => ({ ...p, key: keyOf(p.k), rest: p.rest }));
+  paint(parts, opts.slots);
+  const main = model.series[0], c = opts.cols[main.ci], f = opts.formats?.[c.name] || {};
+  const name = (p) => (p.rest ? `Other (${p.rest})` : p.k === null ? "(empty)" : show(p.k, model.x.col));
+  const pct = (p) => num((p.v / (total || 1)) * 100, { max: p.v / total < 0.1 ? 1 : 0 }) + "%";
+  return { parts, total, name, pct, c, f, main };
+}
+
+export function Share({ model, opts, onPick }) {
+  const [box, { w }] = useSize();
+  const [act, setAct] = useState(null);
+  const { parts, total, name, pct, c, f, main } = useSlices(model, opts, 6);
+  const inner = Math.max(0, w - (parts.length - 1) * 2);
+  const pick = (p, e) => p.i >= 0 && onPick?.({ i: p.i, s: main, x: e.clientX, y: e.clientY });
+  const over = (p) => (e) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ p, x: e.clientX || r.left + r.width / 2, y: e.clientY || r.top }); };
+  return html`<div class="share"><div class="share-bar" ref=${box}>${parts.map((p) => {
+      const pw = (p.v / total) * inner, fits = pw > textWidth(pct(p), "600 12px 'Plus Jakarta Sans'") + 16;
+      return html`<button type="button" key=${p.key} disabled=${!onPick || p.i < 0} aria-label=${`${name(p)}: ${show(p.v, c, f)}, ${pct(p)}`} style=${{ flexGrow: p.v / total, background: color(p.slot), color: p.rest ? "var(--card)" : `var(--on${p.slot + 1})` }} class=${act?.p.key === p.key ? "on" : ""} onPointerMove=${over(p)} onPointerLeave=${() => setAct(null)} onFocus=${over(p)} onBlur=${() => setAct(null)} onClick=${(e) => pick(p, e)}>${fits && pct(p)}</button>`;
+    })}</div>
+    <ul class="parts">${parts.map((p) => {
+      const fits = (p.v / total) * inner > textWidth(pct(p), "600 12px 'Plus Jakarta Sans'") + 16;
+      return html`<li key=${p.key}><i class="box" style=${{ background: color(p.slot) }}></i><span>${name(p)}</span><b>${show(p.v, c, f)}</b><em>${fits ? "" : pct(p)}</em></li>`;
+    })}</ul>
+    ${act && html`<${Tip} at=${act} title=${name(act.p)} rows=${[{ color: color(act.p.slot), name: main.name, value: show(act.p.v, c, f) }, { name: "of total", value: pct(act.p) }]} />`}
+  </div>`;
+}
+
+export function Pie({ model, opts, onPick }) {
+  const [box, { w, h }] = useSize();
+  const [act, setAct] = useState(null);
+  const { parts, total, name, pct, c, f, main } = useSlices(model, opts, 7);
+  const wide = w > h * 1.25 && w > 320;
+  const d = Math.max(60, Math.min(wide ? Math.min(h, w * 0.48) : w, wide ? h : h * 0.62) - 8), R = d / 2, r = R * 0.62;
+  let a = -Math.PI / 2;
+  const arcs = parts.map((p) => {
+    const t = (p.v / total) * Math.PI * 2, a0 = a, a1 = (a += t);
+    const gap = parts.length > 1 ? 1 : 0;
+    const pt = (rad, ang, off) => `${(R + rad * Math.cos(ang + off / rad)).toFixed(2)} ${(R + rad * Math.sin(ang + off / rad)).toFixed(2)}`;
+    const big = t > Math.PI ? 1 : 0;
+    const path = parts.length === 1
+      ? `M${R} 0A${R} ${R} 0 1 1 ${R - 0.01} 0ZM${R} ${R - r}A${r} ${r} 0 1 0 ${R + 0.01} ${R - r}Z`
+      : `M${pt(R, a0, gap)}A${R} ${R} 0 ${big} 1 ${pt(R, a1, -gap)}L${pt(r, a1, -gap)}A${r} ${r} 0 ${big} 0 ${pt(r, a0, gap)}Z`;
+    return { p, path };
+  });
+  return html`<div class=${cls("pie", wide && "wide")} ref=${box}>
+    ${w > 40 && html`<svg width=${d} height=${d} role="img" aria-label=${parts.map((p) => `${name(p)} ${pct(p)}`).join(", ")}>
+      ${arcs.map(({ p, path }) => html`<path key=${p.key} d=${path} fill=${color(p.slot)} fill-rule="evenodd" class=${cls("batang", onPick && p.i >= 0 && "pick", act?.p.key === p.key && "on")} onPointerMove=${(e) => setAct({ p, x: e.clientX, y: e.clientY })} onPointerLeave=${() => setAct(null)} onClick=${(e) => p.i >= 0 && onPick?.({ i: p.i, s: main, x: e.clientX, y: e.clientY })} />`)}
+      ${d > 110 && html`<text x=${R} y=${R + 2} class="pie-n" text-anchor="middle">${brief(total, c, f)}</text><text x=${R} y=${R + 18} class="pie-l" text-anchor="middle">total</text>`}
+    </svg>`}
+    <ul class="parts">${parts.map((p) => html`<li key=${p.key}><i class="box" style=${{ background: color(p.slot) }}></i><span>${name(p)}</span><b>${pct(p)}</b></li>`)}</ul>
+    ${act && html`<${Tip} at=${act} title=${name(act.p)} rows=${[{ color: color(act.p.slot), name: main.name, value: show(act.p.v, c, f) }, { name: "of total", value: pct(act.p) }]} />`}
+  </div>`;
+}
+
+/** Corong: urutan tahap dengan persentase terhadap tahap pertama dan sebelumnya. */
+export function Funnel({ model, opts, onPick }) {
+  const [act, setAct] = useState(null);
+  const s = model.series[0], c = opts.cols[s.ci], f = opts.formats?.[c.name] || {};
+  const steps = model.x.keys.map((k, i) => ({ k, i, v: s.values[i] || 0 }));
+  const top = Math.max(...steps.map((p) => p.v), 1e-12), first = steps[0]?.v || 0;
+  const pc = (a, b) => (b ? num((a / b) * 100, { max: 1 }) + "%" : "\u2013");
+  const name = (p) => (p.k === null ? "(empty)" : show(p.k, model.x.col));
+  const shade = (i) => `var(--r${Math.min(4, 1 + Math.round((i * 3) / Math.max(1, steps.length - 1)))})`;
+  return html`<div class="funnel">${steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} class=${act?.i === i ? "on" : ""} onPointerMove=${(e) => setAct({ i, x: e.clientX, y: e.clientY })} onPointerLeave=${() => setAct(null)} onClick=${(e) => onPick?.({ i: p.i, s, x: e.clientX, y: e.clientY })}>
+      <span class="funnel-n"><b>${name(p)}</b>${i > 0 && html`<small>${pc(p.v, steps[i - 1].v)} of previous step</small>`}</span>
+      <span class="funnel-t"><i style=${{ width: `${(p.v / top) * 100}%`, background: shade(i) }}></i></span>
+      <span class="funnel-v"><b>${show(p.v, c, f)}</b><small>${pc(p.v, first)}</small></span>
+    </button>`)}
+    ${act && html`<${Tip} at=${act} title=${name(steps[act.i])} rows=${[{ color: shade(act.i), name: s.name, value: show(steps[act.i].v, c, f) }, { name: "of first step", value: pc(steps[act.i].v, first) }]} />`}
+  </div>`;
+}
+
+/** Sebaran titik. Warna paling banyak tiga kelompok supaya tetap terbedakan. */
+export function Scatter({ res, pick, opts, onPick }) {
+  const [box, { w, h }] = useSize();
+  const [act, setAct] = useState(null);
+  const { cols, rows } = res, xc = cols[pick.x], yc = cols[pick.ys[0]];
+  const f = (c) => opts.formats?.[c.name] || {};
+  const { pts, groups, hidden } = useMemo(() => {
+    const g = new Map(), p = [];
+    rows.forEach((r, ri) => {
+      const x = Number(r[pick.x]), y = Number(r[pick.ys[0]]);
+      if (r[pick.x] === null || r[pick.ys[0]] === null || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      const k = pick.by === null || pick.by === undefined ? "" : keyOf(r[pick.by]);
+      if (!g.has(k)) g.set(k, { key: k, name: k ? (r[pick.by] === null ? "(empty)" : show(r[pick.by], cols[pick.by])) : yc.label, n: 0 });
+      g.get(k).n++;
+      p.push({ x, y, k, ri });
+    });
+    const top = [...g.values()].sort((a, b) => b.n - a.n), keep = top.slice(0, 3);
+    const rest = top.length > keep.length ? { key: "\u0001", name: `Other (${top.length - keep.length})`, rest: true } : null;
+    paint(keep, opts.slots);
+    if (rest) paint([rest]);
+    const slot = new Map(keep.map((s) => [s.key, s.slot]));
+    for (const o of p) o.c = slot.has(o.k) ? slot.get(o.k) : -1;
+    return { pts: p, groups: rest ? [...keep, rest] : keep, hidden: 0 };
+  }, [res, pick.x, pick.ys[0], pick.by]);
+  const span = (k) => { let lo = Infinity, hi = -Infinity; for (const p of pts) { lo = Math.min(lo, p[k]); hi = Math.max(hi, p[k]); } if (!pts.length) return [0, 1]; if (lo >= 0 && lo < hi * 0.4) lo = 0; return [lo, hi]; };
+  const sx = niceScale(...span("x"), Math.max(2, Math.floor(w / 110))), sy = niceScale(...span("y"), Math.max(2, Math.floor(h / 56)));
+  const fx = axisFormat(Math.max(Math.abs(sx.lo), Math.abs(sx.hi)), xc, f(xc)), fy = axisFormat(Math.max(Math.abs(sy.lo), Math.abs(sy.hi)), yc, f(yc));
+  const left = Math.ceil(Math.max(...sy.ticks.map((t) => textWidth(fy(t))))) + 12, right = 14, topPad = 26, bottom = 38;
+  const X = (v) => left + ((v - sx.lo) / (sx.hi - sx.lo)) * (w - left - right), Y = (v) => topPad + (1 - (v - sy.lo) / (sy.hi - sy.lo)) * (h - topPad - bottom);
+  const near = (e) => {
+    const r = e.currentTarget.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    let best = 26 * 26, hit = null;
+    for (const p of pts) { const d = (X(p.x) - px) ** 2 + (Y(p.y) - py) ** 2; if (d < best) { best = d; hit = p; } }
+    return hit && { p: hit, x: e.clientX, y: e.clientY };
+  };
+  // Titik digambar sebagai satu jalur per kelompok supaya ribuan titik tetap ringan.
+  const path = (g) => pts.filter((p) => (g.rest ? p.c < 0 : p.k === g.key)).map((p) => `M${X(p.x).toFixed(1)} ${Y(p.y).toFixed(1)}h0`).join("");
+  return html`<div class="chart">${groups.length > 1 && html`<${Legend} series=${groups} />`}<div class="chart-in" ref=${box}>
+    ${w > 60 && h > 60 && html`<svg width=${w} height=${h} role="img" aria-label=${`Scatter plot of ${yc.label} against ${xc.label}, ${pts.length} points`} class=${cls("plot", onPick && "pickable")} onPointerMove=${(e) => setAct(near(e))} onPointerLeave=${() => setAct(null)} onClick=${(e) => { const a = near(e); if (a) onPick?.({ row: a.p.ri, x: e.clientX, y: e.clientY }); }}>
+      <g class="grid">${sy.ticks.map((t) => html`<g key=${t}><line x1=${left} x2=${w - right} y1=${Y(t)} y2=${Y(t)} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${fy(t)}</text></g>`)}<text class="axis-n" x="0" y="11">${yc.label}</text></g>
+      <g class="xaxis">${sx.ticks.map((t) => html`<text key=${t} x=${X(t)} y=${h - bottom + 17} text-anchor="middle">${fx(t)}</text>`)}<text class="axis-n" x=${w - right} y=${h - 4} text-anchor="end">${xc.label}</text></g>
+      ${groups.map((g) => html`<path key=${g.key} d=${path(g)} stroke=${color(g.slot)} class=${cls("dots", pts.length > 600 && "many")} />`)}
+      ${act && html`<circle cx=${X(act.p.x)} cy=${Y(act.p.y)} r="6" fill=${color(act.p.c)} class="dot" />`}
+    </svg>`}</div>
+    ${act && html`<${Tip} at=${act} title=${pick.by !== null && pick.by !== undefined ? show(rows[act.p.ri][pick.by], cols[pick.by]) || "(empty)" : opts.nameCol !== undefined && opts.nameCol >= 0 ? show(rows[act.p.ri][opts.nameCol], cols[opts.nameCol]) : ""} rows=${[{ color: color(act.p.c), name: yc.label, value: show(rows[act.p.ri][pick.ys[0]], yc, f(yc)) }, { name: xc.label, value: show(rows[act.p.ri][pick.x], xc, f(xc)) }]} />`}
+  </div>`;
+}
+
+// Angka
+
+/** Angka besar yang selalu muat: pakai tulisan yang lebih pendek dulu, baru dikecilkan. */
+function fitted(full, short, size, w) {
+  const wide = (t) => textWidth(t, `700 ${size}px 'Plus Jakarta Sans'`);
+  let text = full;
+  if (w && wide(full) > w - 4) { const s = short(); if (wide(s) < wide(full)) text = s; }
+  return { text, size: w && wide(text) > w - 4 ? Math.max(15, (size * (w - 4)) / wide(text)) : size };
+}
+
+export function BigNumber({ value, col, f = {}, label, mini }) {
+  const [box, { w, h }] = useSize();
+  const full = value === null || value === undefined ? "\u2013" : show(value, col, f);
+  const big = fitted(full, () => (isNum(col?.ty) ? brief(value, col, f) : full), Math.max(22, Math.min(mini ? 44 : 72, h ? h * (label ? 0.42 : 0.6) : 40)), w);
+  return html`<div class="big" ref=${box} title=${full}><span class="big-n" style=${{ fontSize: `${big.size}px` }}>${big.text}</span>${label && html`<span class="big-l">${label}</span>`}</div>`;
+}
+
+/** Nilai terakhir dibanding sebelumnya, dengan garis kecil kalau datanya cukup. */
+export function Trend({ res, pick, opts, mini }) {
+  const { cols, rows } = res, xc = cols[pick.x], yc = cols[pick.ys[0]], f = opts.formats?.[yc.name] || {};
+  const [box, { w, h }] = useSize();
+  const pts = rows.filter((r) => r[pick.x] !== null).map((r) => ({ k: r[pick.x], v: r[pick.ys[0]] === null ? null : Number(r[pick.ys[0]]) })).sort((a, b) => byValue(a.k, b.k));
+  const now = pts[pts.length - 1], old = pts[pts.length - 2];
+  if (!now) return html`<${BigNumber} value=${null} col=${yc} />`;
+  const diff = old && old.v !== null && now.v !== null ? now.v - old.v : null;
+  const pc = diff !== null && old.v ? diff / Math.abs(old.v) : null;
+  const dir = !diff ? "flat" : diff > 0 ? "up" : "down";
+  const partial = running(now.k, xc.bucket);
+  const good = !diff || partial ? "flat" : (diff > 0) === ((opts.good || "up") === "up") ? "good" : "bad";
+  const u = xc.bucket, when = (k) => (u ? (u.includes("_of_") ? part(k, u) : date(k, u)) : show(k, xc));
+  const full = show(now.v, yc, f), big = fitted(full, () => brief(now.v, yc, f), Math.max(20, Math.min(mini ? 34 : 64, h * 0.34 || 30)), w);
+  const spark = pts.length > 2 && h > 130;
+  const sv = pts.map((p) => p.v).filter((v) => v !== null), lo = Math.min(...sv), hi = Math.max(...sv), sh = Math.min(64, h * 0.25);
+  const P = (p, i) => `${i ? "L" : "M"}${(4 + (i / (pts.length - 1)) * (w - 12)).toFixed(1)} ${(4 + (1 - ((p.v ?? lo) - lo) / (hi - lo || 1)) * (sh - 8)).toFixed(1)}`;
+  return html`<div class="trend" ref=${box}>
+    <span class="trend-w">${when(now.k)}${partial ? ", in progress" : ""}</span>
+    <span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>
+    ${old && html`<span class=${cls("delta", good)}>${dir !== "flat" && html`<${Icon} n=${dir === "up" ? "arrowUp" : "arrowDown"} size=${13} />`}<b>${pc !== null ? num(Math.abs(pc) * 100, { max: 1 }) + "%" : diff ? show(Math.abs(diff), yc, f) : "Same"}</b>
+      <span>${dir === "flat" ? "as" : "vs"} ${when(old.k)}: ${brief(old.v, yc, f) || "\u2013"}</span></span>`}
+    ${spark && html`<svg width=${w} height=${sh} aria-hidden="true" class="spark"><path d=${pts.map(P).join("")} /><circle cx=${w - 8} cy=${4 + (1 - ((now.v ?? lo) - lo) / (hi - lo || 1)) * (sh - 8)} r="4" /></svg>`}
+  </div>`;
+}
+
+/** Satu nilai terhadap batas atasnya. */
+export function Meter({ value, col, f = {}, opts, mini }) {
+  const lo = Number(opts.min ?? 0), hi = Number(opts.max ?? 100), v = value === null || value === undefined ? null : Number(value);
+  const p = v === null ? 0 : Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1)));
+  const [box, { w, h }] = useSize();
+  const full = v === null ? "\u2013" : show(value, col, f), big = fitted(full, () => brief(value, col, f), Math.max(20, Math.min(mini ? 34 : 64, h * 0.36 || 30)), w);
+  return html`<div class="meter" ref=${box}>
+    <span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>
+    <div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label}><i style=${{ width: `${p * 100}%` }}></i></div>
+    <div class="meter-l"><span>${show(lo, col, f)}</span><span>${opts.label || ""}</span><span>${show(hi, col, f)}</span></div>
+  </div>`;
+}

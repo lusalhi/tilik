@@ -1,0 +1,362 @@
+// Halaman dashboard: melihat, menyaring, dan menyusun.
+import { html, memo, useState, useEffect, useMemo, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
+import { get, post, put, schema, withCards, loadLibrary, library, tag } from "./api.js";
+import { download } from "./window.js";
+import { Btn, Icon, Spin, Menu, MenuList, Drop, Pop, Rename, Problem, Gone, Loading, Empty, Dialog, Field, Input, Area, Select, SearchList, toast, failed, confirm } from "./ui.js";
+import { isNum, isTime } from "./format.js";
+import { Viz, shapeIcon } from "./viz.js";
+import { ColumnPicker } from "./filters.js";
+import { Param, filled } from "./params.js";
+import { DrillMenu } from "./ask.js";
+import { SaveDialog, MoveDialog, SqlDialog, trashItem } from "./dialogs.js";
+import { columnsOf, refLabel, sameRef, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
+import { Grid, settle, room } from "./layout.js";
+import { go, rewrite, unsaved } from "./router.js";
+
+let serial = 0;
+/** Isian dari alamat. Bentuk yang tidak dikenal diabaikan supaya dashboard tetap terbuka. */
+function fromUrl(p, raw) {
+  let v;
+  try { v = JSON.parse(raw); } catch { v = raw; }
+  if (v === null || v === "") return undefined;
+  if (p.type === "unit") return typeof v === "string" ? v : undefined;
+  if (typeof v === "object" && !Array.isArray(v)) return typeof v.op === "string" ? { op: v.op, args: Array.isArray(v.args) ? v.args : [] } : undefined;
+  if (p.type === "date") return /^\d{4}-\d\d-\d\d$/.test(v) ? { op: "on", args: [v] } : undefined;
+  return { op: "=", args: [].concat(v) };
+}
+const withKeys = (b) => ({ ...b, params: b.params || [], tiles: b.tiles.map((t) => ({ ...t, opts: t.opts || {}, k: t.k || `k${++serial}` })) });
+
+export function BoardPage({ id, query }) {
+  const { data, error, again } = useLoad(async () => withKeys(await get(`/api/boards/${id}`)), [id]);
+  if (error?.status === 404) return html`<${Gone} what="Dashboard" />`;
+  if (error) return html`<main class="page"><${Problem} error=${error} retry=${again} /></main>`;
+  if (!data) return html`<main class="page"><${Loading} /></main>`;
+  return html`<${BoardView} key=${id} first=${data} query=${query} />`;
+}
+export function NewBoard() {
+  return html`<${BoardView} first=${withKeys({ name: "New dashboard", description: null, folder_id: null, params: [], tiles: [] })} query=${new URLSearchParams()} fresh />`;
+}
+/** Ringkasan otomatis satu tabel, belum disimpan. */
+export function InsightPage({ table, query }) {
+  const { data, error, again } = useLoad(async () => {
+    const d = await get(`/api/tables/${table}/insight`);
+    const maps = d.when ? { waktu: { col: { field: d.when } } } : {};
+    return withKeys({ ...d, folder_id: null, tiles: d.tiles.map((t) => (t.kind === "card" ? { ...t, opts: { ...t.opts, maps } } : t)) });
+  }, [table]);
+  if (error?.status === 404) return html`<${Gone} what="Table" />`;
+  if (error) return html`<main class="page"><${Problem} error=${error} retry=${again} /></main>`;
+  if (!data) return html`<main class="page"><${Loading} text="Reading the table\u2026" /></main>`;
+  return html`<${BoardView} key=${"r" + table} first=${data} query=${query} insight=${table} />`;
+}
+
+const cardDb = (c) => (c.ask.query || c.ask.native).db;
+
+/** Tebak kolom yang disaring untuk sebuah kartu. */
+function guess(p, card, S) {
+  if (p.type === "unit" || !S) return undefined;
+  const n = card.ask.native;
+  if (n) {
+    const vs = Object.entries(n.vars || {});
+    const at = (v) => v.type === "field" && S.fields.get(v.field)?.f;
+    const x = vs.find(([, v]) => p.field && v.type === "field" && v.field === p.field) || vs.find(([, v]) => p.type === "date" && at(v) && (isTime(at(v).ty) || at(v).coerce)) || vs.find(([k, v]) => p.type !== "date" && v.type !== "date" && [k, v.label || k].some((s) => s.toLowerCase() === p.name.toLowerCase()));
+    return x && { var: x[0] };
+  }
+  const q = card.ask.query, groups = columnsOf(q, S), all = groups.flatMap((g) => g.items);
+  if (p.field) {
+    const x = all.find((i) => i.ref.field === p.field && !i.ref.via) || all.find((i) => i.ref.field === p.field);
+    return x && { col: x.ref };
+  }
+  if (p.type === "date") {
+    const g = (q.groups || []).find((x) => x.bucket);
+    const x = g ? { ref: g.col } : groups[0]?.items.find((i) => isTime(i.ty)) || groups.filter((x) => !x.linked).flatMap((x) => x.items).find((i) => isTime(i.ty));
+    return x && { col: x.ref };
+  }
+  return undefined;
+}
+
+/** Saringan dashboard yang berlaku untuk satu kartu. */
+function applied(t, params, values) {
+  const out = { filters: [], vars: {}, missed: [] };
+  if (t.kind !== "card") return out;
+  for (const p of params) {
+    const v = values[p.id];
+    if (!filled(v)) continue;
+    if (p.type === "unit") { if ((t.card.ask.query?.groups || []).some((g) => g.bucket && !g.bucket.includes("_of_"))) out.unit = v; continue; }
+    const m = t.opts.maps?.[p.id];
+    if (m?.col) out.filters.push({ col: m.col, op: v.op, args: v.args });
+    else if (m?.var) {
+      const d = t.card.ask.native?.vars?.[m.var];
+      if (d?.type === "field") out.vars[m.var] = v;
+      else if (v.args?.length && typeof v.args[0] !== "object") out.vars[m.var] = v.args.length === 1 ? v.args[0] : v.args;
+    } else out.missed.push(p.name);
+  }
+  return out;
+}
+const merged = (ask, x) => {
+  if (!ask.query) return ask;
+  const q = clone(ask.query);
+  if (x.filters.length) q.filters = [...(q.filters || []), ...x.filters];
+  if (x.unit) for (const g of q.groups || []) if (g.bucket && !g.bucket.includes("_of_")) g.bucket = x.unit;
+  return { query: q };
+};
+
+function BoardView({ first, query, fresh, insight }) {
+  const [board, setBoard] = useState(first);
+  const [draft, setDraft] = useState(fresh ? clone(first) : null);
+  const [schemas, setSchemas] = useState(null);
+  const [bad, setBad] = useState(null);
+  const [tick, setTick] = useState(0);
+  const [every, setEvery] = useState(0);
+  const [full, setFull] = useState(false);
+  const [dlg, setDlg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const b = draft || board, edit = !!draft;
+  const [values, setValues] = useState(() => {
+    const v = {};
+    for (const p of first.params) {
+      const raw = query.get(p.id);
+      if (raw !== null) v[p.id] = fromUrl(p, raw);
+      else if (p.default !== undefined) v[p.id] = p.default;
+    }
+    return v;
+  });
+  const dbs = [...new Set(b.tiles.filter((t) => t.card).map((t) => cardDb(t.card)))].sort().join();
+  const srcs = b.tiles.map((t) => t.card?.ask.query?.source.card || "").join();
+  useEffect(() => {
+    let on = true;
+    Promise.all(dbs.split(",").filter(Boolean).map((d) => schema(Number(d)))).then(async (list) => {
+      const m = new Map(list.map((s) => [s.source.id, s]));
+      await Promise.all(b.tiles.filter((t) => t.card && m.has(cardDb(t.card))).map((t) => withCards(m.get(cardDb(t.card)), t.card.ask).catch(() => {})));
+      if (on) setSchemas(m);
+    }).catch((e) => on && setBad(e));
+    return () => { on = false; };
+  }, [dbs, srcs]);
+
+  const path = insight ? `/summary/${insight}` : board.id ? `/dashboard/${board.id}` : "/dashboard/new";
+  useEffect(() => {
+    const u = new URLSearchParams();
+    for (const p of b.params) if (filled(values[p.id]) ? !same(values[p.id], p.default) : p.default !== undefined) u.set(p.id, JSON.stringify(values[p.id] ?? null));
+    rewrite(path + (u.size ? "?" + u : ""));
+  }, [JSON.stringify(values), path]);
+  useEffect(() => { document.title = `${b.name} \u00b7 Tilik`; }, [b.name]);
+  useEffect(() => { if (!every) return; const t = setInterval(() => setTick((n) => n + 1), every * 60e3); return () => clearInterval(t); }, [every]);
+  useEffect(() => { document.documentElement.classList.toggle("full", full); return () => document.documentElement.classList.remove("full"); }, [full]);
+  useKey((e) => e.key === "Escape" && !document.querySelector("dialog[open],.pop"), () => setFull(false), []);
+  useKey((e) => (e.ctrlKey || e.metaKey) && e.key === "s", () => edit && saveRef(), []);
+  const changed = edit && !same(strip(draft), strip(board));
+  useEffect(() => { unsaved.check = () => changed; return () => { unsaved.check = null; }; });
+
+  const setValue = useLatest((id, v) => setValues((o) => { const n = { ...o }; if (filled(v)) n[id] = v; else delete n[id]; return n; }));
+  const change = (patch) => setDraft((d) => ({ ...d, ...patch }));
+  const setTile = (k, f) => setDraft((d) => ({ ...d, tiles: d.tiles.map((t) => (t.k === k ? f(t) : t)) }));
+  const add = (t, w, h) => setDraft((d) => {
+    const n = { opts: {}, card_id: null, ...t, ...room(d.tiles, w, h), k: `k${++serial}` };
+    if (n.card) n.opts = { ...n.opts, maps: Object.fromEntries(d.params.map((p) => [p.id, guess(p, n.card, schemas?.get(cardDb(n.card)))]).filter(([, m]) => m)) };
+    setTimeout(() => document.querySelector(".grid .tile:last-child")?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 60);
+    return { ...d, tiles: [...d.tiles, n] };
+  });
+  const addCard = async (id) => {
+    try {
+      const c = await get(`/api/cards/${id}`), s = await withCards(await schema(cardDb(c)), c.ask);
+      setSchemas((m) => new Map(m).set(s.source.id, s));
+      const small = ["number", "trend", "gauge"].includes(c.viz?.type);
+      add({ kind: "card", card_id: c.id, card: c }, small ? 6 : 12, small ? 4 : 8);
+    } catch (e) { failed(e); }
+  };
+  const addParam = (p) => {
+    let id = p.name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "filter", n = 2;
+    while (b.params.some((x) => x.id === id)) id = `${id.replace(/_\d+$/, "")}_${n++}`;
+    const np = { ...p, id };
+    setDraft((d) => ({ ...d, params: [...d.params, np], tiles: d.tiles.map((t) => { const m = t.card && guess(np, t.card, schemas.get(cardDb(t.card))); return m ? { ...t, opts: { ...t.opts, maps: { ...t.opts.maps, [id]: m } } } : t; }) }));
+    setDlg({ param: id });
+  };
+  const save = async (meta) => {
+    setBusy(true);
+    try {
+      const src = { ...b, ...meta };
+      const body = { name: src.name, description: src.description || null, folder_id: src.folder_id ?? null, params: src.params, tiles: src.tiles.map(({ k, card, id, ...t }) => (t.kind === "card" && !t.card_id ? { ...t, card: { name: card.name, description: card.description ?? null, ask: card.ask, viz: { ...card.viz, colors: card.viz.colors } } } : t)) };
+      if (insight) body.folder_id = (await post("/api/folders", { name: src.name, parent_id: body.folder_id })).id;
+      const r = board.id ? await put(`/api/boards/${board.id}`, body) : await post("/api/boards", body);
+      loadLibrary().catch(() => {});
+      unsaved.check = null;
+      if (!board.id) { toast("Dashboard saved."); return go(`/dashboard/${r.id}`, { force: true, replace: true }); }
+      setBoard(withKeys(await get(`/api/boards/${r.id}`)));
+      setDraft(null);
+      toast("Changes saved.");
+    } catch (e) { failed(e); }
+    setBusy(false);
+  };
+  const saveRef = useLatest(() => (board.id ? changed && save({}) : setDlg("save")));
+  const cancel = async () => {
+    if (changed && !(await confirm({ title: "Discard changes?", text: "Your recent layout and settings changes will be lost.", yes: "Discard changes", danger: true }))) return;
+    if (fresh) { unsaved.check = null; return go("/", { force: true }); }
+    setDraft(null);
+  };
+  const star = !!library.use()?.some((x) => x.kind === "board" && x.id === board.id && x.starred);
+  const cards = b.tiles.filter((t) => t.kind === "card");
+
+  if (bad) return html`<main class="page"><${Problem} error=${bad} /></main>`;
+  if (!schemas) return html`<main class="page"><${Loading} /></main>`;
+  const paramCol = (p) => { if (p.type === "number") return { ty: "float", ref: {}, field: null }; const x = p.field && [...schemas.values()].map((s) => s.fields.get(p.field)).find(Boolean); return x ? { ty: x.f.coerce ? "datetime" : x.f.ty, semantic: x.f.semantic, field: x.f, ref: {} } : undefined; };
+
+  return html`<main class=${cls("board", edit && "editing")}>
+    <header class="board-head">
+      <div class="grow">${edit ? html`<${Rename} value=${b.name} onSave=${(name) => change({ name })} />` : html`<h1>${b.name}</h1>`}${b.description && html`<p class="muted">${b.description}</p>`}</div>
+      ${edit ? html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//><${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>Save<//>`
+        : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
+        : html`<${Btn} kind="bare" icon="refresh" aria-label="Refresh all" title="Refresh all" onClick=${() => setTick(tick + 1)} />
+          <${Btn} kind="bare" class=${star && "starred"} aria-label="Star" aria-pressed=${star} onClick=${() => tag("board", board.id, { starred: !star }).catch(failed)}><${Icon} n="star" fill=${star} /><//>
+          <${Btn} kind="bare" icon=${full ? "shrink" : "expand"} aria-label=${full ? "Exit full screen" : "Full screen"} title=${full ? "Exit full screen" : "Full screen"} onClick=${() => setFull(!full)} />
+          <${Menu} items=${[
+            { title: "Auto-refresh" }, ...[[0, "Off"], [1, "Every minute"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [60, "Every hour"]].map(([n, label]) => ({ label, checked: every === n, on: () => setEvery(n) })), "-",
+            { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, { label: "Duplicate", icon: "copy", on: () => post("/api/boards", { ...strip(board), name: `${board.name} (copy)`, tiles: board.tiles.map(({ k, id, card, ...t }) => t) }).then((r) => { loadLibrary(); go(`/dashboard/${r.id}`); toast("Copy created."); }, failed) },
+            { label: "Move", icon: "folder", on: () => setDlg("move") }, "-", { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "board", id: board.id, name: board.name }, () => go("/collection", { force: true })) },
+          ]} />
+          <${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//>`}
+    </header>
+    ${edit && html`<div class="toolbar"><${Drop} class="btn soft small" width=${340} panel=${(close) => html`<${CardPicker} onPick=${(id) => { close(); addCard(id); }} />`}><${Icon} n="plus" size=${14} /><span>Card</span><//>
+      <${Btn} small icon="heading" onClick=${() => add({ kind: "heading", opts: { text: "Section heading" } }, 24, 1)}>Heading<//><${Btn} small icon="text" onClick=${() => add({ kind: "text", opts: { text: "" } }, 8, 4)}>Text<//>
+      <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//>
+      <span class="muted">Drag a card's title to move it, or its corner to resize it.</span></div>`}
+    ${b.params.length > 0 && html`<div class="params stick">${b.params.map((p) => {
+      const gear = edit && html`<button type="button" class="chip-x" title="Edit filter" aria-label=${`Edit ${p.name}`} onClick=${() => setDlg({ param: p.id })}><${Icon} n="sliders" size=${13} /></button>`;
+      if (p.type === "unit") return html`<span key=${p.id} class=${cls("param", values[p.id] && "set")}><${Drop} class="param-b" panel=${(close) => html`<${MenuList} onClose=${close} items=${[["", "Card default"], ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k))].map(([k, l]) => ({ label: l, checked: (values[p.id] || "") === k, on: () => setValue(p.id, k || undefined) }))} />`}><span class="param-n">${p.name}</span>${values[p.id] && html`<b>${BUCKETS.find((x) => x[0] === values[p.id])?.[1].toLowerCase()}</b>`}<${Icon} n="chevDown" size=${13} /><//>${gear}</span>`;
+      return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p) }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
+    })}${!edit && b.params.some((p) => !same(values[p.id], p.default)) && html`<button type="button" class="link" onClick=${() => setValues(Object.fromEntries(b.params.filter((p) => p.default !== undefined).map((p) => [p.id, p.default])))}>Reset</button>`}</div>`}
+    ${!b.tiles.length ? html`<${Empty} icon="board" title="This dashboard is empty">${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//>`
+      : html`<${Grid} tiles=${b.tiles} edit=${edit} onLayout=${(tiles) => change({ tiles })} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight}
+          onDrop=${() => setDraft((d) => ({ ...d, tiles: settle(d.tiles.filter((x) => x.k !== t.k)) }))} onChange=${(f) => setTile(t.k, f)} />`} />`}
+    ${dlg === "save" && html`<${SaveDialog} title="Save dashboard" what="dashboard" name=${b.name} description=${insight ? "" : b.description} onClose=${() => setDlg(null)} onSave=${(m) => save(m)} />`}
+    ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
+    ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "board", ...board }} onClose=${() => setDlg(null)} />`}
+    ${dlg?.param && b.params.some((p) => p.id === dlg.param) && html`<${ParamDialog} p=${b.params.find((p) => p.id === dlg.param)} cards=${cards} schemas=${schemas} col=${paramCol(b.params.find((p) => p.id === dlg.param))} value=${values[dlg.param]} onClose=${() => setDlg(null)}
+      onChange=${(p) => change({ params: b.params.map((x) => (x.id === p.id ? p : x)) })} onMap=${(k, m) => setTile(k, (t) => { const maps = { ...t.opts.maps }; if (m) maps[dlg.param] = m; else delete maps[dlg.param]; return { ...t, opts: { ...t.opts, maps } }; })}
+      onDrop=${() => { const id = dlg.param; setDlg(null); setValue(id, undefined); setDraft((d) => ({ ...d, params: d.params.filter((x) => x.id !== id), tiles: d.tiles.map((t) => { if (!t.opts.maps?.[id]) return t; const { [id]: _, ...maps } = t.opts.maps; return { ...t, opts: { ...t.opts, maps } }; }) })); }} />`}
+  </main>`;
+}
+const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tiles: b.tiles.map(({ k, card, ...t }) => ({ ...t, name: card?.name })) });
+
+function CardPicker({ onPick }) {
+  const lib = library.use() || [];
+  const list = lib.filter((x) => x.kind === "card" && !x.trashed_at);
+  const folder = Object.fromEntries(lib.filter((x) => x.kind === "folder").map((f) => [f.id, f.name]));
+  return html`<${SearchList} groups=${[{ items: list.map((c) => ({ key: c.id, label: c.name, sub: folder[c.folder_id], icon: shapeIcon(c.shape) })) }]} placeholder="Search saved questions" empty="No saved questions yet." onPick=${(x) => onPick(x.key)}
+    foot=${html`<div class="slist-foot"><a class="menu-item" href="/ask"><${Icon} n="plus" /><span>Create a new question</span></a></div>`} />`;
+}
+
+/** Kolom dari semua tabel yang dipakai kartu di dashboard ini. */
+function NewParam({ cards, schemas, onAdd, close }) {
+  const [pick, set] = useState(false);
+  const groups = useMemo(() => {
+    const out = new Map();
+    for (const t of cards) {
+      const S = schemas.get(cardDb(t.card));
+      if (!S) continue;
+      const refs = t.card.ask.query ? columnsOf(t.card.ask.query, S).flatMap((g) => g.items) : Object.values(t.card.ask.native.vars || {}).map((v) => ({ ref: { field: v.field } }));
+      for (const i of refs) {
+        const x = i.ref.field && S.fields.get(i.ref.field);
+        if (!x || x.f.hidden || ["pk", "fk", "long_text"].includes(x.f.semantic)) continue;
+        if (!out.has(x.t.id)) out.set(x.t.id, { title: x.t.label, items: new Map() });
+        out.get(x.t.id).items.set(x.f.id, { ref: { field: x.f.id }, label: x.f.label, ty: x.f.coerce ? "datetime" : x.f.ty, semantic: x.f.semantic, field: x.f });
+      }
+    }
+    return [...out.values()].map((g) => ({ ...g, items: [...g.items.values()] }));
+  }, [cards, schemas]);
+  if (pick) return html`<${ColumnPicker} groups=${groups} only=${(i) => !isTime(i.ty)} onPick=${(i) => { close(); onAdd({ name: i.label, type: isNum(i.ty) && !["category", "score"].includes(i.semantic) ? "number" : "text", field: i.ref.field }); }} />`;
+  return html`<${MenuList} onClose=${() => {}} items=${[{ label: "Time", icon: "calendar", hint: "all cards", on: () => { close(); onAdd({ name: "Time", type: "date" }); } }, { label: "Column value", icon: "text", hint: "city, category\u2026", on: () => set(true) }, { label: "Chart time unit", icon: "clock", hint: "day, month\u2026", on: () => { close(); onAdd({ name: "Time unit", type: "unit" }); } }]} />`;
+}
+
+function ParamDialog({ p, cards, schemas, col, value, onChange, onMap, onDrop, onClose }) {
+  const rows = cards.map((t) => {
+    const S = schemas.get(cardDb(t.card)), n = t.card.ask.native, m = t.opts.maps?.[p.id];
+    if (n) {
+      const vs = Object.entries(n.vars || {}).filter(([, v]) => v.type !== "date" || p.type === "date");
+      return { t, m, pick: html`<${Select} value=${m?.var || ""} aria-label="Variables" options=${[{ value: "", label: vs.length ? "Not linked" : "Has no variables" }, ...vs.map(([k, v]) => ({ value: k, label: v.label || k }))]} onChange=${(v) => onMap(t.k, v ? { var: v } : null)} />` };
+    }
+    const groups = columnsOf(t.card.ask.query, S), fit = p.type === "date" ? (i) => isTime(i.ty) : p.type === "number" ? (i) => isNum(i.ty) : (i) => !isTime(i.ty);
+    return { t, m, pick: html`<span class="inline"><${Drop} class="btn soft small" width=${300} align="end" panel=${(close) => html`<${ColumnPicker} groups=${groups} only=${fit} onPick=${(i) => { onMap(t.k, { col: i.ref }); close(); }} />`}><span>${m?.col ? refLabel(m.col, groups) : "Not linked"}</span><${Icon} n="chevDown" size=${13} /><//>${m && html`<${Btn} small kind="bare" icon="x" aria-label="Remove" onClick=${() => onMap(t.k, null)} />`}</span>` };
+  });
+  return html`<${Dialog} title="Edit filter" width=${560} onClose=${onClose} foot=${html`<${Btn} kind="bare" icon="trash" onClick=${onDrop}>Delete filter<//><span class="grow"></span><${Btn} kind="main" onClick=${onClose}>Done<//>`}>
+    <div class="form"><${Field} label="Name"><${Input} value=${p.name} onInput=${(name) => onChange({ ...p, name: name || "Filter" })} /><//>
+      <div class="field"><span class="field-label">Value when the dashboard opens</span>${p.type === "unit" ? html`<${Select} value=${p.default || ""} aria-label="Default value" options=${[{ value: "", label: "Card default" }, ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k)).map(([value, label]) => ({ value, label }))]} onChange=${(v) => { const n = { ...p, default: v || undefined }; if (!v) delete n.default; onChange(n); }} />`
+        : html`<div class="inline"><${Param} p=${{ ...p, name: p.default ? "" : "All data", col }} value=${p.default} onChange=${(v) => { const n = { ...p, default: v }; if (!filled(v)) delete n.default; onChange(n); }} />${filled(value) && !same(value, p.default) && html`<button type="button" class="link" onClick=${() => onChange({ ...p, default: value })}>Use current value</button>`}</div>`}</div>
+      ${p.type !== "unit" && html`<div class="field"><span class="field-label">Column to filter on each card</span><ul class="maps">${rows.map((r) => html`<li key=${r.t.k} class=${cls(!r.m && "off")}><span class="grow">${r.t.opts.title || r.t.card.name}</span>${r.pick}</li>`)}</ul></div>`}
+    </div><//>`;
+}
+
+/** Teks sederhana: tebal, miring, kode, tautan, daftar, dan judul kecil. */
+function Prose({ text }) {
+  const inline = (s) => {
+    const out = [], re = /\*\*(.+?)\*\*|\*(.+?)\*|`(.+?)`|\[(.+?)\]\((https?:\/\/[^\s)]+)\)/g;
+    let i = 0, m;
+    while ((m = re.exec(s))) {
+      if (m.index > i) out.push(s.slice(i, m.index));
+      out.push(m[1] ? html`<b>${m[1]}</b>` : m[2] ? html`<i>${m[2]}</i>` : m[3] ? html`<code>${m[3]}</code>` : html`<a href=${m[5]} target="_blank" rel="noopener noreferrer">${m[4]}</a>`);
+      i = re.lastIndex;
+    }
+    return [...out, s.slice(i)];
+  };
+  const blocks = [];
+  for (const line of text.split("\n")) {
+    const li = /^\s*[-*] (.+)/.exec(line), h = /^#{1,3} (.+)/.exec(line), last = blocks[blocks.length - 1];
+    if (li) { if (last?.li) last.li.push(li[1]); else blocks.push({ li: [li[1]] }); }
+    else if (h) blocks.push({ h: h[1] });
+    else if (!line.trim()) blocks.push({});
+    else if (last?.p) last.p.push(line);
+    else blocks.push({ p: [line] });
+  }
+  return html`<div class="prose">${blocks.map((x) => x.li ? html`<ul>${x.li.map((l) => html`<li>${inline(l)}</li>`)}</ul>` : x.h ? html`<h4>${inline(x.h)}</h4>` : x.p ? html`<p>${x.p.map((l, i) => html`${i > 0 && html`<br />`}${inline(l)}`)}</p>` : null)}</div>`;
+}
+
+const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight }) {
+  const tools = edit && html`<span class="tile-tools"><button type="button" class="grab-b" aria-label="Move this card. Use the arrow keys to move it, Shift and arrow keys to resize it." title="Drag to move" ...${grab}><${Icon} n="grip" size=${14} /></button><${Btn} small kind="bare" icon="x" aria-label="Remove from dashboard" title="Remove from dashboard" onClick=${onDrop} /></span>`;
+  if (t.kind === "heading") return html`<div class="tile-h">${edit ? html`<${Rename} value=${t.opts.text || ""} placeholder="Section heading" onSave=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<h2>${t.opts.text}</h2>`}<span class="grow"></span>${tools}</div>`;
+  if (t.kind === "text") return html`<div class="tile-in">${edit && html`<header ...${{ onPointerDown: grab.onPointerDown }}><span class="grow muted">Note</span>${tools}</header>`}${edit ? html`<${Area} value=${t.opts.text} placeholder="Write a note. You can use **bold**, *italic*, - lists, and [links](https://...)." aria-label="Note" onInput=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<${Prose} text=${t.opts.text || ""} />`}</div>`;
+  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} />`;
+}, (a, b) => !a.edit && !b.edit && a.t === b.t && a.S === b.S && a.params === b.params && a.values === b.values && a.tick === b.tick);
+
+function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight }) {
+  const card = t.card;
+  const x = useMemo(() => applied(t, params, values), [t, params, values]);
+  const [r, setR] = useState({ busy: true });
+  const [menu, setMenu] = useState(null);
+  const [sql, setSql] = useState(null);
+  const body = { ask: card.ask, filters: x.filters, vars: x.vars, ...(x.unit ? { unit: x.unit } : {}) };
+  const key = JSON.stringify(body);
+  useEffect(() => {
+    if (card.trashed) return;
+    const stop = new AbortController();
+    setR((o) => ({ ...o, busy: true }));
+    post("/api/run", body, stop.signal).then((res) => setR({ res }), (error) => !stop.signal.aborted && setR({ error }));
+    return () => stop.abort();
+  }, [key, tick]);
+  const now = useMemo(() => tidy(merged(card.ask, x)), [key]);
+  const plain = !x.filters.length && !Object.keys(x.vars).length && !x.unit;
+  const href = !card.id ? askUrl(now, card.viz) : plain ? `/ask/${card.id}` : card.ask.native ? `/ask/${card.id}#${pack({ ask: card.ask, viz: card.viz, vars: x.vars })}` : askUrl(now, card.viz);
+  const q = now.query;
+  const drill = !edit && q ? (e) => setMenu(e) : undefined;
+  const onCell = !edit && q && (q.aggs?.length || q.groups?.length) ? (e) => setMenu({ dims: r.res.cols.map((c, i) => ({ col: c, value: e.row[i] })).filter((d) => d.col.role === "dim"), metric: e.col.role === "metric" ? e.col : null, value: e.value, x: e.x, y: e.y }) : undefined;
+  // Titik yang diklik bisa langsung jadi saringan seluruh dashboard.
+  const whole = (menu?.dims || []).flatMap((d) => params.filter((p) => p.type !== "unit" && (p.field ? p.field === d.col.field_id : p.type === "date" && t.opts.maps?.[p.id]?.col && sameRef(t.opts.maps[p.id].col, d.col.r))).map((p) => { const { op, args } = pin(d.col, d.value); return { label: `Filter dashboard: ${p.name}`, icon: "filter", on: () => { setMenu(null); setValue(p.id, { op, args }); } }; }));
+  const title = t.opts.title || card.name;
+  return html`<div class="tile-in">
+    <header ...${edit ? { onPointerDown: grab.onPointerDown } : {}}>
+      ${edit ? html`<span class="tile-t" title=${title}>${title}</span>` : html`<a class="tile-t" href=${href} title=${title}>${title}</a>`}
+      ${card.description && html`<span class="tip-i" title=${card.description}><${Icon} n="info" size=${14} /></span>`}
+      ${x.missed.length > 0 && html`<span class="tip-i warn" title=${`Not affected by: ${x.missed.join(", ")}`}><${Icon} n="eyeOff" size=${14} /></span>`}
+      <span class="grow"></span>${r.busy && r.res && html`<${Spin} size=${13} />`}
+      ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title on the dashboard" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
+        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[{ label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
+    </header>
+    <div class=${cls("tile-b", r.busy && r.res && "stale")}>
+      ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini onDrill=${drill} table=${{ onCell }} />`}
+    </div>
+    ${menu && html`<${Pop} at=${{ x: menu.x, y: menu.y }} width=${270} onClose=${() => setMenu(null)}><${DrillMenu} m=${menu} ask=${now} S=${S} close=${() => setMenu(null)} more=${whole} /><//>`}
+    ${sql && html`<${SqlDialog} sql=${sql} onClose=${() => setSql(null)} />`}
+  </div>`;
+}
+
+function TileTitle({ t, onSave }) {
+  const [v, set] = useState(t.opts.title || "");
+  return html`<div class="form"><${Field} label="Title on this dashboard"><${Input} autofocus value=${v} placeholder=${t.card.name} onInput=${set} onKeyDown=${(e) => e.key === "Enter" && onSave(v.trim())} /><//><div class="pop-foot"><span class="grow"></span><${Btn} kind="main" onClick=${() => onSave(v.trim())}>Save<//></div></div>`;
+}

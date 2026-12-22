@@ -1,0 +1,16 @@
+# A copy of webview2-com-sys 0.39.1 (MIT, https://github.com/wravery/webview2-rs) with one change:
+# WebView2Loader.dll is found at run time instead of being linked. See src/lib.rs.
+[package]
+name = "webview2-com-sys"
+version = "0.39.1"
+edition = "2021"
+license = "MIT"
+description = "Bindings generated with the windows crate for the WebView2 COM APIs"
+repository = "https://github.com/wravery/webview2-rs"
+
+[lib]
+name = "webview2_com_sys"
+
+[dependencies]
+windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }

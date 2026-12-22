@@ -1,0 +1,138 @@
+//! Urusan dengan sistem operasi: kotak pesan, folder Downloads, dan hal khusus Windows.
+use crate::types::{Fail, Res};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Pesan untuk pengguna yang tidak membuka Tilik dari terminal.
+pub fn tell(title: &str, text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+        let (t, x) = (wide(title), wide(text));
+        // SAFETY: kedua teks diakhiri nol dan hidup sampai kotaknya ditutup.
+        unsafe { MessageBoxW(std::ptr::null_mut(), x.as_ptr(), t.as_ptr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
+    }
+    #[cfg(target_os = "macos")]
+    quiet(Command::new("/usr/bin/osascript").args(["-e", "on run argv", "-e", "display dialog (item 2 of argv) with title (item 1 of argv) buttons {\"OK\"} default button 1 with icon caution", "-e", "end run", title, text])).ok();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if quiet(Command::new("notify-send").args(["--app-name=Tilik", title, text])).is_err() {
+        quiet(Command::new("zenity").args(["--warning", "--no-markup", "--title", title, "--text", text])).ok();
+    }
+}
+
+#[cfg(not(windows))]
+fn quiet(c: &mut Command) -> std::io::Result<()> {
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|_| ())
+}
+
+/// Tempat menaruh hasil unduhan: folder Downloads, atau folder rumah kalau tidak ada.
+pub fn downloads() -> Res<PathBuf> {
+    let u = directories::UserDirs::new().ok_or_else(|| Fail::new("Your Downloads folder could not be found."))?;
+    // Linux tanpa pengaturan folder pengguna tidak menyebut letaknya, jadi nama bawaannya ikut dicoba.
+    let usual = u.home_dir().join("Downloads");
+    Ok([u.download_dir(), Some(usual.as_path())].into_iter().flatten().find(|d| d.is_dir()).unwrap_or(u.home_dir()).to_path_buf())
+}
+
+/// Nama yang belum dipakai di folder itu: laporan.csv, laporan (2).csv, dan seterusnya.
+pub fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let dot = if ext.is_empty() { "" } else { "." };
+    (1..).map(|n| dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){dot}{ext}") })).find(|p| !p.exists()).unwrap_or_else(|| dir.join(name))
+}
+
+/// Tunjukkan berkasnya di pengelola berkas.
+pub fn reveal(path: &Path) -> Res<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer punya aturan kutip sendiri, jadi argumennya ditulis utuh.
+        Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn()?;
+    }
+    #[cfg(target_os = "macos")]
+    Command::new("/usr/bin/open").arg("-R").arg(path).stdin(Stdio::null()).spawn()?;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    open::that_detached(path.parent().unwrap_or(path))?;
+    Ok(())
+}
+
+/// Nyalakan ulang diri sendiri sebagai proses terpisah. Keluarannya ditulis ke tilik.log di folder data.
+pub fn detach(dir: &Path) -> Res<()> {
+    let log = std::fs::File::create(dir.join("tilik.log"))?;
+    let rest = std::env::args_os().skip(1).filter(|a| a != "--detach");
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args(rest).arg("--behind").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Grup proses sendiri, supaya tidak ikut dimatikan saat induknya selesai.
+        c.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const NEW_GROUP_WITHOUT_CONSOLE: u32 = 0x0000_0208;
+        c.creation_flags(NEW_GROUP_WITHOUT_CONSOLE);
+    }
+    c.spawn()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Tilik.exe tidak membawa jendela terminal. Kalau dipanggil dari terminal, tulisannya disambungkan ke sana.
+pub fn join_terminal() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        // SAFETY: tanpa syarat. Gagal kalau tidak ada terminal, dan itu tidak apa-apa.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+/// Windows hanya mengizinkan program yang baru diklik memindahkan jendela ke depan.
+/// Izin itu diteruskan ke Tilik yang sudah berjalan.
+pub fn pass_focus() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        // SAFETY: tanpa syarat.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+}
+
+/// Taruh WebView2Loader.dll resmi dari Microsoft di folder data lalu muat dari sana.
+/// Dengan begitu Tilik tetap satu berkas, dan tetap bisa jalan kalau pemuatnya gagal.
+#[cfg(windows)]
+pub fn load_webview2(dir: &Path) -> Result<(), String> {
+    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+    const LOADER: &[u8] = include_bytes!("../vendor/webview2-loader/WebView2Loader.dll");
+    let dir = dir.join("webview");
+    let path = dir.join("WebView2Loader.dll");
+    if std::fs::read(&path).ok().as_deref() != Some(LOADER) {
+        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, LOADER)).map_err(|e| e.to_string())?;
+    }
+    let p: Vec<u16> = { use std::os::windows::ffi::OsStrExt; path.as_os_str().encode_wide().chain([0]).collect() };
+    // SAFETY: alamat lengkap yang diakhiri nol, dan isinya baru saja dicocokkan dengan salinan di dalam program.
+    if unsafe { LoadLibraryW(p.as_ptr()) }.is_null() { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_files_never_replace_each_other() {
+        let d = std::env::temp_dir().join(format!("tilik-names-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for want in ["sales.csv", "sales (2).csv", "sales (3).csv"] {
+            let p = free_name(&d, "sales.csv");
+            assert_eq!(p.file_name().unwrap(), want);
+            std::fs::write(&p, "x").unwrap();
+        }
+        assert_eq!(free_name(&d, "plain").file_name().unwrap(), "plain");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

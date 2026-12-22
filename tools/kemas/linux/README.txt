@@ -1,0 +1,26 @@
+TILIK FOR LINUX (64-bit, x86)
+
+Start
+  Option 1: run ./tilik in a terminal. Tilik opens in its own window.
+  Option 2: run ./install.sh once. After that Tilik is in your
+            applications menu and opens with one click.
+
+If Tilik opens in your browser instead of its own window
+  The window needs WebKitGTK. Many desktops already have it. If yours does
+  not, install it and open Tilik again:
+    Ubuntu, Debian, Mint : sudo apt install libwebkit2gtk-4.1-0
+    Fedora               : sudo dnf install webkit2gtk4.1
+    Arch                 : sudo pacman -S webkit2gtk-4.1
+  Everything also works in the browser.
+
+Stop
+  Close the window. In the browser: Settings > Quit Tilik.
+
+Uninstall
+  ./install.sh --remove   (your data is kept)
+
+Your data
+  Stored in ~/.local/share/tilik. To make a backup, close Tilik first,
+  then copy that folder.
+  Tilik can only be opened from this computer, not from the network.
+  Database passwords are saved in that folder without encryption.

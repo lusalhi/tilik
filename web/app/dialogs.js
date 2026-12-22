@@ -1,0 +1,118 @@
+// Dialog yang dipakai di beberapa halaman: simpan, pindah, tambah ke dashboard, dan rincian baris.
+import { html, useState, useEffect, useMemo, useLoad } from "./kit.js";
+import { get, post, put, library, loadLibrary, tag } from "./api.js";
+import { download, copy } from "./window.js";
+import { Btn, Icon, Dialog, Field, Input, Area, Select, toast, failed, Loading, Problem, SearchList, Menu, Spin } from "./ui.js";
+import { show, num } from "./format.js";
+import { askUrl, typeIcon } from "./model.js";
+import { go } from "./router.js";
+
+/** Folder sebagai pilihan bertingkat. */
+export function folderOptions(lib, skip) {
+  const f = (lib || []).filter((x) => x.kind === "folder" && !x.trashed_at);
+  const out = [{ value: "", label: "Collection (top level)" }];
+  const walk = (parent, depth) => { for (const x of f.filter((y) => (y.folder_id ?? null) === parent && y.id !== skip)) { out.push({ value: x.id, label: "\u2003".repeat(depth) + x.name }); if (depth < 12) walk(x.id, depth + 1); } };
+  walk(null, 1);
+  return out;
+}
+const lastFolder = { v: "" };
+
+export function SaveDialog({ title = "Save question", name: n0, description: d0, folder: f0, onSave, onClose, what = "question" }) {
+  const lib = library.use();
+  const [name, setName] = useState(n0 || ""), [about, setAbout] = useState(d0 || ""), [folder, setFolder] = useState(f0 ?? lastFolder.v);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!lib) loadLibrary().catch(failed); }, []);
+  const save = async () => {
+    if (!name.trim()) return;
+    setBusy(true);
+    try { lastFolder.v = folder; await onSave({ name: name.trim(), description: about.trim() || null, folder_id: folder === "" ? null : folder }); } catch (e) { failed(e); setBusy(false); }
+  };
+  return html`<${Dialog} title=${title} onClose=${onClose} foot=${html`<${Btn} kind="bare" onClick=${onClose}>Cancel<//><${Btn} kind="main" busy=${busy} disabled=${!name.trim()} onClick=${save}>Save<//>`}>
+    <div class="form" onKeyDown=${(e) => e.key === "Enter" && e.target.tagName === "INPUT" && save()}>
+      <${Field} label="Name"><${Input} autofocus value=${name} onInput=${setName} /><//>
+      <${Field} label="Description"><${Area} value=${about} onInput=${setAbout} placeholder=${`Optional. Describe this ${what} for later.`} /><//>
+      <${Field} label="Folder"><${Select} value=${folder} options=${folderOptions(lib)} onChange=${setFolder} /><//>
+    </div>
+  <//>`;
+}
+
+export function MoveDialog({ item, onClose }) {
+  const lib = library.use();
+  const [to, set] = useState(item.folder_id ?? "");
+  return html`<${Dialog} title=${`Move "${item.name}"`} width=${400} onClose=${onClose} foot=${html`<${Btn} kind="bare" onClick=${onClose}>Cancel<//><${Btn} kind="main" onClick=${() => tag(item.kind, item.id, { folder_id: to === "" ? null : to }).then(() => { toast("Moved."); onClose(); }, failed)}>Move<//>`}>
+    <${Field} label="In folder"><${Select} value=${to} options=${folderOptions(lib, item.kind === "folder" ? item.id : null)} onChange=${set} /><//>
+  <//>`;
+}
+
+export function FolderDialog({ folder, parent, onClose }) {
+  const [name, set] = useState(folder?.name || "");
+  const save = () => name.trim() && (folder ? put(`/api/folders/${folder.id}`, { name: name.trim(), parent_id: folder.folder_id }) : post("/api/folders", { name: name.trim(), parent_id: parent ?? null })).then(loadLibrary).then(onClose, failed);
+  return html`<${Dialog} title=${folder ? "Rename folder" : "New folder"} width=${400} onClose=${onClose} foot=${html`<${Btn} kind="bare" onClick=${onClose}>Cancel<//><${Btn} kind="main" disabled=${!name.trim()} onClick=${save}>Save<//>`}>
+    <${Field} label="Name"><${Input} autofocus value=${name} onInput=${set} onKeyDown=${(e) => e.key === "Enter" && save()} /><//><//>`;
+}
+
+export async function trashItem(item, after) {
+  try {
+    await tag(item.kind, item.id, { trashed: true });
+    toast(`"${item.name}" moved to trash.`, { action: { label: "Undo", on: () => tag(item.kind, item.id, { trashed: false }).catch(failed) } });
+    after?.();
+  } catch (e) { failed(e); }
+}
+
+/** Tempelkan pertanyaan tersimpan ke dashboard yang ada atau yang baru. */
+export function AddToBoard({ card, onClose }) {
+  const lib = library.use();
+  const boards = (lib || []).filter((x) => x.kind === "board" && !x.trashed_at);
+  const add = async (id) => {
+    try {
+      const b = id ? await get(`/api/boards/${id}`) : { name: card.name, description: null, folder_id: card.folder_id ?? null, params: [], tiles: [] };
+      const y = b.tiles.reduce((m, t) => Math.max(m, t.y + t.h), 0), small = ["number", "trend", "gauge"].includes(card.viz?.type);
+      const body = { ...b, tiles: [...b.tiles.map(({ card, ...t }) => t), { kind: "card", card_id: card.id, x: 0, y, w: small ? 6 : 12, h: small ? 4 : 8, opts: {} }] };
+      const r = id ? await put(`/api/boards/${id}`, body) : await post("/api/boards", body);
+      loadLibrary().catch(() => {});
+      onClose();
+      toast(`Already in "${b.name}".`, { action: { label: "Open", on: () => go(`/dashboard/${r.id}`) } });
+    } catch (e) { failed(e); }
+  };
+  return html`<${Dialog} title="Add to dashboard" width=${420} class="flush" onClose=${onClose}><${SearchList} groups=${[{ items: [{ key: "new", label: "New dashboard", icon: "plus" }] }, { title: "Dashboard", items: boards.map((b) => ({ key: b.id, label: b.name, icon: "board" })) }]} placeholder="Search dashboards" onPick=${(x) => add(x.key === "new" ? null : x.key)} /><//>`;
+}
+
+/** Menu unduh hasil lengkap, bukan hanya yang tampil di layar. */
+export function ExportMenu({ body, name, children, class: c }) {
+  const [busy, set] = useState(false);
+  const run = (format) => async () => {
+    set(true);
+    try { await download({ ...body(), format, name }); } catch (e) { failed(e); }
+    set(false);
+  };
+  if (busy) return html`<span class="btn bare small"><${Spin} size=${14} /><span>Preparing file</span></span>`;
+  return html`<${Menu} class=${c} label="Download" icon="download" items=${[{ title: "Download all rows" }, { label: "Excel (.xlsx)", icon: "sheet", on: run("xlsx") }, { label: "CSV", icon: "text", on: run("csv") }, { label: "JSON", icon: "json", on: run("json") }]}>${children}<//>`;
+}
+
+export function SqlDialog({ sql, onClose, onConvert }) {
+  return html`<${Dialog} title="SQL that runs" width=${720} onClose=${onClose} foot=${html`<${Btn} icon="copy" onClick=${() => copy(sql).then((ok) => (ok ? toast("SQL copied.") : toast("Copying was not allowed.", { bad: true })))}>Copy<//>${onConvert && html`<${Btn} kind="main" icon="sql" onClick=${onConvert}>Convert to SQL<//>`}`}><pre class="code">${sql}</pre><//>`;
+}
+
+/** Semua isi satu baris, lengkap dengan data lain yang merujuk kepadanya. */
+export function RecordDialog({ S, table, pk, row, cols, onClose }) {
+  const [at, setAt] = useState({ table, pk, row, cols });
+  const t = S.byId.get(at.table), key = t?.fields.find((f) => f.semantic === "pk");
+  const { data, error } = useLoad(async (signal) => {
+    if (!t || !key || at.pk === undefined || at.pk === null) return { cols: at.cols, row: at.row };
+    const r = await post("/api/run", { ask: { query: { db: t.db_id, source: { table: t.id }, filters: [{ col: { field: key.id }, op: "=", args: [at.pk] }], limit: 1 } } }, signal);
+    if (!r.rows.length) throw new Error("This row can't be found anymore.");
+    return { cols: r.cols, row: r.rows[0] };
+  }, [at]);
+  const inbound = useMemo(() => (key && at.pk !== undefined ? S.tables.flatMap((o) => o.fields.filter((f) => f.fk_field === key.id).map((f) => ({ o, f }))).slice(0, 12) : []), [at]);
+  const filterTo = (x) => ({ query: { db: t.db_id, source: { table: x.o.id }, filters: [{ col: { field: x.f.id }, op: "=", args: [at.pk] }] } });
+  const { data: counts } = useLoad((signal) => Promise.all(inbound.map((x) => { const a = filterTo(x); a.query.aggs = [{ fn: "count" }]; return post("/api/run", { ask: a }, signal).then((r) => r.rows[0][0], () => null); })), [at]);
+  const nameCol = data?.cols.findIndex((c) => c.semantic === "name") ?? -1;
+  return html`<${Dialog} title=${nameCol >= 0 && data.row[nameCol] ? String(data.row[nameCol]) : `${t?.label || "Row"}${at.pk !== undefined && at.pk !== null ? ` #${at.pk}` : ""}`} sub=${t?.label} width=${620} onClose=${onClose}>
+    ${error ? html`<${Problem} error=${error} />` : !data ? html`<${Loading} />` : html`<dl class="record">${data.cols.map((c, i) => {
+      const f = c.field_id && S.fields.get(c.field_id)?.f, to = f?.fk_field && S.fields.get(f.fk_field), v = data.row[i];
+      return html`<div key=${c.name}><dt><${Icon} n=${typeIcon(c)} size=${13} />${c.label}</dt><dd>${v === null ? html`<span class="nil">empty</span>` : to && to.f.semantic === "pk" ? html`<button type="button" class="link" onClick=${() => setAt({ table: to.t.id, pk: v })}>${show(v, c)} <span class="muted">in ${to.t.label}</span></button>` : show(v, c)}</dd></div>`;
+    })}</dl>
+    ${inbound.length > 0 && html`<h4 class="rel-h">Related data</h4><div class="rels">${inbound.map((x, i) => html`<button type="button" class="menu-item" disabled=${counts?.[i] === 0} onClick=${() => { onClose(); go(askUrl(filterTo(x), { type: "table" })); }}><${Icon} n="table" /><span class="grow">${x.o.label}${x.f.label !== `${t.label} ID` ? html`<small>through ${x.f.label}</small>` : ""}</span><b>${counts ? (counts[i] === null ? "?" : num(counts[i])) : "\u2026"}</b></button>`)}</div>`}`}
+  <//>`;
+}
+

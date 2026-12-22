@@ -1,0 +1,194 @@
+//! Keadaan aplikasi yang sedang berjalan dan jalur menjalankan pertanyaan.
+use crate::drivers::{Engine, Job, Rows, collect};
+use crate::import::Sheet;
+use crate::query::compile::{self, Ctx};
+use crate::query::sql::{Dialect, Sql, WeekStart};
+use crate::query::{Ask, Filter, native};
+use crate::store::Store;
+use crate::types::{OutCol, Res};
+use chrono::{NaiveDateTime, Utc};
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use crate::window::Remote;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Notify;
+
+pub const RAW_ROWS: usize = 2_000;
+pub const GROUP_ROWS: usize = 10_000;
+
+pub struct Pending {
+    pub at: Instant,
+    pub file: String,
+    pub sheets: Vec<Sheet>,
+}
+
+pub struct App {
+    pub store: Store,
+    pub dir: PathBuf,
+    engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
+    pub pending: Mutex<HashMap<String, Pending>>,
+    pub quit: Notify,
+    /// true selama data contoh sedang dibuat, supaya halaman depan tidak mengira datanya kosong.
+    pub preparing: AtomicBool,
+    /// Jendela Tilik sendiri, kalau sedang terbuka.
+    pub window: Arc<Remote>,
+    /// Berkas yang sudah disimpan ke Downloads, supaya bisa ditunjukkan di foldernya.
+    pub saved: Mutex<Vec<PathBuf>>,
+}
+
+/// Isian sementara dari dashboard atau panel variabel.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Extra {
+    pub filters: Vec<Filter>,
+    pub vars: HashMap<String, Value>,
+    pub unit: Option<String>,
+}
+
+pub struct Ready {
+    pub engine: Arc<Engine>,
+    pub dialect: Dialect,
+    pub sql: Sql,
+    pub cols: Option<Vec<OutCol>>,
+    pub cap: usize,
+}
+
+#[derive(Serialize)]
+pub struct Answer {
+    #[serde(flatten)]
+    pub rows: Rows,
+    pub limit: usize,
+    pub ms: u64,
+}
+
+impl App {
+    pub fn new(store: Store, dir: PathBuf) -> App {
+        App { store, dir, engines: Mutex::default(), pending: Mutex::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+    }
+
+    pub fn uploads_path(&self) -> PathBuf {
+        self.dir.join("berkas-saya.db")
+    }
+
+    pub fn engine(&self, id: i64) -> Res<(Dialect, Arc<Engine>)> {
+        if let Some(e) = self.engines.lock().unwrap_or_else(|e| e.into_inner()).get(&id) {
+            return Ok(e.clone());
+        }
+        let s = self.store.source(id)?;
+        let e = (s.engine, Arc::new(Engine::new(s.engine, &s.spec)));
+        self.engines.lock().unwrap_or_else(|e| e.into_inner()).insert(id, e.clone());
+        Ok(e)
+    }
+
+    pub fn forget_engine(&self, id: i64) {
+        self.engines.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
+    pub fn tz(&self) -> Tz {
+        let pick = self.store.setting("timezone").filter(|t| !t.is_empty() && t != "system");
+        pick.or_else(|| iana_time_zone::get_timezone().ok()).and_then(|t| t.parse().ok()).unwrap_or(Tz::UTC)
+    }
+
+    pub fn now(&self) -> NaiveDateTime {
+        Utc::now().with_timezone(&self.tz()).naive_local()
+    }
+
+    pub fn week(&self) -> WeekStart {
+        if self.store.setting("week_start").as_deref() == Some("sunday") { WeekStart::Sunday } else { WeekStart::Monday }
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.store.setting("timeout").and_then(|s| s.parse().ok()).filter(|s| (5..=3600).contains(s)).unwrap_or(120))
+    }
+
+    /// Susun SQL akhir. `cap` membatasi jumlah baris; `None` memakai batas tampilan.
+    pub fn prepare(&self, ask: &Ask, extra: &Extra, cap: Option<usize>) -> Res<Ready> {
+        let (dialect, engine) = self.engine(ask.db())?;
+        let meta = self.store.meta();
+        let card = |id: i64| self.store.card_def(id);
+        let ctx = Ctx { meta: &meta, d: dialect, now: self.now(), week: self.week(), card: &card };
+        Ok(match ask {
+            Ask::Query(q) => {
+                let mut q = compile::with_filters(q, extra.filters.clone());
+                if let Some(u) = &extra.unit {
+                    compile::set_bucket(&mut q, u);
+                }
+                let grouped = !q.aggs.is_empty() || !q.groups.is_empty();
+                let cap = cap.unwrap_or(if grouped { GROUP_ROWS } else { RAW_ROWS });
+                // Satu baris lebih diminta supaya ketahuan kalau hasilnya terpotong.
+                let c = compile::compile(&q, &ctx, Some(cap as u64 + 1), 0)?;
+                Ready { engine, dialect, sql: c.sql, cols: Some(c.cols), cap }
+            }
+            Ask::Native(n) => {
+                let sql = native::expand(n, &extra.vars, &ctx)?;
+                Ready { engine, dialect, sql, cols: None, cap: cap.unwrap_or(GROUP_ROWS) }
+            }
+        })
+    }
+
+    /// SQL yang enak dibaca, tanpa batas baris tambahan dari Tilik.
+    pub fn show_sql(&self, ask: &Ask, extra: &Extra) -> Res<String> {
+        let (dialect, _) = self.engine(ask.db())?;
+        let meta = self.store.meta();
+        let card = |id: i64| self.store.card_def(id);
+        let ctx = Ctx { meta: &meta, d: dialect, now: self.now(), week: self.week(), card: &card };
+        Ok(match ask {
+            Ask::Query(q) => compile::compile(&compile::with_filters(q, extra.filters.clone()), &ctx, None, 0)?.sql.inline(dialect),
+            Ask::Native(n) => native::expand(n, &extra.vars, &ctx)?.inline(dialect),
+        })
+    }
+
+    pub fn job(&self, r: &Ready) -> Job {
+        let (sql, params) = r.sql.render(r.dialect);
+        Job { sql, params, hints: r.cols.clone(), max_rows: r.cap, timeout: self.timeout(), tz: self.tz() }
+    }
+
+    pub async fn run(&self, ask: &Ask, extra: &Extra) -> Res<Answer> {
+        let t = Instant::now();
+        let r = self.prepare(ask, extra, None)?;
+        let job = self.job(&r);
+        let rows = collect(r.engine.clone(), job).await?;
+        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64 })
+    }
+
+    pub async fn sync(self: &Arc<App>, id: i64) -> Res<()> {
+        let (_, e) = self.engine(id)?;
+        crate::sync::run(&self.store, e, id, self.tz()).await
+    }
+
+    /// Pastikan isi tabel ini sudah dikenali sebelum diringkas.
+    pub async fn study(&self, table: i64) {
+        let meta = self.store.meta();
+        let Some(t) = meta.table(table) else { return };
+        let Ok((_, e)) = self.engine(t.db_id) else { return };
+        if let Err(x) = crate::sync::study(&self.store, &e, self.tz(), t).await {
+            eprintln!("  Table {} could not be analyzed yet: {x}", t.name);
+        }
+    }
+
+    pub fn sync_later(self: &Arc<App>, id: i64) {
+        let app = self.clone();
+        let _ = self.store.source_status(id, "syncing", None);
+        tokio::spawn(async move {
+            if let Err(e) = app.sync(id).await {
+                eprintln!("  Sync failed: {e}");
+            }
+        });
+    }
+
+    /// Database tempat berkas unggahan disimpan, dibuat saat pertama dipakai.
+    pub fn uploads_source(&self) -> Res<i64> {
+        if let Some(s) = self.store.sources()?.into_iter().find(|s| s.kind == "uploads") {
+            return Ok(s.id);
+        }
+        let path = self.uploads_path();
+        rusqlite::Connection::open(&path)?.execute_batch("PRAGMA user_version = 1")?;
+        let spec = crate::drivers::ConnSpec { path: Some(path.to_string_lossy().into_owned()), ..Default::default() };
+        self.store.add_source("My files", Dialect::Sqlite, &spec, "uploads")
+    }
+}

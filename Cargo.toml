@@ -1,0 +1,66 @@
+[package]
+name = "tilik"
+version = "0.2.0"
+edition = "2024"
+description = "Local data analytics app: connect a database, ask questions, build dashboards."
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "tilik"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["multipart"] }
+bytes = "1"
+calamine = { version = "0.40", features = ["chrono"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+csv = "1"
+directories = "6"
+fallible-iterator = "0.2"
+futures-util = "0.3"
+iana-time-zone = "0.1"
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12", "webpki-roots"] }
+open = "5"
+postgres-protocol = "0.6"
+rusqlite = { version = "0.44", features = ["bundled", "functions", "hooks", "column_decltype"] }
+rust-embed = "8"
+rust_xlsxwriter = { version = "0.107", features = ["constant_memory", "chrono"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.14"
+tokio-stream = "0.1"
+webpki-roots = "1"
+
+# Jendela Linux memakai pustaka sistem yang dicari saat berjalan.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.9"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+
+# Salinan yang mencari WebView2Loader.dll saat berjalan. Lihat catatan di dalamnya.
+[patch.crates-io]
+webview2-com-sys = { path = "vendor/webview2-com-sys" }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"

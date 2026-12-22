@@ -1,0 +1,9 @@
+--- !tapi-tbd
+# Ditulis sendiri untuk merangkai dari Linux. Isinya hanya nama fungsi yang dipakai Tilik.
+# Pustaka aslinya sudah ada di setiap Mac.
+tbd-version: 4
+targets: [ x86_64-macos, arm64-macos ]
+install-name: '/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit'
+current-version: 1
+compatibility-version: 1
+...

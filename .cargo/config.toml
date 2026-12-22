@@ -1,0 +1,3 @@
+[env]
+# Fungsi matematika dan persentil bawaan SQLite tidak aktif secara default.
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_PERCENTILE"

@@ -1,0 +1,793 @@
+//! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
+use crate::app::{App, Extra, Pending};
+use crate::drivers::{ConnSpec, Engine, Msg, stream};
+use crate::import::{self, ColPick, Mode};
+use crate::query::sql::Dialect;
+use crate::query::{Ask, Query as Visual, Source, native};
+use crate::store::{Board, Card, Tile};
+use crate::types::{Fail, Res, Table};
+use crate::window::{Cmd, Step};
+use crate::{desk, export, insight};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+type Ax = State<Arc<App>>;
+type Out = Result<Json<Value>, Fail>;
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        let code = StatusCode::from_u16(self.status).unwrap_or(StatusCode::BAD_REQUEST);
+        (code, Json(json!({ "error": self.message, "detail": self.detail }))).into_response()
+    }
+}
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "web/"]
+struct Web;
+
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Tolak permintaan dari situs lain: alamat harus localhost, dan setiap
+/// permintaan yang mengubah sesuatu wajib membawa penanda dari Tilik.
+async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let get = |k: header::HeaderName| h.get(k).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let mine = [format!("localhost:{port}"), format!("127.0.0.1:{port}")];
+    let host = get(header::HOST);
+    let origin = get(header::ORIGIN);
+    let from_us = origin.is_empty() || mine.iter().any(|m| origin == format!("http://{m}"));
+    let marked = matches!(*req.method(), Method::GET | Method::HEAD) || h.contains_key("x-tilik");
+    if !mine.contains(&host) || !from_us || !marked {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "Request refused because it didn't come from Tilik." }))).into_response();
+    }
+    let mut r = next.run(req).await;
+    let set = r.headers_mut();
+    set.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    set.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    set.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    set.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    r
+}
+
+async fn asset(headers: HeaderMap, req: Request) -> Response {
+    let path = req.uri().path().trim_start_matches('/');
+    if path.starts_with("api/") {
+        return Fail::not_found("API address").into_response();
+    }
+    // Semua halaman ditangani antarmuka, jadi alamat tanpa berkas jatuh ke index.
+    let (name, file) = match Web::get(path).filter(|_| !path.is_empty()) {
+        Some(f) => (path.to_string(), f),
+        None if path.rsplit('/').next().is_some_and(|p| p.contains('.')) => return StatusCode::NOT_FOUND.into_response(),
+        None => match Web::get("index.html") {
+            Some(f) => ("index.html".to_string(), f),
+            None => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    let tag = format!("\"{}\"", file.metadata.sha256_hash().iter().take(12).map(|b| format!("{b:02x}")).collect::<String>());
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(tag.as_str()) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let kind = match name.rsplit('.').next().unwrap_or_default() {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "png" => "image/png",
+        "json" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    ([(header::CONTENT_TYPE, kind.to_string()), (header::ETAG, tag), (header::CACHE_CONTROL, "no-cache".to_string())], file.data.into_owned()).into_response()
+}
+
+pub fn router(app: Arc<App>, port: u16) -> Router {
+    Router::new()
+        .route("/api/boot", get(boot))
+        .route("/api/settings", put(settings))
+        .route("/api/quit", post(quit))
+        .route("/api/window", post(window))
+        .route("/api/sources", get(sources).post(source_add))
+        .route("/api/sources/test", post(source_test))
+        .route("/api/sources/{id}", put(source_edit).delete(source_drop))
+        .route("/api/sources/{id}/sync", post(source_sync))
+        .route("/api/sources/{id}/schema", get(source_schema))
+        .route("/api/tables/{id}", get(table_one).put(table_edit).delete(table_drop))
+        .route("/api/tables/{id}/insight", get(table_insight))
+        .route("/api/fields/{id}", put(field_edit))
+        .route("/api/fields/{id}/values", get(field_values))
+        .route("/api/run", post(run))
+        .route("/api/sql", post(sql))
+        .route("/api/check", post(check))
+        .route("/api/export", post(export_file))
+        .route("/api/export/save", post(export_save))
+        .route("/api/export/reveal", post(export_reveal))
+        .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
+        .route("/api/upload/{token}", post(upload_commit))
+        .route("/api/library", get(library))
+        .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
+        .route("/api/folders", post(folder_add))
+        .route("/api/folders/{id}", put(folder_edit))
+        .route("/api/cards", post(card_save))
+        .route("/api/cards/{id}", get(card_one).put(card_save_as))
+        .route("/api/cards/{id}/run", post(card_run))
+        .route("/api/boards", post(board_save))
+        .route("/api/boards/{id}", get(board_one).put(board_save_as))
+        .fallback(asset)
+        .layer(from_fn_with_state(port, guard))
+        .with_state(app)
+}
+
+// Umum
+
+async fn boot(State(a): Ax) -> Out {
+    let s = |k: &str, d: &str| a.store.setting(k).unwrap_or_else(|| d.to_string());
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "data_dir": a.dir.to_string_lossy(),
+        "timezone": a.tz().name(),
+        "now": a.now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "window": a.window.open(),
+        "preparing": a.preparing.load(std::sync::atomic::Ordering::Relaxed),
+        "settings": {
+            "theme": s("theme", "system"), "week_start": s("week_start", "monday"), "timezone": s("timezone", "system"),
+            "timeout": a.timeout().as_secs(), "currency": s("currency", "Rp"), "number_style": s("number_style", "en"),
+        },
+    })))
+}
+
+async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
+    for (k, v) in v.as_object().into_iter().flatten() {
+        let v = v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+        let ok = match k.as_str() {
+            "theme" => matches!(v.as_str(), "system" | "light" | "dark"),
+            "week_start" => matches!(v.as_str(), "monday" | "sunday"),
+            "number_style" => matches!(v.as_str(), "id" | "en"),
+            "timezone" => v == "system" || v.parse::<chrono_tz::Tz>().is_ok(),
+            "timeout" => v.parse::<u64>().is_ok_and(|n| (5..=3600).contains(&n)),
+            "currency" => v.chars().count() <= 8,
+            _ => false,
+        };
+        if !ok {
+            return Err(Fail::new("That setting value can't be used."));
+        }
+        a.store.set_setting(k, &v)?;
+        if k == "theme" {
+            a.window.send(Cmd::Dark(match v.as_str() {
+                "dark" => Some(true),
+                "light" => Some(false),
+                _ => None,
+            }));
+        }
+    }
+    boot(State(a)).await
+}
+
+async fn quit(State(a): Ax) -> Out {
+    a.quit.notify_one();
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+enum WindowIn {
+    Focus,
+    /// Halaman setuju jendelanya ditutup.
+    Close,
+    /// Halaman sedang bertanya soal perubahan yang belum disimpan.
+    Hold,
+    Zoom {
+        step: Step,
+    },
+    /// Buka halaman ini di browser.
+    Browser,
+}
+
+async fn window(State(a): Ax, headers: HeaderMap, Json(x): Json<WindowIn>) -> Out {
+    let w = &a.window;
+    match x {
+        WindowIn::Focus => {
+            w.send(Cmd::Focus);
+        }
+        WindowIn::Close => w.answer(true),
+        WindowIn::Hold => w.answer(false),
+        WindowIn::Zoom { step } => {
+            w.send(Cmd::Zoom(step));
+        }
+        WindowIn::Browser => {
+            // Alamatnya sudah diperiksa di `guard`, jadi pasti Tilik sendiri.
+            if let Some(h) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) {
+                open::that_detached(format!("http://{h}/"))?;
+            }
+        }
+    }
+    Ok(Json(json!({ "window": w.open() })))
+}
+
+// Sumber data
+
+#[derive(Deserialize)]
+struct SourceIn {
+    #[serde(default)]
+    name: String,
+    engine: Option<Dialect>,
+    #[serde(default)]
+    spec: ConnSpec,
+    /// Dipakai saat menguji perubahan tanpa mengetik ulang kata sandi.
+    #[serde(default)]
+    id: Option<i64>,
+}
+
+async fn sources(State(a): Ax) -> Out {
+    let meta = a.store.meta();
+    let list = a.store.sources()?;
+    let out: Vec<Value> = list
+        .iter()
+        .map(|s| {
+            let mut v = s.public();
+            let mine: Vec<&Table> = meta.tables.values().filter(|t| t.db_id == s.id).map(|t| t.as_ref()).collect();
+            v["tables"] = json!(mine.len());
+            v["suggested"] = json!(insight::suggest(&mine).into_iter().take(6).collect::<Vec<_>>());
+            v
+        })
+        .collect();
+    Ok(Json(json!(out)))
+}
+
+fn fill_password(a: &App, id: Option<i64>, spec: &mut ConnSpec) -> Res<()> {
+    if let (None, Some(id)) = (&spec.password, id) {
+        spec.password = a.store.source(id)?.spec.password;
+    }
+    Ok(())
+}
+
+fn check_spec(d: Dialect, spec: &mut ConnSpec) -> Res<()> {
+    if d == Dialect::Sqlite {
+        let p = spec.path.as_deref().unwrap_or("").trim().trim_matches('"').to_string();
+        if p.is_empty() {
+            return Err(Fail::new("Enter the location of the SQLite file."));
+        }
+        spec.path = Some(p);
+    }
+    Ok(())
+}
+
+async fn source_test(State(a): Ax, Json(mut s): Json<SourceIn>) -> Out {
+    let d = s.engine.ok_or_else(|| Fail::new("Pick a database type."))?;
+    check_spec(d, &mut s.spec)?;
+    fill_password(&a, s.id, &mut s.spec)?;
+    let v = Engine::new(d, &s.spec).ping().await?;
+    Ok(Json(json!({ "version": v })))
+}
+
+async fn source_add(State(a): Ax, Json(mut s): Json<SourceIn>) -> Out {
+    let d = s.engine.ok_or_else(|| Fail::new("Pick a database type."))?;
+    check_spec(d, &mut s.spec)?;
+    Engine::new(d, &s.spec).ping().await?;
+    let id = a.store.add_source(&s.name, d, &s.spec, "user")?;
+    a.sync_later(id);
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn source_edit(State(a): Ax, Path(id): Path<i64>, Json(mut s): Json<SourceIn>) -> Out {
+    let old = a.store.source(id)?;
+    if old.kind != "user" {
+        a.store.update_source(id, &s.name, &old.spec)?;
+        return Ok(Json(json!({ "id": id })));
+    }
+    check_spec(old.engine, &mut s.spec)?;
+    fill_password(&a, Some(id), &mut s.spec)?;
+    Engine::new(old.engine, &s.spec).ping().await?;
+    a.store.update_source(id, &s.name, &s.spec)?;
+    a.forget_engine(id);
+    a.sync_later(id);
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let s = a.store.source(id)?;
+    let cards = a.store.cards_using(id)?;
+    a.store.delete_source(id)?;
+    a.forget_engine(id);
+    // Hanya berkas buatan Tilik sendiri yang ikut dihapus, bukan database pengguna.
+    if matches!(s.kind.as_str(), "sample" | "uploads") {
+        if let Some(p) = s.spec.path.map(std::path::PathBuf::from).filter(|p| p.parent() == Some(a.dir.as_path())) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    Ok(Json(json!({ "cards": cards })))
+}
+
+async fn source_sync(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.store.source(id)?;
+    a.sync_later(id);
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn brief(t: &Table) -> Value {
+    json!({ "id": t.id, "db_id": t.db_id, "schema": t.schema, "name": t.name, "label": t.label, "description": t.description, "kind": t.kind, "hidden": t.hidden, "row_count": t.row_count })
+}
+
+/// Seluruh tabel dan kolom sebuah database, dipakai penyusun dan editor SQL.
+async fn source_schema(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let s = a.store.source(id)?;
+    let meta = a.store.meta();
+    let mut t: Vec<&Arc<Table>> = meta.tables.values().filter(|t| t.db_id == id).collect();
+    t.sort_by_key(|t| (t.schema.clone(), t.label.to_lowercase()));
+    Ok(Json(json!({ "source": s.public(), "tables": t })))
+}
+
+async fn table_one(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let meta = a.store.meta();
+    let t = meta.table(id).ok_or_else(|| Fail::not_found("The table"))?;
+    let mut inbound = vec![];
+    for o in meta.tables.values() {
+        for f in o.fields.iter().filter(|f| f.fk_field.is_some_and(|k| t.field(k).is_some())) {
+            inbound.push(json!({ "table": brief(o), "field": f }));
+        }
+    }
+    inbound.sort_by_key(|v| v["table"]["label"].as_str().unwrap_or_default().to_lowercase());
+    let out: HashMap<String, Value> = t.fields.iter().filter_map(|f| meta.field(f.fk_field?).map(|(tt, _)| (f.id.to_string(), json!(tt)))).collect();
+    Ok(Json(json!({ "table": t, "source": a.store.source(t.db_id)?.public(), "inbound": inbound, "outbound": out })))
+}
+
+async fn table_edit(State(a): Ax, Path(id): Path<i64>, Json(v): Json<Value>) -> Out {
+    a.store.edit_table(id, &v)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn field_edit(State(a): Ax, Path(id): Path<i64>, Json(v): Json<Value>) -> Out {
+    a.store.edit_field(id, &v)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Hapus tabel hasil unggahan. Tabel di database pengguna tidak pernah disentuh.
+async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let meta = a.store.meta();
+    let t = meta.table(id).ok_or_else(|| Fail::not_found("The table"))?;
+    if a.store.source(t.db_id)?.kind != "uploads" {
+        return Err(Fail::new("Only uploaded tables can be deleted from here."));
+    }
+    import::drop_table(&a.uploads_path(), &t.name)?;
+    a.sync(t.db_id).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn table_insight(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.study(id).await;
+    Ok(Json(insight::build(&a.store.meta(), id)?))
+}
+
+#[derive(Deserialize)]
+struct ValuesIn {
+    #[serde(default)]
+    q: String,
+}
+
+/// Isi unik sebuah kolom untuk pilihan filter.
+async fn field_values(State(a): Ax, Path(id): Path<i64>, Query(v): Query<ValuesIn>) -> Out {
+    let meta = a.store.meta();
+    let (t, f) = meta.field(id).ok_or_else(|| Fail::not_found("The column"))?;
+    let col = json!({ "field": f.id });
+    let mut filters = vec![json!({ "col": col, "op": "not_null", "args": [] })];
+    if !v.q.trim().is_empty() {
+        filters.push(json!({ "col": col, "op": "contains", "args": [v.q.trim()] }));
+    }
+    let q: Visual = serde_json::from_value(json!({ "db": t.db_id, "source": { "table": t.id }, "groups": [{ "col": col }], "filters": filters, "limit": 200 }))?;
+    let r = a.run(&Ask::Query(q), &Extra::default()).await?;
+    let list: Vec<Value> = r.rows.rows.into_iter().filter_map(|mut r| r.pop()).collect();
+    Ok(Json(json!({ "more": list.len() >= 200, "values": list })))
+}
+
+// Menjalankan pertanyaan
+
+#[derive(Deserialize)]
+struct RunIn {
+    ask: Ask,
+    #[serde(default, flatten)]
+    extra: Extra,
+}
+
+async fn run(State(a): Ax, Json(r): Json<RunIn>) -> Out {
+    Ok(Json(json!(a.run(&r.ask, &r.extra).await?)))
+}
+
+async fn sql(State(a): Ax, Json(r): Json<RunIn>) -> Out {
+    Ok(Json(json!({ "sql": a.show_sql(&r.ask, &r.extra)? })))
+}
+
+/// Periksa pertanyaan tanpa menjalankannya: kolom hasil atau pesan kesalahan.
+async fn check(State(a): Ax, Json(r): Json<RunIn>) -> Out {
+    Ok(Json(match &r.ask {
+        Ask::Native(n) => json!({ "vars": native::names(&n.sql) }),
+        Ask::Query(_) => json!({ "cols": a.prepare(&r.ask, &r.extra, None)?.cols }),
+    }))
+}
+
+#[derive(Deserialize)]
+struct CardRun {
+    #[serde(flatten)]
+    extra: Extra,
+}
+
+async fn card_run(State(a): Ax, Path(id): Path<i64>, Json(r): Json<CardRun>) -> Out {
+    let c = a.store.card(id)?;
+    let out = a.run(&c.ask, &r.extra).await?;
+    Ok(Json(json!(out)))
+}
+
+#[derive(Deserialize)]
+struct ExportIn {
+    ask: Ask,
+    #[serde(flatten)]
+    extra: Extra,
+    format: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Unduhan lewat browser.
+async fn export_file(State(a): Ax, Json(x): Json<ExportIn>) -> Result<Response, Fail> {
+    let (file, mime, body) = export_body(&a, x).await?;
+    let ascii: String = file.chars().map(|c| if c.is_ascii() { c } else { '_' }).collect();
+    let name: String = file.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    Ok(([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{name}"))], body).into_response())
+}
+
+/// Di jendela sendiri tidak ada pengelola unduhan, jadi berkasnya langsung ditaruh di folder Downloads.
+async fn export_save(State(a): Ax, Json(x): Json<ExportIn>) -> Out {
+    let dir = desk::downloads()?;
+    let (file, _, body) = export_body(&a, x).await?;
+    let part = dir.join(format!(".{file}.{}.part", std::process::id()));
+    let done = async {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        let mut body = body.into_data_stream();
+        while let Some(b) = body.next().await {
+            let b = b.map_err(|e| Fail::with("The export stopped unexpectedly.", e))?;
+            tokio::task::block_in_place(|| std::io::Write::write_all(&mut out, &b))?;
+        }
+        std::io::Write::flush(&mut out)?;
+        let path = desk::free_name(&dir, &file);
+        std::fs::rename(&part, &path)?;
+        Ok::<_, Fail>(path)
+    }
+    .await;
+    let path = done.inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut list = a.saved.lock().unwrap_or_else(|e| e.into_inner());
+    list.push(path);
+    Ok(Json(json!({ "name": name, "folder": folder, "id": list.len() - 1 })))
+}
+
+#[derive(Deserialize)]
+struct RevealIn {
+    id: usize,
+}
+
+/// Hanya berkas yang disimpan Tilik sendiri yang bisa ditunjukkan.
+async fn export_reveal(State(a): Ax, Json(x): Json<RevealIn>) -> Out {
+    let path = a.saved.lock().unwrap_or_else(|e| e.into_inner()).get(x.id).cloned();
+    let path = path.filter(|p| p.exists()).ok_or_else(|| Fail::not_found("The file"))?;
+    desk::reveal(&path)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn export_body(a: &Arc<App>, x: ExportIn) -> Result<(String, &'static str, Body), Fail> {
+    let (ext, mime, cap) = match x.format.as_str() {
+        "csv" => ("csv", "text/csv; charset=utf-8", 5_000_000),
+        "json" => ("json", "application/json; charset=utf-8", 5_000_000),
+        "xlsx" => ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", export::XLSX_ROWS),
+        _ => return Err(Fail::new("Unknown export format.")),
+    };
+    let r = a.prepare(&x.ask, &x.extra, Some(cap))?;
+    let mut job = a.job(&r);
+    job.timeout = job.timeout.max(Duration::from_secs(600));
+    let (mut rx, h) = stream(r.engine.clone(), job);
+    // Tunggu kolomnya dulu supaya kesalahan kueri masih bisa dilaporkan dengan benar.
+    let cols = match rx.recv().await {
+        Some(Msg::Cols(c)) => c,
+        _ => {
+            h.await.map_err(|e| Fail::with("The export stopped unexpectedly.", e))??;
+            return Err(Fail::new("There is no result to export."));
+        }
+    };
+    let day = a.now().format("%Y-%m-%d");
+    let base = import::slug(if x.name.trim().is_empty() { "result" } else { &x.name });
+    let file = format!("{base}_{day}.{ext}");
+    let body = if ext == "xlsx" {
+        let (send, get) = tokio::sync::mpsc::channel::<Vec<Vec<Value>>>(4);
+        let made = tokio::task::spawn_blocking(move || {
+            let mut get = get;
+            let mut s = export::Sheet::new(&cols)?;
+            while let Some(rows) = get.blocking_recv() {
+                for r in rows {
+                    s.push(&r)?;
+                }
+            }
+            s.finish()
+        });
+        while let Some(m) = rx.recv().await {
+            if let Msg::Rows(rows) = m {
+                if send.send(rows).await.is_err() {
+                    break;
+                }
+            }
+        }
+        drop(send);
+        let cut = h.await.map_err(|e| Fail::with("The export stopped unexpectedly.", e))??;
+        if cut {
+            return Err(Fail::new("The result has more than 1,048,575 rows, which is over Excel's limit. Use CSV."));
+        }
+        Body::from(made.await.map_err(|e| Fail::with("The export stopped unexpectedly.", e))??)
+    } else {
+        let json = ext == "json";
+        let (send, get) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+        tokio::spawn(async move {
+            let mut first = true;
+            let head = if json { b"[".to_vec() } else { export::csv_line(&cols.iter().map(|c| Value::String(c.label.clone())).collect::<Vec<_>>()) };
+            if send.send(Ok(head.into())).await.is_err() {
+                return;
+            }
+            while let Some(m) = rx.recv().await {
+                let Msg::Rows(rows) = m else { continue };
+                let mut out = Vec::new();
+                for r in rows {
+                    out.extend(if json { export::json_line(&cols, &r, first) } else { export::csv_line(&r) });
+                    first = false;
+                }
+                if send.send(Ok(out.into())).await.is_err() {
+                    return;
+                }
+            }
+            // Berkas yang putus di tengah jalan harus terlihat gagal, bukan terlihat lengkap.
+            let end = match h.await {
+                Ok(Ok(false)) => Ok(Bytes::from_static(if json { b"\n]\n" } else { b"" })),
+                Ok(Ok(true)) => Err(std::io::Error::other("more than 5 million rows")),
+                Ok(Err(e)) => Err(std::io::Error::other(e.to_string())),
+                Err(e) => Err(std::io::Error::other(e)),
+            };
+            let _ = send.send(end).await;
+        });
+        Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(get))
+    };
+    Ok((file, mime, body))
+}
+
+// Unggah berkas
+
+async fn upload(State(a): Ax, mut form: Multipart) -> Out {
+    let bad = |e: axum::extract::multipart::MultipartError| Fail::with("The file could not be received. The maximum size is 300 MB.", e);
+    while let Some(f) = form.next_field().await.map_err(bad)? {
+        let Some(name) = f.file_name().map(String::from) else { continue };
+        let bytes = f.bytes().await.map_err(bad)?;
+        let file = name.clone();
+        // Nama yang sudah memakai spasi berarti sudah ditulis untuk dibaca orang.
+        let tidy = crate::sync::humanize;
+        let (sheets, plans) = tokio::task::spawn_blocking(move || {
+            let s = import::read(bytes.to_vec(), &file)?;
+            let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.rows.len(), "cols": import::plan(x) })).collect();
+            Ok::<_, Fail>((s, p))
+        })
+        .await
+        .map_err(|e| Fail::with("This file can't be read.", e))??;
+        let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut held = a.pending.lock().unwrap_or_else(|e| e.into_inner());
+        held.retain(|_, p| p.at.elapsed() < Duration::from_secs(3600));
+        if held.len() >= 3 {
+            if let Some(k) = held.iter().min_by_key(|(_, p)| p.at).map(|(k, _)| k.clone()) {
+                held.remove(&k);
+            }
+        }
+        let token = format!("{:x}", Instant::now().elapsed().as_nanos() + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+        held.insert(token.clone(), Pending { at: Instant::now(), file: name.clone(), sheets });
+        return Ok(Json(json!({ "token": token, "file": name, "name": stem, "sheets": plans })));
+    }
+    Err(Fail::new("No file was chosen."))
+}
+
+#[derive(Deserialize)]
+struct CommitSheet {
+    index: usize,
+    name: String,
+    cols: Vec<ColPick>,
+    #[serde(default = "fresh")]
+    mode: Mode,
+    #[serde(default)]
+    table_id: Option<i64>,
+}
+fn fresh() -> Mode {
+    Mode::New
+}
+#[derive(Deserialize)]
+struct Commit {
+    sheets: Vec<CommitSheet>,
+}
+
+async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
+    let held = a.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&token).ok_or_else(|| Fail::new("The uploaded file has expired. Choose the file again."))?;
+    let source = a.uploads_source()?;
+    let app = a.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let meta = app.store.meta();
+        let mut out = vec![];
+        for s in &c.sheets {
+            let sheet = held.sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
+            let want = match (s.mode, s.table_id) {
+                (Mode::New, _) => s.name.clone(),
+                (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
+                _ => return Err(Fail::new("Pick the target table.")),
+            };
+            match import::store(&app.uploads_path(), sheet, &s.cols, &want, s.mode) {
+                Ok(n) => out.push((n, s.name.clone(), s.mode)),
+                Err(e) => {
+                    // Kembalikan berkasnya supaya pilihan bisa diperbaiki tanpa unggah ulang.
+                    app.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, held);
+                    return Err(e);
+                }
+            }
+        }
+        Ok((out, held.file))
+    })
+    .await
+    .map_err(|e| Fail::with("The import stopped unexpectedly.", e))??;
+    a.sync(source).await?;
+    let mut ids = vec![];
+    for (name, label, mode) in made.0 {
+        let meta = a.store.meta();
+        let id = meta.tables.values().find(|t| t.db_id == source && t.name == name).map(|t| t.id);
+        if let Some(id) = id {
+            if mode == Mode::New {
+                let taken = |l: &str| meta.tables.values().any(|t| t.db_id == source && t.id != id && t.label.eq_ignore_ascii_case(l));
+                let base = label.trim();
+                let label = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|l| !taken(l)).unwrap_or_default();
+                a.store.edit_table(id, &json!({ "label": label, "description": format!("From the file {}.", made.1) }))?;
+            }
+            ids.push(id);
+        }
+    }
+    Ok(Json(json!({ "tables": ids, "source": source })))
+}
+
+// Koleksi
+
+async fn library(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.library()?)))
+}
+
+async fn library_edit(State(a): Ax, Path((kind, id)): Path<(String, i64)>, Json(v): Json<Value>) -> Out {
+    if let Some(b) = v.get("starred").and_then(Value::as_bool) {
+        a.store.star(&kind, id, b)?;
+    }
+    if let Some(b) = v.get("trashed").and_then(Value::as_bool) {
+        a.store.trash(&kind, id, b)?;
+    }
+    if let Some(f) = v.get("folder_id") {
+        a.store.move_item(&kind, id, f.as_i64())?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Out {
+    a.store.purge(&kind, id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct FolderIn {
+    name: String,
+    #[serde(default)]
+    parent_id: Option<i64>,
+}
+async fn folder_add(State(a): Ax, Json(f): Json<FolderIn>) -> Out {
+    Ok(Json(json!({ "id": a.store.save_folder(0, &f.name, f.parent_id)? })))
+}
+async fn folder_edit(State(a): Ax, Path(id): Path<i64>, Json(f): Json<FolderIn>) -> Out {
+    Ok(Json(json!({ "id": a.store.save_folder(id, &f.name, f.parent_id)? })))
+}
+
+/// Tabel dan kolom yang dirujuk pertanyaan, supaya antarmuka bisa menamainya.
+fn source_of(a: &App, ask: &Ask) -> Value {
+    let Ask::Query(q) = ask else { return Value::Null };
+    match q.source {
+        Source::Table(t) => json!({ "table": t }),
+        Source::Card(c) => a.store.card(c).map(|c| json!({ "card": { "id": c.id, "name": c.name, "cols": c.cols } })).unwrap_or(Value::Null),
+    }
+}
+
+async fn card_one(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let c = a.store.card(id)?;
+    a.store.touch("card", id);
+    let mut v = json!(c);
+    v["boards"] = json!(a.store.boards_with(id)?);
+    v["from"] = source_of(&a, &c.ask);
+    Ok(Json(v))
+}
+
+/// Pertanyaan tidak boleh memakai dirinya sendiri sebagai sumber, langsung atau tidak.
+fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
+    let mut todo = vec![ask.clone()];
+    let mut hops = 0;
+    while let Some(x) = todo.pop() {
+        hops += 1;
+        let Ask::Query(q) = x else { continue };
+        let refs = std::iter::once(&q.source).chain(q.joins.iter().map(|j| &j.source));
+        for s in refs {
+            if let Source::Card(c) = s {
+                if *c == id || hops > 100 {
+                    return Err(Fail::new("This question would use itself as its source."));
+                }
+                todo.push(a.store.card(*c)?.ask);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn card_save(State(a): Ax, Json(mut c): Json<Card>) -> Out {
+    c.id = 0;
+    let id = a.store.save_card(&c)?;
+    a.store.touch("card", id);
+    Ok(Json(json!({ "id": id })))
+}
+async fn card_save_as(State(a): Ax, Path(id): Path<i64>, Json(mut c): Json<Card>) -> Out {
+    c.id = id;
+    check_loop(&a, id, &c.ask)?;
+    a.store.save_card(&c)?;
+    Ok(Json(json!({ "id": id })))
+}
+
+async fn board_one(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let b = a.store.board(id)?;
+    a.store.touch("board", id);
+    let mut v = json!(b);
+    for t in v["tiles"].as_array_mut().into_iter().flatten() {
+        let Some(c) = t["card_id"].as_i64() else { continue };
+        let c = a.store.card(c)?;
+        t["card"] = json!({ "id": c.id, "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz, "cols": c.cols, "trashed": c.trashed_at.is_some() });
+    }
+    Ok(Json(v))
+}
+
+/// Simpan dashboard. Kotak yang membawa pertanyaan baru dibuatkan pertanyaannya dulu.
+fn put_board(a: &App, id: i64, mut v: Value) -> Out {
+    let folder = v["folder_id"].as_i64();
+    for t in v["tiles"].as_array_mut().into_iter().flatten() {
+        if t["kind"] == "card" && t["card_id"].is_null() && t["card"].is_object() {
+            let mut c: Card = serde_json::from_value(t["card"].clone())?;
+            c.id = 0;
+            c.folder_id = folder;
+            if c.cols.is_empty() {
+                c.cols = a.prepare(&c.ask, &Extra::default(), None)?.cols.unwrap_or_default();
+            }
+            t["card_id"] = json!(a.store.save_card(&c)?);
+        }
+    }
+    let tiles: Vec<Tile> = serde_json::from_value(v["tiles"].take())?;
+    v["tiles"] = json!([]);
+    let mut b: Board = serde_json::from_value(v)?;
+    b.tiles = tiles;
+    b.id = id;
+    let id = a.store.save_board(&b)?;
+    a.store.touch("board", id);
+    Ok(Json(json!({ "id": id })))
+}
+async fn board_save(State(a): Ax, Json(b): Json<Value>) -> Out {
+    put_board(&a, 0, b)
+}
+async fn board_save_as(State(a): Ax, Path(id): Path<i64>, Json(b): Json<Value>) -> Out {
+    put_board(&a, id, b)
+}
