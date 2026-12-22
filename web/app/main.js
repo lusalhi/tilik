@@ -12,7 +12,7 @@ import { askUrl, newQuery } from "./model.js";
 import { FolderDialog } from "./dialogs.js";
 import { inWindow, tooOld, openInBrowser } from "./window.js";
 
-const Logo = () => html`<svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--brand)" /><path d="M4.5 16C7.6 10.6 11.5 8 16 8s8.4 2.6 11.5 8c-3.1 5.4-7 8-11.5 8S7.6 21.4 4.5 16Z" fill="none" stroke="var(--on-brand)" stroke-width="2.2" stroke-linejoin="round" /><path d="M12.3 19.2v-3M16 19.2v-6.4" stroke="var(--on-brand)" stroke-width="2.4" stroke-linecap="round" /><path d="M19.7 19.2v-4.6" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round" /></svg>`;
+const Logo = () => html`<svg width="52" height="25" aria-hidden="true" viewBox="0 0 1488 712"><g fill="var(--ink)"><path transform="matrix(1 0 0 -1 0 700)" d="M248.6 -9.8Q209.4 -9.8 175.2 5.2Q141 20.2 120.5 54.1Q100 88 100 144.6V607.6L225.6 675.4V179.2Q225.6 136.4 237.4 114.2Q249.2 92 282.6 92Q292.6 92 305.4 94.2Q318.2 96.4 333 100.4V5Q312.2 -2.6 291.2 -6.2Q270.2 -9.8 248.6 -9.8ZM10 396.4V493H333V396.4Z"/><path transform="matrix(1 0 0 -1 945 700)" d="M394.8 0 252.4 225.2 175.2 138.6V294.4L363.8 493H522L343.2 308.6L542.6 0ZM61.2 0V697H185.8V0Z"/></g><path fill="var(--nila)" d="M397 207h125v493h-125z"/><circle fill="var(--nila)" cx="459.5" cy="73" r="70"/><path fill="var(--kunyit)" d="M600 3h125v697h-125z"/><path fill="var(--bata)" d="M803 207h125v493h-125z"/><circle fill="var(--bata)" cx="865.5" cy="73" r="70"/></svg>`;
 
 const ROUTES = [
   [/^\/$/, () => html`<${HomePage} />`, "Home"],
@@ -41,7 +41,7 @@ function Finder({ onClose }) {
 function Bar({ at, find, open }) {
   return html`<header class="bar">
     ${inWindow && html`<span class="turns"><button type="button" class="btn bare small square" aria-label="Back" title="Back" onClick=${() => history.back()}><${Icon} n="chevLeft" /></button><button type="button" class="btn bare small square" aria-label="Forward" title="Forward" onClick=${() => history.forward()}><${Icon} n="chevRight" /></button></span>`}
-    <a class="brand" href="/" aria-label="Tilik, go to home"><${Logo} /><b>Tilik</b></a>
+    <a class="brand" href="/" aria-label="Tilik, go to home"><${Logo} /></a>
     <nav aria-label="Main menu">${[["Home", "/", "home"], ["Data", "/data", "database"], ["Collection", "/collection", "folder"]].map(([l, u, i]) => html`<a key=${u} href=${u} aria-label=${l} class=${at === l && "on"} aria-current=${at === l ? "page" : undefined}><${Icon} n=${i} /><span>${l}</span></a>`)}</nav>
     <button type="button" class="finder-b" aria-label="Search" onClick=${find}><${Icon} n="search" /><span>Search</span><kbd>${/Mac/.test(navigator.platform) ? "\u2318K" : "Ctrl K"}</kbd></button>
     <span class="grow"></span>
@@ -91,6 +91,6 @@ function App() {
 }
 
 // Tunggu huruf termuat dulu, karena lebar kolom dan label grafik dihitung dari ukuran hurufnya.
-const fonts = document.fonts ? Promise.all(["450 13px", "650 13px"].map((f) => document.fonts.load(`${f} "Plus Jakarta Sans"`))).catch(() => {}) : null;
+const fonts = document.fonts ? Promise.all(["450 13px", "650 13px"].map((f) => document.fonts.load(`${f} "Hanken Grotesk"`))).catch(() => {}) : null;
 Promise.race([fonts, new Promise((r) => setTimeout(r, 1200))]).then(() => render(html`<${tooOld ? TooOld : App} />`, document.getElementById("app")));
 

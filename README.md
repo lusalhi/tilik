@@ -50,3 +50,7 @@ bash tools/kemas/bangun.sh
 ```
 
 The results go to `dist/`.
+
+## License
+
+MIT or Apache 2.0, whichever you prefer: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE). Libraries inside Tilik keep their own licenses, listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

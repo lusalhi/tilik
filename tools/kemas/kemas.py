@@ -39,7 +39,7 @@ def main():
         a.add_argument("--" + n)
     a = a.parse_args()
     os.makedirs(DIST, exist_ok=True)
-    lisensi = [os.path.join(ROOT, "LICENSE"), os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt")]
+    lisensi = [os.path.join(ROOT, "LICENSE-MIT"), os.path.join(ROOT, "LICENSE-APACHE"), os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt")]
     with tempfile.TemporaryDirectory() as t:
         def siap(sistem, crlf=False):
             f = os.path.join(t, sistem, "Tilik")

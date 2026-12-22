@@ -19,7 +19,7 @@ fn main() {
         .set("FileDescription", "Tilik")
         .set("OriginalFilename", "Tilik.exe")
         .set("InternalName", "tilik")
-        .set("LegalCopyright", "MIT License")
+        .set("LegalCopyright", "MIT OR Apache-2.0")
         .set_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges><requestedExecutionLevel level="asInvoker" uiAccess="false"/></requestedPrivileges></security></trustInfo>

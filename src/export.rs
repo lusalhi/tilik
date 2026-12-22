@@ -44,7 +44,7 @@ fn moment(s: &str) -> Option<(NaiveDateTime, bool)> {
 impl Sheet {
     pub fn new(cols: &[OutCol]) -> Res<Sheet> {
         let mut book = Workbook::new();
-        let head = Format::new().set_bold().set_background_color(Color::RGB(0xE7F1EF));
+        let head = Format::new().set_bold().set_background_color(Color::RGB(0xE6EAED));
         let ws = book.add_worksheet_with_low_memory().map_err(bad)?;
         ws.set_name("Result").map_err(bad)?;
         ws.set_freeze_panes(1, 0).map_err(bad)?;

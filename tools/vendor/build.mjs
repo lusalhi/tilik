@@ -19,7 +19,7 @@ await pack("preact");
 await pack("editor");
 
 const fonts = [
-  ["plus-jakarta-sans", "latin"], ["plus-jakarta-sans", "latin-ext"], ["jetbrains-mono", "latin"], ["jetbrains-mono", "latin-ext"],
+  ["hanken-grotesk", "latin"], ["hanken-grotesk", "latin-ext"], ["geist-mono", "latin"], ["geist-mono", "latin-ext"],
 ];
 for (const [f, s] of fonts) copyFileSync(join(mods, `@fontsource-variable/${f}/files/${f}-${s}-wght-normal.woff2`), join(web, `fonts/${f}-${s}.woff2`));
 
@@ -44,6 +44,6 @@ for (const [k, n] of Object.entries(icons)) {
 }
 writeFileSync(join(web, "app/icons.js"), out + "};\n");
 
-const lic = [["Preact", "preact/LICENSE"], ["htm", "htm/LICENSE"], ["CodeMirror", "codemirror/LICENSE"], ["Lezer", "@lezer/highlight/LICENSE"], ["Lucide", "lucide-static/LICENSE"], ["Plus Jakarta Sans", "@fontsource-variable/plus-jakarta-sans/LICENSE"], ["JetBrains Mono", "@fontsource-variable/jetbrains-mono/LICENSE"]];
+const lic = [["Preact", "preact/LICENSE"], ["htm", "htm/LICENSE"], ["CodeMirror", "codemirror/LICENSE"], ["Lezer", "@lezer/highlight/LICENSE"], ["Lucide", "lucide-static/LICENSE"], ["Hanken Grotesk", "@fontsource-variable/hanken-grotesk/LICENSE"], ["Geist Mono", "@fontsource-variable/geist-mono/LICENSE"]];
 writeFileSync(join(web, "vendor/LICENSES.txt"), lic.map(([n, p]) => `==== ${n} ====\n\n${readFileSync(join(mods, p), "utf8").trim()}\n`).join("\n\n"));
 console.log("selesai");

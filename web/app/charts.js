@@ -3,12 +3,12 @@ import { html, useState, useMemo, useRef, useEffect, createPortal, useSize, cls 
 import { num, axisFormat, brief, short, show, date, part, pieces, stamp, iso, prefs, isTime, isNum, MONTHS } from "./format.js";
 import { Icon } from "./ui.js";
 
-export const COLORS = 8;
+export const COLORS = 6;
 export const color = (slot) => (slot >= 0 && slot < COLORS ? `var(--c${slot + 1})` : "var(--c-rest)");
 
 const pen = document.createElement("canvas").getContext("2d");
 const widths = new Map();
-export function textWidth(s, font = "500 11px 'Plus Jakarta Sans'") {
+export function textWidth(s, font = "500 11px 'Hanken Grotesk'") {
   const k = font + s;
   if (!widths.has(k)) {
     if (widths.size > 5000) widths.clear();
@@ -302,8 +302,8 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const ownL = Math.ceil(Math.max(...yLabels.map((t) => textWidth(t)))) + 12, left = Math.max(ownL, opts.pad?.l || 0);
   const last = series.map((s) => { let i = n - 1; while (i >= 0 && s.values[i] === null) i--; return i; });
   const ends = type === "line" && !mini && series.length <= 4 && opts.labels !== "none" ? series.map((s, k) => (last[k] === n - 1 ? brief(s.values[n - 1], col(s), f(s)) : "")) : [];
-  const goal = opts.goal && Number.isFinite(opts.goal.value) && stack !== "full" ? { name: clip(opts.goal.label || "Target", 110, "600 11px 'Plus Jakarta Sans'"), value: brief(opts.goal.value, col(main), f(main)) } : null;
-  const ownR = Math.ceil(Math.max(10, ...[...ends, goal?.name, goal?.value].map((t) => (t ? textWidth(t, "600 11px 'Plus Jakarta Sans'") + 14 : 0)))), right = Math.max(ownR, opts.pad?.r || 0);
+  const goal = opts.goal && Number.isFinite(opts.goal.value) && stack !== "full" ? { name: clip(opts.goal.label || "Target", 110, "600 11px 'Hanken Grotesk'"), value: brief(opts.goal.value, col(main), f(main)) } : null;
+  const ownR = Math.ceil(Math.max(10, ...[...ends, goal?.name, goal?.value].map((t) => (t ? textWidth(t, "600 11px 'Hanken Grotesk'") + 14 : 0)))), right = Math.max(ownR, opts.pad?.r || 0);
   useEffect(() => { opts.pad?.set(ownL, ownR); }, [ownL, ownR]);
   const iw = Math.max(10, w - left - right);
   const band = iw / n;
@@ -426,7 +426,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
   if (ends.length) series.forEach((s, k) => { if (ends[k]) { const y = Y(s.values[n - 1]); if (!spots.some((o) => Math.abs(o.y - y) < 14)) spots.push({ y, t: ends[k] }); } });
   const showCaps = bars && !lineS.length && !mini && stack !== "full" && (stacked || series.length === 1) && opts.labels !== "none" && (opts.labels === "all" ? band >= 16 : n <= 8);
   const capV = (i) => (stacked ? total(i) || null : series[0]?.values[i]) ?? null;
-  const capW = (t) => textWidth(t, "600 11px 'Plus Jakarta Sans'");
+  const capW = (t) => textWidth(t, "600 11px 'Hanken Grotesk'");
   // Kalau tidak muat dengan "Rp"-nya, tulis angkanya saja. Yang masih bertabrakan dengan tetangganya dilewati.
   const tight = showCaps && f(main).style !== "percent" && x.keys.some((_, i) => capV(i) !== null && capW(brief(capV(i), col(main), f(main))) > band - 4);
   let prev = null;
@@ -482,8 +482,8 @@ export function RowBars({ model, opts, onPick }) {
   const main = series[0] || model.series[0];
   const name = (k) => (k === null ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name]));
   const text = (i) => (full ? "" : opts.labels === "none" ? "" : series.length === 1 && series[0].values[i] === null ? "\u2013" : opts.exact ? show(sums[i], col(main), f(main)) : brief(sums[i], col(main), f(main)));
-  const wide = Math.min(190, Math.max(...x.keys.map((k) => textWidth(name(k), "500 12.5px 'Plus Jakarta Sans'"))) + 6);
-  const vals = Math.ceil(Math.max(...x.keys.map((_, i) => textWidth(text(i), "600 12px 'Plus Jakarta Sans'")))) + 13;
+  const wide = Math.min(190, Math.max(...x.keys.map((k) => textWidth(name(k), "500 12.5px 'Hanken Grotesk'"))) + 6);
+  const vals = Math.ceil(Math.max(...x.keys.map((_, i) => textWidth(text(i), "600 12px 'Hanken Grotesk'")))) + 13;
   const at = (e, i, s) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ i, s, x: e.clientX || r.left + 120, y: e.clientY || r.top }); };
   return html`<div class="chart">
     ${model.series.length > 1 && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} />`}
@@ -535,11 +535,11 @@ export function Share({ model, opts, onPick }) {
   const pick = (p, e) => p.i >= 0 && onPick?.({ i: p.i, s: main, x: e.clientX, y: e.clientY });
   const over = (p) => (e) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ p, x: e.clientX || r.left + r.width / 2, y: e.clientY || r.top }); };
   return html`<div class="share"><div class="share-bar" ref=${box}>${parts.map((p) => {
-      const pw = (p.v / total) * inner, fits = pw > textWidth(pct(p), "600 12px 'Plus Jakarta Sans'") + 16;
+      const pw = (p.v / total) * inner, fits = pw > textWidth(pct(p), "600 12px 'Hanken Grotesk'") + 16;
       return html`<button type="button" key=${p.key} disabled=${!onPick || p.i < 0} aria-label=${`${name(p)}: ${show(p.v, c, f)}, ${pct(p)}`} style=${{ flexGrow: p.v / total, background: color(p.slot), color: p.rest ? "var(--card)" : `var(--on${p.slot + 1})` }} class=${act?.p.key === p.key ? "on" : ""} onPointerMove=${over(p)} onPointerLeave=${() => setAct(null)} onFocus=${over(p)} onBlur=${() => setAct(null)} onClick=${(e) => pick(p, e)}>${fits && pct(p)}</button>`;
     })}</div>
     <ul class="parts">${parts.map((p) => {
-      const fits = (p.v / total) * inner > textWidth(pct(p), "600 12px 'Plus Jakarta Sans'") + 16;
+      const fits = (p.v / total) * inner > textWidth(pct(p), "600 12px 'Hanken Grotesk'") + 16;
       return html`<li key=${p.key}><i class="box" style=${{ background: color(p.slot) }}></i><span>${name(p)}</span><b>${show(p.v, c, f)}</b><em>${fits ? "" : pct(p)}</em></li>`;
     })}</ul>
     ${act && html`<${Tip} at=${act} title=${name(act.p)} rows=${[{ color: color(act.p.slot), name: main.name, value: show(act.p.v, c, f) }, { name: "of total", value: pct(act.p) }]} />`}
@@ -643,7 +643,7 @@ export function Scatter({ res, pick, opts, onPick }) {
 
 /** Angka besar yang selalu muat: pakai tulisan yang lebih pendek dulu, baru dikecilkan. */
 function fitted(full, short, size, w) {
-  const wide = (t) => textWidth(t, `700 ${size}px 'Plus Jakarta Sans'`);
+  const wide = (t) => textWidth(t, `700 ${size}px 'Hanken Grotesk'`);
   let text = full;
   if (w && wide(full) > w - 4) { const s = short(); if (wide(s) < wide(full)) text = s; }
   return { text, size: w && wide(text) > w - 4 ? Math.max(15, (size * (w - 4)) / wide(text)) : size };

@@ -1,9 +1,9 @@
 [package]
 name = "tilik"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Local data analytics app: connect a database, ask questions, build dashboards."
-license = "MIT"
+license = "MIT OR Apache-2.0"
 build = "build.rs"
 
 [[bin]]

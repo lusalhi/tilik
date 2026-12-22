@@ -56,10 +56,10 @@ export function Table({ res, formats = {}, hide = [], order, sort, onHead, onCel
   const size = useMemo(() => vis.map((i) => {
     const c = cols[i], f = formats[c.name] || {};
     if (widths?.[c.name]) return widths[c.name];
-    let m = textWidth(c.label, "650 12.5px 'Plus Jakarta Sans'") + 48;
+    let m = textWidth(c.label, "650 12.5px 'Hanken Grotesk'") + 48;
     for (let r = 0; r < Math.min(80, rows.length); r++) {
       const v = rows[r][i];
-      if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), "450 13px 'Plus Jakarta Sans'") + 28);
+      if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), "450 13px 'Hanken Grotesk'") + 28);
     }
     return Math.round(Math.max(64, Math.min(320, m)));
   }), [vis, rows, formats, widths]);

@@ -7,6 +7,8 @@ import { fileURLToPath } from "url";
 const { chromium } = createRequire("/")("playwright");
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const svg = readFileSync(join(root, "web/favicon.svg"), "utf8");
+/** Sampai 24 piksel dipakai gambar yang pas dengan kisi piksel, supaya batangnya tidak kabur. */
+const kecil = readFileSync(join(root, "tools/kemas/ikon-kecil.svg"), "utf8");
 const b = await chromium.launch();
 /** pad: jarak tepi, karena ikon macOS tidak memenuhi kotaknya. */
 async function png(size, pad = 0) {
@@ -27,7 +29,7 @@ async function dib(size) {
     const c = document.createElement("canvas"); c.width = c.height = n;
     const x = c.getContext("2d"); x.drawImage(im, 0, 0, n, n);
     return [...x.getImageData(0, 0, n, n).data];
-  }, [svg, size]));
+  }, [size <= 24 ? kecil : svg, size]));
   await p.close();
   const h = Buffer.alloc(40), row = Math.ceil(size / 32) * 4, mask = Buffer.alloc(row * size), px = Buffer.alloc(size * size * 4);
   h.writeUInt32LE(40, 0); h.writeInt32LE(size, 4); h.writeInt32LE(size * 2, 8); h.writeUInt16LE(1, 12); h.writeUInt16LE(32, 14); h.writeUInt32LE(px.length + mask.length, 20);
