@@ -10,7 +10,7 @@ const svg = readFileSync(join(root, "web/favicon.svg"), "utf8");
 /** Sampai 24 piksel dipakai gambar yang pas dengan kisi piksel, supaya batangnya tidak kabur. */
 const kecil = readFileSync(join(root, "tools/kemas/ikon-kecil.svg"), "utf8");
 const b = await chromium.launch();
-/** pad: jarak tepi, karena ikon macOS tidak memenuhi kotaknya. */
+/** pad: jarak tepi tambahan. Kotak ikon macOS selebar 824 dari 1024, sedangkan gambarnya sudah memberi tempat untuk bayangan. */
 async function png(size, pad = 0) {
   const p = await b.newPage({ viewport: { width: size, height: size }, deviceScaleFactor: 1 });
   const s = Math.round(size * (1 - pad * 2));
@@ -56,7 +56,7 @@ ico.forEach(([s, d], i) => {
 writeFileSync(join(root, "assets/tilik.ico"), Buffer.concat([head, ...ico.map((x) => x[1])]));
 const parts = [];
 for (const [type, s] of [["ic11", 32], ["ic12", 64], ["ic07", 128], ["ic13", 256], ["ic08", 256], ["ic14", 512], ["ic09", 512], ["ic10", 1024]]) {
-  const d = await png(s, 0.098), h = Buffer.alloc(8);
+  const d = await png(s, 0.052), h = Buffer.alloc(8);
   h.write(type, 0, "ascii"); h.writeUInt32BE(d.length + 8, 4);
   parts.push(h, d);
 }
