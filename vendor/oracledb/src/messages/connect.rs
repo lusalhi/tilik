@@ -93,15 +93,24 @@ impl ConnectMessage<'_> {
         buf: &mut ReadBuffer,
     ) -> Result<(), Error> {
         self.protocol_version = buf.read_u16be()?;
-        if self.protocol_version < constants::PROTOCOL_VERSION_12 {
+        if self.protocol_version < constants::PROTOCOL_VERSION_11 {
             return Err(Error::server_version_not_supported());
         }
-        buf.read_bytes(12)?;
+        buf.read_bytes(2)?;
+        let short_sdu = buf.read_u16be()?;
+        buf.read_bytes(8)?;
         let flags1: u8 = buf.read_u8()?;
         if flags1 & NSI_NA_REQUIRED != 0 {
             return Err(Error::not_implemented(
                 "Native Network Encryption and Data Integrity",
             ));
+        }
+        // Oracle Database 11g ends the packet here and only sends the 16-bit
+        // SDU
+        if self.protocol_version < constants::PROTOCOL_VERSION_12 {
+            self.sdu = short_sdu.into();
+            self.accepted = true;
+            return Ok(());
         }
         buf.read_bytes(9)?;
         self.sdu = buf.read_u32be()?;

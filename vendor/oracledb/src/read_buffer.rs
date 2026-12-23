@@ -37,6 +37,7 @@ use crate::utils;
 pub(crate) struct ReadBuffer<'buf> {
     buf: &'buf [u8],
     pos: usize,
+    small_chunks: bool,
 }
 
 impl<'buf> ReadBuffer<'buf> {
@@ -78,7 +79,14 @@ impl<'buf> ReadBuffer<'buf> {
 
     /// Creates a new ReadBuffer from the given slice.
     pub(crate) fn new(buf: &'buf [u8]) -> Self {
-        Self { buf, pos: 0 }
+        Self { buf, pos: 0, small_chunks: false }
+    }
+
+    /// Sets whether the chunks of long values have a single byte length, which
+    /// is the case for servers older than Oracle Database 12.1.
+    pub(crate) fn with_small_chunks(mut self, small_chunks: bool) -> Self {
+        self.small_chunks = small_chunks;
+        self
     }
 
     /// Reads the specified number of bytes from the buffer. An error is
@@ -119,7 +127,11 @@ impl<'buf> ReadBuffer<'buf> {
         } else {
             let mut output = Vec::<u8>::new();
             loop {
-                let num_bytes = self.read_ub4()?;
+                let num_bytes = if self.small_chunks {
+                    self.read_u8()?.into()
+                } else {
+                    self.read_ub4()?
+                };
                 if num_bytes == 0 {
                     break;
                 }

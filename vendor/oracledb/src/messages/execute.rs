@@ -195,14 +195,17 @@ impl<'statement, 'params> ExecuteMessage<'statement, 'params> {
         buf.write_u8(0); // pointer (al8dnam)
         buf.write_ub4(0); // al8dnaml
         buf.write_ub4(0); // al8regid_msb
-        if self.array_dml_row_counts {
-            buf.write_u8(1); // pointer (al8pidmlrc)
-            buf.write_ub4(self.num_execs);
-            buf.write_u8(1); // pointer (al8pidmlrcl)
-        } else {
-            buf.write_u8(0); // pointer (al8pidmlrc)
-            buf.write_ub4(0); // al8pidmlrcbl
-            buf.write_u8(0); // pointer (al8pidmlrcl)
+        if client.supports_ttc_field_version(constants::TTC_FIELD_VERSION_12_1)
+        {
+            if self.array_dml_row_counts {
+                buf.write_u8(1); // pointer (al8pidmlrc)
+                buf.write_ub4(self.num_execs);
+                buf.write_u8(1); // pointer (al8pidmlrcl)
+            } else {
+                buf.write_u8(0); // pointer (al8pidmlrc)
+                buf.write_ub4(0); // al8pidmlrcbl
+                buf.write_u8(0); // pointer (al8pidmlrcl)
+            }
         }
         if client.supports_ttc_field_version(constants::TTC_FIELD_VERSION_12_2)
         {

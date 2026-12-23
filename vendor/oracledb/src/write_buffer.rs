@@ -35,6 +35,7 @@ use crate::error::Error;
 
 pub struct WriteBuffer {
     buf: Vec<u8>,
+    small_chunks: bool,
 }
 
 impl WriteBuffer {
@@ -68,7 +69,7 @@ impl WriteBuffer {
 
     /// Creates a new ReadBuffer from the specified owned bytes.
     pub fn from_owned_bytes(buf: Vec<u8>) -> Self {
-        Self { buf }
+        Self { buf, small_chunks: false }
     }
 
     /// Returns a reference to the buffer contents.
@@ -83,7 +84,14 @@ impl WriteBuffer {
 
     /// Creates a new instance.
     pub fn new() -> Self {
-        Self { buf: Vec::<u8>::new() }
+        Self { buf: Vec::<u8>::new(), small_chunks: false }
+    }
+
+    /// Sets whether the chunks of long values have a single byte length, which
+    /// is the case for servers older than Oracle Database 12.1.
+    pub fn with_small_chunks(mut self, small_chunks: bool) -> Self {
+        self.small_chunks = small_chunks;
+        self
     }
 
     /// Reserves the specified number of bytes in the buffer for later use. The
@@ -128,9 +136,16 @@ impl WriteBuffer {
             self.write_u8(constants::TTC_LONG_LENGTH_INDICATOR);
             let mut remaining_data = value;
             while num_bytes > 0 {
-                let chunk_len =
-                    std::cmp::min(num_bytes, constants::TTC_CHUNK_SIZE);
-                self.write_ub4(chunk_len.try_into().unwrap());
+                let chunk_len = if self.small_chunks {
+                    std::cmp::min(num_bytes, constants::TTC_SMALL_CHUNK_SIZE)
+                } else {
+                    std::cmp::min(num_bytes, constants::TTC_CHUNK_SIZE)
+                };
+                if self.small_chunks {
+                    self.write_u8(chunk_len.try_into().unwrap());
+                } else {
+                    self.write_ub4(chunk_len.try_into().unwrap());
+                }
                 self.buf.extend(&remaining_data[..chunk_len]);
                 remaining_data = &remaining_data[chunk_len..];
                 num_bytes -= chunk_len;

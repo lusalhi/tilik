@@ -255,13 +255,15 @@ impl Client {
         let mut resp = Response::new();
         self.receive_packets(buf, &mut resp)?;
         message.pre_deserialize(self, &mut resp);
-        let mut reader = ReadBuffer::new(buf);
+        let mut reader = ReadBuffer::new(buf)
+            .with_small_chunks(self.caps.uses_small_chunks());
         while let Err(e) =
             message.deserialize(self, &mut resp, &mut reader, row_sink)
         {
             if e.is_out_of_data() {
                 self.receive_packets(buf, &mut resp)?;
-                reader = ReadBuffer::new(buf);
+                reader = ReadBuffer::new(buf)
+                    .with_small_chunks(self.caps.uses_small_chunks());
                 resp.restore_buf_pos(&mut reader);
                 continue;
             }
@@ -272,7 +274,8 @@ impl Client {
             resp.reset();
             self.send_message(&mut FlushOutBindsMessage)?;
             self.receive_packets(buf, &mut resp)?;
-            let mut reader = ReadBuffer::new(buf);
+            let mut reader = ReadBuffer::new(buf)
+                .with_small_chunks(self.caps.uses_small_chunks());
             message.deserialize(self, &mut resp, &mut reader, row_sink)?;
         }
         if let Some(session_info) = resp.take_session_info() {
@@ -410,6 +413,7 @@ impl Client {
     /// allocation.
     fn take_write_buf(&mut self) -> WriteBuffer {
         WriteBuffer::from_owned_bytes(std::mem::take(&mut self.write_buf))
+            .with_small_chunks(self.caps.uses_small_chunks())
     }
 
     /// Called when an unrecoverable error has taken place and the connection
@@ -859,7 +863,10 @@ impl Client {
             connect_message.protocol_version,
             connect_message.protocol_flags,
         );
-        self.transport.set_full_packet_size();
+        self.transport.limit_packet_size(connect_message.sdu as usize);
+        if connect_message.protocol_version >= constants::PROTOCOL_VERSION_12 {
+            self.transport.set_full_packet_size();
+        }
         self.drcp_enabled = description.uses_drcp();
         Ok(())
     }

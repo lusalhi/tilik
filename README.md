@@ -100,7 +100,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 | --- | --- |
 | PostgreSQL | Tested with version 16 |
 | MySQL and MariaDB | Tested with MariaDB 10.11 |
-| Oracle Database | Version 12.2 or newer, tested with 18c and 26ai. You don't need to install Oracle Client. Columns that hold object types are listed but not shown |
+| Oracle Database | Version 11.2 or newer, tested with 11.2, 18c and 26ai. You don't need to install Oracle Client. Columns that hold object types are listed but not shown |
 | SQLite | Any database file on your computer |
 | DuckDB | Any database file up to DuckDB 2.0. Queries can only read the file itself, so views that load other files don't work |
 | CSV, TSV and text files | Up to 300 MB per upload |
@@ -168,7 +168,7 @@ cargo test
 | `src/drivers/` | PostgreSQL, MySQL, Oracle, SQLite and DuckDB connections |
 | `src/window/` | The app window for Linux, Windows and macOS |
 | `web/` | The interface: Preact and htm as plain ES modules, with no build step |
-| `vendor/` | WebView2 bindings and loader for Windows |
+| `vendor/` | WebView2 bindings and loader for Windows, and the Oracle driver with support for 11g added |
 | `tools/` | Packaging, icons and bundling of web libraries |
 | `docs/` | Images for this page |
 

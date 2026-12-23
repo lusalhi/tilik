@@ -109,6 +109,23 @@ pub fn unique(used: &mut HashSet<String>, want: &str) -> String {
     name
 }
 
+/// Nama untuk ditulis di dalam SQL. Sebelum versi 12.2, nama di Oracle paling panjang 30 byte.
+fn unique_in(d: Dialect, used: &mut HashSet<String>, want: &str) -> String {
+    if d != Dialect::Oracle {
+        return unique(used, want);
+    }
+    let cut = |s: &str, max: usize| s[..s.floor_char_boundary(max)].trim_end().to_string();
+    let base = if want.trim().is_empty() { "column".into() } else { cut(want.trim(), 30) };
+    let mut name = base.clone();
+    let mut i = 2;
+    while !used.insert(name.to_lowercase()) {
+        let tail = format!("_{i}");
+        name = cut(&base, 30 - tail.len()) + &tail;
+        i += 1;
+    }
+    name
+}
+
 /// Nama hasil penjumlahan.
 pub fn sum_label(column: &str) -> String {
     format!("Sum of {column}")
@@ -189,7 +206,7 @@ fn relation(s: &Source, ctx: &Ctx, db: i64, depth: u8, used: &mut HashSet<String
             if t.db_id != db {
                 return Err(Fail::new("The table comes from another database."));
             }
-            let a = unique(used, alias.unwrap_or(&t.name));
+            let a = unique_in(ctx.d, used, alias.unwrap_or(&t.name));
             Ok((Rel::Table(t), a))
         }
         Source::Card(id) => {
@@ -209,7 +226,7 @@ fn relation(s: &Source, ctx: &Ctx, db: i64, depth: u8, used: &mut HashSet<String
                     (native::expand(n, &HashMap::new(), ctx)?, c.cols.clone())
                 }
             };
-            let a = unique(used, alias.unwrap_or(&c.name));
+            let a = unique_in(ctx.d, used, alias.unwrap_or(&c.name));
             Ok((Rel::Sub { sql, cols }, a))
         }
     }
@@ -307,7 +324,7 @@ impl<'a> Builder<'a> {
         let fk = from.field.as_ref().and_then(|f| f.fk_field).ok_or_else(|| Fail::new(format!("Column {} is not linked to another table.", from.label)))?;
         let (t, target) = self.ctx.meta.field(fk).ok_or_else(|| Fail::not_found("The related table"))?;
         let (t, target) = (t.clone(), target.clone());
-        let alias = unique(&mut self.used, &format!("{}_{}", t.name, from.name));
+        let alias = unique_in(self.ctx.d, &mut self.used, &format!("{}_{}", t.name, from.name));
         let d = self.d();
         let mut on = Sql::new();
         on.sql(&from.sql).add(&format!(" = {}.{}", d.ident(&alias), d.ident(&target.name)));
@@ -479,14 +496,14 @@ impl<'a> Builder<'a> {
         if aggregated {
             for g in &q.groups {
                 let (s, mut c) = self.group(g)?;
-                c.name = unique(&mut names, &c.name);
+                c.name = unique_in(self.ctx.d, &mut names, &c.name);
                 select.push((s.clone(), c));
                 group_sql.push(s);
             }
             running = running_order(&select);
             for a in &q.aggs {
                 let (s, mut c) = self.agg(a, &running)?;
-                c.name = unique(&mut names, &c.name);
+                c.name = unique_in(self.ctx.d, &mut names, &c.name);
                 select.push((s, c));
             }
         } else {
@@ -501,7 +518,7 @@ impl<'a> Builder<'a> {
                     c.name.clone()
                 };
                 let out = OutCol {
-                    name: unique(&mut names, &name),
+                    name: unique_in(self.ctx.d, &mut names, &name),
                     label: c.label.clone(),
                     ty: c.ty,
                     semantic: c.semantic.clone(),
@@ -620,7 +637,7 @@ impl<'a> Builder<'a> {
             (l, c) => l.or(c),
         };
         if let Some(l) = limit {
-            s.add("\n").add(&d.first_rows(l));
+            s = d.first_rows(s, l);
         }
         Ok(Compiled { sql: s, cols: select.into_iter().map(|x| x.1).collect() })
     }
@@ -973,6 +990,20 @@ pub fn set_bucket(q: &mut Query, bucket: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oracle_names_fit_in_30_bytes() {
+        let mut used = HashSet::new();
+        let mut name = |want: &str| unique_in(Dialect::Oracle, &mut used, want);
+        assert_eq!(name("distinct_TANGGAL_TRANSAKSI_TERAKHIR"), "distinct_TANGGAL_TRANSAKSI_TER");
+        assert_eq!(name("distinct_TANGGAL_TRANSAKSI_TERBARU"), "distinct_TANGGAL_TRANSAKSI_T_2");
+        // Satu huruf bisa lebih dari satu byte, dan tidak boleh terpotong di tengahnya.
+        assert_eq!(name("Pendapatan bersih per kafé é"), "Pendapatan bersih per kafé é");
+        assert_eq!(name("Pendapatan bersih per bulané"), "Pendapatan bersih per bulané");
+        assert_eq!(name("Pendapatan bersih per bulan éé"), "Pendapatan bersih per bulan é");
+        assert_eq!(name("  "), "column");
+        assert_eq!(unique_in(Dialect::Postgres, &mut HashSet::new(), &"a".repeat(40)).len(), 40);
+    }
 
     fn group(name: &str, ty: Ty, bucket: Option<&str>) -> (Sql, OutCol) {
         let c = OutCol { name: name.into(), label: name.into(), ty, semantic: None, role: "dim".into(), field_id: None, bucket: bucket.map(Into::into), bin_width: None, r: None };

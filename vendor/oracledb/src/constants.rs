@@ -145,6 +145,7 @@ pub const MARKER_TYPE_INTERRUPT: u8 = 3;
 
 // protocol version constants
 pub const PROTOCOL_VERSION_MIN: u16 = 300;
+pub const PROTOCOL_VERSION_11: u16 = 314;
 pub const PROTOCOL_VERSION_12: u16 = 315;
 pub const PROTOCOL_VERSION_18: u16 = 318;
 pub const PROTOCOL_VERSION_23: u16 = 319;
@@ -168,7 +169,7 @@ pub const DB_ERR_NUM_VALUE_LARGER_THAN_PRECISION: usize = 1438;
 
 // TTC field version constants
 pub const _TTC_FIELD_VERSION_11_2: u8 = 6;
-pub const _TTC_FIELD_VERSION_12_1: u8 = 7;
+pub const TTC_FIELD_VERSION_12_1: u8 = 7;
 pub const TTC_FIELD_VERSION_12_2: u8 = 8;
 pub const TTC_FIELD_VERSION_12_2_EXT1: u8 = 9;
 pub const _TTC_FIELD_VERSION_18_1: u8 = 10;
@@ -356,6 +357,7 @@ pub const CHARSET_ID_UTF8: u16 = 873;
 pub const CHARSET_ID_UTF16: u16 = 2000;
 
 // verifier types
+pub const VERIFIER_TYPE_10G: u32 = 0x939;
 pub const VERIFIER_TYPE_11G_1: u32 = 0xb152;
 pub const VERIFIER_TYPE_11G_2: u32 = 0x1b25;
 pub const VERIFIER_TYPE_12C: u32 = 0x4815;
@@ -384,6 +386,7 @@ pub const TTC_EXTENT_OID: [u8; 16] =
 
 // other constants
 pub const TTC_CHUNK_SIZE: usize = 32767;
+pub const TTC_SMALL_CHUNK_SIZE: usize = 64;
 pub const TTC_MAX_SHORT_LENGTH: u8 = 252;
 pub const TTC_LONG_LENGTH_INDICATOR: u8 = 254;
 pub const TTC_NULL_LENGTH_INDICATOR: u8 = 255;

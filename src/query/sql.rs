@@ -238,8 +238,15 @@ impl Dialect {
     }
 
     /// Ambil beberapa baris pertama saja.
-    pub fn first_rows(self, n: u64) -> String {
-        if self == Dialect::Oracle { format!("FETCH FIRST {n} ROWS ONLY") } else { format!("LIMIT {n}") }
+    pub fn first_rows(self, mut s: Sql, n: u64) -> Sql {
+        if self != Dialect::Oracle {
+            s.add(&format!("\nLIMIT {n}"));
+            return s;
+        }
+        // FETCH FIRST baru ada sejak Oracle 12. ROWNUM dihitung sebelum diurutkan, jadi kuerinya dibungkus dulu.
+        let mut o = Sql::raw("SELECT * FROM (\n");
+        o.sql(&s).add(&format!("\n) WHERE ROWNUM <= {n}"));
+        o
     }
 
     /// Titik waktu sebagai nilai. Bentuknya tetap benar walaupun SQL-nya disalin ke program lain.
@@ -527,6 +534,13 @@ mod tests {
         assert_eq!(d.literal("a\\' OR 1=1 -- "), "'a\\'' OR 1=1 -- '");
         assert!(!d.ident("a\"b").trim_matches('"').contains('"'), "a quote inside a name can't close it");
         assert_eq!(d.ident("Harga Beli"), "\"Harga Beli\"");
+    }
+
+    #[test]
+    fn row_limits_work_on_every_version() {
+        let s = || Sql::raw("SELECT a FROM t ORDER BY a");
+        assert_eq!(Dialect::Postgres.first_rows(s(), 5).inline(Dialect::Postgres), "SELECT a FROM t ORDER BY a\nLIMIT 5");
+        assert_eq!(Dialect::Oracle.first_rows(s(), 5).inline(Dialect::Oracle), "SELECT * FROM (\nSELECT a FROM t ORDER BY a\n) WHERE ROWNUM <= 5");
     }
 
     #[test]

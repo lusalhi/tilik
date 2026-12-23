@@ -136,6 +136,7 @@ pub struct Capabilities {
     supports_end_user_security_context: bool,
     supports_end_user_security_context_hash: bool,
     supports_ha_readiness: bool,
+    uses_small_chunks: bool,
 }
 
 impl Capabilities {
@@ -154,10 +155,19 @@ impl Capabilities {
     }
 
     pub fn adjust_for_server_compile_caps(&mut self, caps: &[u8]) {
-        if caps[CCAP_IX_FIELD_VERSION] < self.ttc_field_version {
+        if caps.len() > CCAP_IX_FIELD_VERSION
+            && caps[CCAP_IX_FIELD_VERSION] < self.ttc_field_version
+        {
             self.ttc_field_version = caps[CCAP_IX_FIELD_VERSION];
             self.compile_caps[CCAP_IX_FIELD_VERSION] = self.ttc_field_version;
         }
+        // servers older than Oracle Database 12.1 encode the length of each chunk
+        // of a long value in a single byte, unless they say otherwise
+        self.uses_small_chunks = !self
+            .supports_ttc_field_version(constants::TTC_FIELD_VERSION_12_1)
+            && caps.get(CCAP_IX_TTC3).copied().unwrap_or(0)
+                & CCAP_VAL_BIG_CHUNK_CLR
+                == 0;
         if caps.len() > CCAP_IX_TTC4
             && caps[CCAP_IX_TTC4] & CCAP_VAL_EXPLICIT_BOUNDARY != 0
         {
@@ -178,14 +188,20 @@ impl Capabilities {
     }
 
     pub fn adjust_for_server_runtime_caps(&mut self, caps: &[u8]) {
-        if caps[RCAP_IX_TTC] & RCAP_VAL_TTC_32K != 0 {
+        let ttc = caps.get(RCAP_IX_TTC).copied().unwrap_or(0);
+        if ttc & RCAP_VAL_TTC_32K != 0 {
             self.max_string_size = 32767;
         } else {
             self.max_string_size = 4000;
         }
-        if caps[RCAP_IX_TTC] & RCAP_VAL_TTC_SESSION_STATE_OPS == 0 {
+        if ttc & RCAP_VAL_TTC_SESSION_STATE_OPS == 0 {
             self.supports_request_boundaries = false;
         }
+    }
+
+    /// Returns whether chunks of long values have a single byte length.
+    pub fn uses_small_chunks(&self) -> bool {
+        self.uses_small_chunks
     }
 
     pub fn compile_caps(&self) -> &[u8] {
@@ -273,6 +289,7 @@ impl Capabilities {
             supports_end_user_security_context: false,
             supports_end_user_security_context_hash: false,
             supports_ha_readiness: false,
+            uses_small_chunks: false,
         };
         caps.init_compile_caps();
         caps.init_runtime_caps();

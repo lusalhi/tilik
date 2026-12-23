@@ -58,10 +58,13 @@ use crate::response::Response;
 use crate::transport::Transport;
 use crate::write_buffer::WriteBuffer;
 
+type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 type Aes192CbcDec = cbc::Decryptor<aes::Aes192>;
 type Aes192CbcEnc = cbc::Encryptor<aes::Aes192>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
+type DesCbcEnc = cbc::Encryptor<des::Des>;
 
 struct Pair {
     key: String,
@@ -77,7 +80,12 @@ impl Pair {
 
 fn decrypt_cbc(key: &[u8], encrypted_text: &[u8], plain_text: &mut [u8]) {
     let iv = [0u8; 16];
-    if key.len() == 24 {
+    if key.len() == 16 {
+        Aes128CbcDec::new_from_slices(key, &iv)
+            .unwrap()
+            .decrypt_padded_b2b::<NoPadding>(encrypted_text, plain_text)
+            .unwrap();
+    } else if key.len() == 24 {
         Aes192CbcDec::new_from_slices(key, &iv)
             .unwrap()
             .decrypt_padded_b2b::<NoPadding>(
@@ -95,7 +103,12 @@ fn decrypt_cbc(key: &[u8], encrypted_text: &[u8], plain_text: &mut [u8]) {
 
 fn encrypt_cbc(key: &[u8], plain_text: &[u8], encrypted_text: &mut [u8]) {
     let iv = [0u8; 16];
-    if key.len() == 24 {
+    if key.len() == 16 {
+        Aes128CbcEnc::new_from_slices(key, &iv)
+            .unwrap()
+            .encrypt_padded_b2b::<NoPadding>(plain_text, encrypted_text)
+            .unwrap();
+    } else if key.len() == 24 {
         Aes192CbcEnc::new_from_slices(key, &iv)
             .unwrap()
             .encrypt_padded_b2b::<NoPadding>(plain_text, encrypted_text)
@@ -106,6 +119,29 @@ fn encrypt_cbc(key: &[u8], plain_text: &[u8], encrypted_text: &mut [u8]) {
             .encrypt_padded_b2b::<NoPadding>(plain_text, encrypted_text)
             .unwrap();
     }
+}
+
+/// Returns the password hash used by Oracle Database 10g. Servers still use it
+/// for passwords that were set back then, and for all passwords when they are
+/// configured to ignore case. It is based on the user name and password in
+/// upper case.
+fn get_10g_password_hash(user: &str, password: &str) -> [u8; 8] {
+    let mut data: Vec<u8> = format!("{}{password}", user.trim_matches('"'))
+        .to_uppercase()
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    data.resize(data.len().next_multiple_of(8), 0);
+    let mut key = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    let mut encrypted = vec![0u8; data.len()];
+    for _ in 0..2 {
+        DesCbcEnc::new_from_slices(&key, &[0u8; 8])
+            .unwrap()
+            .encrypt_padded_b2b::<NoPadding>(&data, &mut encrypted)
+            .unwrap();
+        key.copy_from_slice(&encrypted[data.len() - 8..]);
+    }
+    key
 }
 
 fn get_derived_key(
@@ -226,15 +262,17 @@ impl AuthMessage {
 
     /// Generates the password verifier and the various keys required by the
     /// server for validation.
-    fn generate_verifier(&mut self, auth_type: &AuthType) {
-        // create password hash; the 11g verifier uses SHA-1 (padded to a 24
+    fn generate_verifier(&mut self, auth_type: &AuthType, user: &str) {
+        // create password hash; the 10g verifier uses DES (padded to a 16 byte
+        // AES-128 key), the 11g verifier uses SHA-1 (padded to a 24
         // byte AES-192 key), whereas the 12c verifier uses PBKDF2/SHA-512
         let mut password_key = [0u8; 64];
         let password_bytes = auth_type.get_password_bytes();
         let verifier_data = base16ct::upper::decode_vec(
             self.session_data.get("AUTH_VFR_DATA").unwrap(),
         )
-        .unwrap();
+        .unwrap_or_default();
+        let is_10g = self.verifier_type == constants::VERIFIER_TYPE_10G;
         let is_12c = self.verifier_type == constants::VERIFIER_TYPE_12C;
         let password_hash = if is_12c {
             let iterations: u32 = self
@@ -255,6 +293,12 @@ impl AuthMessage {
             hasher.update(password_key);
             hasher.update(verifier_data);
             hasher.finalize()[..32].to_vec()
+        } else if is_10g {
+            let password = String::from_utf8_lossy(&password_bytes);
+            let mut password_hash =
+                get_10g_password_hash(user, &password).to_vec();
+            password_hash.extend([0u8; 8]);
+            password_hash
         } else {
             let mut hasher = sha1::Sha1::new();
             hasher.update(&password_bytes);
@@ -285,7 +329,15 @@ impl AuthMessage {
         self.add_pair_binary("AUTH_SESSKEY", &session_key, 1);
 
         // generate combo key
-        let combo_key = if session_key_len == 48 {
+        let combo_key = if is_10g
+            && !self.session_data.contains_key("AUTH_PBKDF2_CSK_SALT")
+        {
+            let mut buf = [0u8; 16];
+            for i in 16..32 {
+                buf[i - 16] = session_key_part_a[i] ^ session_key_part_b[i];
+            }
+            md5::Md5::digest(buf).to_vec()
+        } else if session_key_len == 48 {
             let mut buf = [0u8; 24];
             for i in 16..40 {
                 buf[i - 16] = session_key_part_a[i] ^ session_key_part_b[i];
@@ -295,7 +347,11 @@ impl AuthMessage {
             combo_key.truncate(24);
             combo_key
         } else {
-            let key_len = if is_12c { 32 } else { 24 };
+            let key_len = match self.verifier_type {
+                constants::VERIFIER_TYPE_10G => 16,
+                constants::VERIFIER_TYPE_12C => 32,
+                _ => 24,
+            };
             let mut raw_temp_key = session_key_part_b[..key_len].to_vec();
             raw_temp_key.extend_from_slice(&session_key_part_a[..key_len]);
             let temp_key_str = base16ct::upper::encode_string(&raw_temp_key);
@@ -588,6 +644,7 @@ impl Message for AuthMessage {
                 if !matches!(
                     flags,
                     constants::VERIFIER_TYPE_12C
+                        | constants::VERIFIER_TYPE_10G
                         | constants::VERIFIER_TYPE_11G_1
                         | constants::VERIFIER_TYPE_11G_2
                 ) {
@@ -624,7 +681,8 @@ impl Message for AuthMessage {
             self.encrypt_passwords(auth_type, &combo_key);
         } else if !self.phase_one {
             if is_password {
-                self.generate_verifier(auth_type);
+                let user = client.config().user().unwrap_or_default();
+                self.generate_verifier(auth_type, user);
             }
             self.add_pair(
                 "SESSION_CLIENT_CHARSET",
@@ -688,5 +746,21 @@ impl Message for AuthMessage {
             self.write_pair(buf, pair);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_hash_10g() {
+        let hash = |user, password| {
+            base16ct::upper::encode_string(&get_10g_password_hash(
+                user, password,
+            ))
+        };
+        assert_eq!(hash("SCOTT", "TIGER"), "F894844C34402B67");
+        assert_eq!(hash("system", "manager"), "D4DF7931AB130E37");
     }
 }

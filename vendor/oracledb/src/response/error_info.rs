@@ -50,8 +50,8 @@ impl ErrorInfo {
         client: &Client,
     ) -> Result<ErrorInfo, Error> {
         resp.deserialize_status(buf)?;
-        let _current_row_num = buf.read_ub4()?;
-        let _error_num_short = buf.read_ub2()?;
+        let current_row_num = buf.read_ub4()?;
+        let error_num_short = buf.read_ub2()?;
         let _array_elem_error_1 = buf.read_ub2()?;
         let _array_elem_error_2 = buf.read_ub2()?;
         let cursor_id = buf.read_ub2()?;
@@ -83,8 +83,15 @@ impl ErrorInfo {
             // batch error messages
             todo!();
         }
-        let error_num = buf.read_ub4()?;
-        let rowcount = buf.read_ub8()?;
+        // the extended error number and row count were added in Oracle Database
+        // 12.1; earlier versions only send the short forms
+        let (error_num, rowcount) = if client
+            .supports_ttc_field_version(constants::TTC_FIELD_VERSION_12_1)
+        {
+            (buf.read_ub4()?, buf.read_ub8()?)
+        } else {
+            (error_num_short.into(), current_row_num.into())
+        };
         if client.supports_ttc_field_version(constants::TTC_FIELD_VERSION_20_1)
         {
             let _sql_type = buf.read_ub4()?;

@@ -58,6 +58,7 @@ pub struct Metadata {
     db_type: &'static DbType,
     charset_id: u16,
     null_by_describe: bool,
+    defined_from_clob: bool,
     nullable: bool,
     precision: u8,
     scale: i8,
@@ -94,6 +95,7 @@ impl Metadata {
             charset_id: 0,
             nullable,
             null_by_describe: false,
+            defined_from_clob: false,
             precision,
             scale,
             max_size: actual_max_size,
@@ -173,6 +175,8 @@ impl Metadata {
     pub(crate) fn define_metadata(&self) -> Metadata {
         let mut metadata = self.clone();
         metadata.max_size = 0;
+        metadata.defined_from_clob =
+            matches!(self.db_type, crate::DB_TYPE_CLOB | crate::DB_TYPE_NCLOB);
         metadata.db_type = match self.db_type {
             crate::DB_TYPE_BLOB => crate::DB_TYPE_LONG_RAW,
             crate::DB_TYPE_CLOB => crate::DB_TYPE_LONG,
@@ -196,6 +200,7 @@ impl Metadata {
             precision: 0,
             scale: 0,
             null_by_describe: false,
+            defined_from_clob: false,
             max_size: 0,
             is_array: false,
             vector_storage_format: None,
@@ -483,7 +488,16 @@ impl Metadata {
             _ => {}
         };
 
-        buf.write_u8(self.db_type.ora_type_num.try_into().unwrap());
+        // servers older than Oracle Database 12.1 can't convert a CLOB to LONG,
+        // but do convert it to VARCHAR2 of the same length
+        let mut ora_type_num = self.db_type.ora_type_num;
+        if self.defined_from_clob
+            && !client
+                .supports_ttc_field_version(constants::TTC_FIELD_VERSION_12_1)
+        {
+            ora_type_num = constants::ORA_TYPE_NUM_VARCHAR;
+        }
+        buf.write_u8(ora_type_num.try_into().unwrap());
         buf.write_u8(constants::TTC_BIND_FLAG_USE_INDICATORS);
         buf.write_u8(0); // precision must always be zero
         buf.write_u8(0); // scale must always be zero
