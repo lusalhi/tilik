@@ -652,31 +652,39 @@ async fn upload_drop(State(a): Ax, Path(token): Path<String>) -> Out {
     Ok(Json(json!({ "ok": true })))
 }
 
+fn store_sheets(app: &App, source: i64, sheets: &[import::Sheet], picks: &[CommitSheet]) -> Res<Vec<(String, String, Mode)>> {
+    let meta = app.store.meta();
+    let mut out = vec![];
+    for s in picks {
+        let sheet = sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
+        let want = match (s.mode, s.table_id) {
+            (Mode::New, _) => s.name.clone(),
+            (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
+            _ => return Err(Fail::new("Pick the target table.")),
+        };
+        out.push((import::store(&app.uploads_path(), sheet, &s.cols, &want, s.mode)?, s.name.clone(), s.mode));
+    }
+    Ok(out)
+}
+
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
     let _turn = a.uploads.lock().await;
     let held = a.take_held(&token).ok_or_else(|| Fail::new("The uploaded file has expired. Choose the file again."))?;
-    let source = a.uploads_source()?;
-    let app = a.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        let meta = app.store.meta();
-        let mut out = vec![];
-        for s in &c.sheets {
-            let sheet = held.sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
-            let want = match (s.mode, s.table_id) {
-                (Mode::New, _) => s.name.clone(),
-                (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
-                _ => return Err(Fail::new("Pick the target table.")),
-            };
-            match import::store(&app.uploads_path(), sheet, &s.cols, &want, s.mode) {
-                Ok(n) => out.push((n, s.name.clone(), s.mode)),
-                Err(e) => {
-                    // Kembalikan berkasnya supaya pilihan bisa diperbaiki tanpa unggah ulang.
-                    app.hold(token, held.file, held.sheets);
-                    return Err(e);
-                }
-            }
+    // Kalau gagal, berkasnya dikembalikan supaya pilihan bisa diperbaiki tanpa unggah ulang.
+    let source = match a.uploads_source() {
+        Ok(s) => s,
+        Err(e) => {
+            a.put_back(token, held);
+            return Err(e);
         }
-        Ok((out, held.file))
+    };
+    let app = a.clone();
+    let made = tokio::task::spawn_blocking(move || match store_sheets(&app, source, &held.sheets, &c.sheets) {
+        Ok(out) => Ok((out, held.file)),
+        Err(e) => {
+            app.put_back(token, held);
+            Err(e)
+        }
     })
     .await
     .map_err(|e| Fail::with("The import stopped unexpectedly.", e))??;

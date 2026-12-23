@@ -194,15 +194,27 @@ impl App {
     }
 
     fn hold_for(self: &Arc<App>, time: Duration, token: String, file: String, sheets: Vec<Sheet>) {
-        let until = Instant::now() + time;
-        let oldest = {
+        let mut gone = vec![];
+        {
             let mut held = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let oldest = if held.len() < HELD { None } else { held.iter().min_by_key(|(_, p)| p.until).map(|(k, _)| k.clone()) };
-            let oldest = oldest.and_then(|k| held.remove(&k));
-            held.insert(token, Pending { until, file, sheets });
-            oldest
-        };
-        discard(oldest.into_iter().collect());
+            while held.len() >= HELD {
+                let Some(oldest) = held.iter().min_by_key(|(_, p)| p.until).map(|(k, _)| k.clone()) else { break };
+                gone.extend(held.remove(&oldest));
+            }
+        }
+        discard(gone);
+        self.keep(time, token, file, sheets);
+    }
+
+    /// Kembalikan berkas yang gagal disimpan. Upload lain yang masih ditahan tidak ikut dibuang,
+    /// jadi untuk sementara jumlahnya boleh lebih satu.
+    pub fn put_back(self: &Arc<App>, token: String, held: Pending) {
+        self.keep(HOLD, token, held.file, held.sheets);
+    }
+
+    fn keep(self: &Arc<App>, time: Duration, token: String, file: String, sheets: Vec<Sheet>) {
+        let until = Instant::now() + time;
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, Pending { until, file, sheets });
         let app = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep_until(until.into()).await;
@@ -287,8 +299,16 @@ mod tests {
             app.hold_for(long + Duration::from_secs(i as u64), k.into(), "c.csv".into(), vec![]);
         }
         assert_eq!(held(), ["2", "3", "4"]);
-        assert_eq!(app.take_held("3").unwrap().file, "c.csv");
+        let failed = app.take_held("3").unwrap();
+        assert_eq!(failed.file, "c.csv");
         assert_eq!(held(), ["2", "4"]);
+
+        // Gagal disimpan sementara tempatnya sudah terisi: yang lain tidak boleh hilang.
+        app.hold_for(long * 2, "5".into(), "d.csv".into(), vec![]);
+        app.put_back("3".into(), failed);
+        assert_eq!(held(), ["2", "3", "4", "5"]);
+        app.hold_for(long * 2, "6".into(), "e.csv".into(), vec![]);
+        assert_eq!(held(), ["3", "5", "6"]);
     }
 
     #[test]
