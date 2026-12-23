@@ -25,6 +25,38 @@ fn quiet(c: &mut Command) -> std::io::Result<()> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|_| ())
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn mallopt(what: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    fn malloc_trim(pad: usize) -> std::ffi::c_int;
+}
+
+/// Batasi memori bekas yang ditahan glibc di Linux. Tanpa ini batasnya naik sendiri setelah ada berkas besar,
+/// sampai puluhan MB per utas, dan bagian itu tidak bisa dilepas oleh `release_memory`.
+/// Dipanggil sekali, sebelum ada utas lain.
+pub fn limit_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const M_TRIM_THRESHOLD: std::ffi::c_int = -1;
+        const M_MMAP_THRESHOLD: std::ffi::c_int = -3;
+        // SAFETY: hanya mengubah dua setelan glibc, dengan nilai yang diizinkan.
+        unsafe {
+            mallopt(M_TRIM_THRESHOLD, 1 << 20);
+            mallopt(M_MMAP_THRESHOLD, 1 << 20);
+        }
+    }
+}
+
+/// Kembalikan memori bekas ke sistem setelah pekerjaan besar selesai. Tanpa ini, glibc di Linux
+/// menyimpannya untuk dipakai lagi, jadi Tilik terlihat tetap besar.
+pub fn release_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: boleh dipanggil dari utas mana pun, dan hanya menyentuh memori yang sudah dilepas.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
 /// Tempat menaruh hasil unduhan: folder Downloads, atau folder rumah kalau tidak ada.
 pub fn downloads() -> Res<PathBuf> {
     let u = directories::UserDirs::new().ok_or_else(|| Fail::new("Your Downloads folder could not be found."))?;

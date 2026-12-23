@@ -199,12 +199,22 @@ export function Upload({ file, onClose }) {
   const mine = sources.use()?.find((s) => s.kind === "uploads");
   const [old, setOld] = useState([]);
   useEffect(() => { if (mine) schema(mine.id).then((s) => setOld(s.tables), () => {}); }, [mine?.id]);
+  // Isi berkas yang belum disimpan ditahan mesin Tilik di memori, jadi yang tidak jadi dipakai langsung dibuang.
+  const held = useRef(null), gone = useRef(false);
+  const release = (token) => { if (token) del(`/api/upload/${token}`).catch(() => {}); };
+  const hold = (token) => {
+    if (held.current !== token) release(held.current);
+    held.current = token;
+    if (token && gone.current) hold(null);
+  };
+  useEffect(() => () => { gone.current = true; hold(null); }, []);
   const read = async (f) => {
     setBusy(true); setBad(null);
     const body = new FormData();
     body.append("file", f, f.name);
     try {
       const p = await post("/api/upload", body);
+      hold(p.token);
       setPlan({ ...p, sheets: p.sheets.map((s) => ({ ...s, on: s.rows > 0, mode: "new", want: s.name, cols: s.cols.map((c) => ({ ...c, src: c.name })) })) });
     } catch (e) { setBad(e); }
     setBusy(false);
@@ -216,16 +226,17 @@ export function Upload({ file, onClose }) {
     try {
       const sheets = plan.sheets.map((s, index) => ({ s, index })).filter((x) => x.s.on).map(({ s, index }) => ({ index, name: s.want, cols: s.cols.map((c) => ({ name: c.name, kind: c.kind })), mode: s.mode, ...(s.mode !== "new" ? { table_id: s.table_id } : {}) }));
       const r = await post(`/api/upload/${plan.token}`, { sheets });
+      held.current = null;
       dropSchema(r.source);
       await loadSources();
       onClose();
       toast(sheets.length > 1 ? `${sheets.length} tables saved.` : `"${sheets[0].name}" saved as a table.`, { action: { label: "Automatic summary", on: () => go(`/summary/${r.tables[0]}`) } });
       go(sheets.length > 1 ? `/data/${r.source}` : browse({ db_id: r.source, id: r.tables[0] }));
-    } catch (e) { setBad(e); setBusy(false); }
+    } catch (e) { if (held.current !== plan.token) release(plan.token); setBad(e); setBusy(false); }
   };
   const drop = (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) read(e.dataTransfer.files[0]); };
   const s = plan?.sheets[at], ok = plan?.sheets.some((x) => x.on) && plan.sheets.filter((x) => x.on).every((x) => (x.mode === "new" ? x.want.trim() : x.table_id) && x.cols.some((c) => c.kind !== "skip"));
-  return html`<${Dialog} title=${plan ? `Check ${plan.file}` : "Upload file"} width=${plan ? 860 : 520} onClose=${onClose} foot=${plan && html`<${Btn} kind="bare" onClick=${() => { setPlan(null); setAt(0); }}>Choose another file<//><span class="grow"></span><${Btn} kind="main" busy=${busy} disabled=${!ok} onClick=${save}>Save as table<//>`}>
+  return html`<${Dialog} title=${plan ? `Check ${plan.file}` : "Upload file"} width=${plan ? 860 : 520} onClose=${onClose} foot=${plan && html`<${Btn} kind="bare" onClick=${() => { hold(null); setPlan(null); setAt(0); }}>Choose another file<//><span class="grow"></span><${Btn} kind="main" busy=${busy} disabled=${!ok} onClick=${save}>Save as table<//>`}>
     ${bad && html`<${Problem} error=${bad} />`}
     ${!plan ? html`<div class="upbox" onDragOver=${(e) => e.preventDefault()} onDrop=${drop}>${busy ? html`<${Loading} text="Reading file\u2026" />` : html`<${Icon} n="sheet" size=${30} /><p>Drag a file here, or</p><${Btn} kind="main" onClick=${() => pick.current.click()}>Choose file<//><p class="muted small">CSV, TSV, Excel (.xlsx, .xls), or ODS. Contents are stored only on this computer.</p>`}
       <input ref=${pick} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods" onChange=${(e) => e.target.files[0] && read(e.target.files[0])} /></div>`

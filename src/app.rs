@@ -21,8 +21,13 @@ use tokio::sync::Notify;
 pub const RAW_ROWS: usize = 2_000;
 pub const GROUP_ROWS: usize = 10_000;
 
+/// Berkas unggahan yang belum disimpan ditahan paling lama selama ini.
+const HOLD: Duration = Duration::from_secs(3600);
+/// Paling banyak sebanyak ini yang ditahan bersamaan.
+const HELD: usize = 3;
+
 pub struct Pending {
-    pub at: Instant,
+    until: Instant,
     pub file: String,
     pub sheets: Vec<Sheet>,
 }
@@ -31,7 +36,7 @@ pub struct App {
     pub store: Store,
     pub dir: PathBuf,
     engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
-    pub pending: Mutex<HashMap<String, Pending>>,
+    pending: Mutex<HashMap<String, Pending>>,
     /// Dipegang selama berkas unggahan diubah, supaya perubahannya bergiliran.
     pub uploads: tokio::sync::Mutex<()>,
     pub quit: Notify,
@@ -183,6 +188,41 @@ impl App {
         });
     }
 
+    /// Tahan isi berkas unggahan sampai disimpan, dibatalkan, atau waktunya habis.
+    pub fn hold(self: &Arc<App>, token: String, file: String, sheets: Vec<Sheet>) {
+        self.hold_for(HOLD, token, file, sheets);
+    }
+
+    fn hold_for(self: &Arc<App>, time: Duration, token: String, file: String, sheets: Vec<Sheet>) {
+        let until = Instant::now() + time;
+        let oldest = {
+            let mut held = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let oldest = if held.len() < HELD { None } else { held.iter().min_by_key(|(_, p)| p.until).map(|(k, _)| k.clone()) };
+            let oldest = oldest.and_then(|k| held.remove(&k));
+            held.insert(token, Pending { until, file, sheets });
+            oldest
+        };
+        discard(oldest.into_iter().collect());
+        let app = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(until.into()).await;
+            if let Some(app) = app.upgrade() {
+                let now = Instant::now();
+                discard(app.pending.lock().unwrap_or_else(|e| e.into_inner()).extract_if(|_, p| p.until <= now).map(|(_, p)| p).collect());
+            }
+        });
+    }
+
+    /// Ambil berkas yang ditahan untuk disimpan.
+    pub fn take_held(&self, token: &str) -> Option<Pending> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(token)
+    }
+
+    /// Unggahan ini batal disimpan.
+    pub fn drop_held(&self, token: &str) {
+        discard(self.take_held(token).into_iter().collect());
+    }
+
     /// Database tempat berkas unggahan disimpan, dibuat saat pertama dipakai.
     pub fn uploads_source(&self) -> Res<i64> {
         if let Some(s) = self.store.sources()?.into_iter().find(|s| s.kind == "uploads") {
@@ -208,10 +248,48 @@ impl App {
     }
 }
 
+/// Buang isi berkas di utas lain, karena berkas besar terdiri dari jutaan potongan kecil.
+fn discard(gone: Vec<Pending>) {
+    if !gone.is_empty() {
+        tokio::task::spawn_blocking(move || {
+            drop(gone);
+            crate::desk::release_memory();
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::drivers::ConnSpec;
+
+    #[tokio::test]
+    async fn uploads_that_are_never_saved_are_let_go() {
+        let app = Arc::new(App::new(Store::memory().unwrap(), std::env::temp_dir()));
+        let held = || {
+            let mut k: Vec<String> = app.pending.lock().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        let long = Duration::from_secs(600);
+        app.hold_for(Duration::from_millis(50), "short".into(), "a.csv".into(), vec![]);
+        app.hold_for(long, "b".into(), "b.csv".into(), vec![]);
+        assert_eq!(held(), ["b", "short"]);
+        // Tidak ada unggahan lain sesudahnya, tapi yang waktunya habis tetap dibuang.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(held(), ["b"]);
+
+        app.drop_held("b");
+        app.drop_held("unknown");
+        assert!(held().is_empty());
+
+        for (i, k) in ["1", "2", "3", "4"].into_iter().enumerate() {
+            app.hold_for(long + Duration::from_secs(i as u64), k.into(), "c.csv".into(), vec![]);
+        }
+        assert_eq!(held(), ["2", "3", "4"]);
+        assert_eq!(app.take_held("3").unwrap().file, "c.csv");
+        assert_eq!(held(), ["2", "4"]);
+    }
 
     #[test]
     fn a_moved_data_folder_finds_its_own_files() {

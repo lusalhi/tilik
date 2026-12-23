@@ -257,6 +257,7 @@ async fn serve(l: TcpListener, app: Arc<app::App>, port: u16) -> Res<()> {
 }
 
 fn main() {
+    desk::limit_memory();
     desk::join_terminal();
     // Driver databasenya membawa pustaka enkripsi yang berbeda, jadi yang dipakai harus ditentukan sekali di sini.
     #[allow(deprecated)]
