@@ -64,5 +64,7 @@ const body = Buffer.concat(parts), top = Buffer.alloc(8);
 top.write("icns", 0, "ascii"); top.writeUInt32BE(body.length + 8, 4);
 writeFileSync(join(root, "assets/tilik.icns"), Buffer.concat([top, body]));
 writeFileSync(join(root, "assets/tilik.png"), await png(512));
+// GTK tidak memasang ikon jendela yang terlalu besar.
+writeFileSync(join(root, "assets/tilik-window.png"), await png(128));
 await b.close();
 console.log("ikon siap");

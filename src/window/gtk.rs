@@ -304,7 +304,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
         (api.gtk_window_set_position)(win, 1);
         (api.gtk_window_set_default_icon_name)(c"tilik".as_ptr());
         let icon = plan.dir.join("webview/tilik.png");
-        if std::fs::create_dir_all(plan.dir.join("webview")).is_ok() && std::fs::write(&icon, include_bytes!("../../assets/tilik.png")).is_ok() {
+        if std::fs::create_dir_all(plan.dir.join("webview")).is_ok() && std::fs::write(&icon, include_bytes!("../../assets/tilik-window.png")).is_ok() {
             (api.gtk_window_set_icon_from_file)(win, c(&icon.to_string_lossy()).as_ptr(), null_mut());
         }
         if shape.maximized {
