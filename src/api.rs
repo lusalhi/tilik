@@ -19,6 +19,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -113,6 +114,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/export", post(export_file))
         .route("/api/export/save", post(export_save))
         .route("/api/export/reveal", post(export_reveal))
+        .route("/api/image", post(image_save).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
         .route("/api/upload/{token}", post(upload_commit))
         .route("/api/library", get(library))
@@ -476,11 +478,31 @@ async fn export_save(State(a): Ax, Json(x): Json<ExportIn>) -> Out {
     let path = done.inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let folder = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    Ok(Json(saved(&a, path)))
+}
+
+/// Catat berkas yang baru disimpan supaya nanti bisa ditunjukkan di foldernya.
+fn saved(a: &App, path: PathBuf) -> Value {
+    let name = |p: Option<&std::path::Path>| p.and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+    let (file, folder) = (name(Some(&path)), name(path.parent()));
     let mut list = a.saved.lock().unwrap_or_else(|e| e.into_inner());
     list.push(path);
-    Ok(Json(json!({ "name": name, "folder": folder, "id": list.len() - 1 })))
+    json!({ "name": file, "folder": folder, "id": list.len() - 1 })
+}
+
+#[derive(Deserialize)]
+struct ImageIn {
+    name: String,
+}
+
+/// Gambar dari halaman, dipakai kalau papan klip menolak menerimanya.
+async fn image_save(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    if !body.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(Fail::new("That is not a PNG image."));
+    }
+    let path = desk::free_name(&desk::downloads()?, &format!("{}_{}.png", import::slug(&q.name), a.now().format("%Y-%m-%d")));
+    tokio::task::block_in_place(|| std::fs::write(&path, &body))?;
+    Ok(Json(saved(&a, path)))
 }
 
 #[derive(Deserialize)]

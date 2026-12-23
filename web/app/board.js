@@ -1,7 +1,8 @@
 // Halaman dashboard: melihat, menyaring, dan menyusun.
-import { html, memo, useState, useEffect, useMemo, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
+import { html, memo, useState, useEffect, useMemo, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
 import { get, post, put, schema, withCards, loadLibrary, library, tag } from "./api.js";
 import { download } from "./window.js";
+import { copyImage, picked } from "./picture.js";
 import { Btn, Icon, Spin, Menu, MenuList, Drop, Pop, Rename, Problem, Gone, Loading, Empty, Dialog, Field, Input, Area, Select, SearchList, toast, failed, confirm } from "./ui.js";
 import { isNum, isTime } from "./format.js";
 import { Viz, shapeIcon } from "./viz.js";
@@ -194,20 +195,23 @@ function BoardView({ first, query, fresh, insight }) {
   };
   const star = !!library.use()?.some((x) => x.kind === "board" && x.id === board.id && x.starred);
   const cards = b.tiles.filter((t) => t.kind === "card");
+  const page = useRef(null);
+  const shot = () => copyImage({ from: page.current.querySelector(":scope > .grid"), title: b.name, note: picked(page.current), page: true });
 
   if (bad) return html`<main class="page"><${Problem} error=${bad} /></main>`;
   if (!schemas) return html`<main class="page"><${Loading} /></main>`;
   const paramCol = (p) => { if (p.type === "number") return { ty: "float", ref: {}, field: null }; const x = p.field && [...schemas.values()].map((s) => s.fields.get(p.field)).find(Boolean); return x ? { ty: x.f.coerce ? "datetime" : x.f.ty, semantic: x.f.semantic, field: x.f, ref: {} } : undefined; };
 
-  return html`<main class=${cls("board", edit && "editing")}>
+  return html`<main class=${cls("board", edit && "editing")} ref=${page}>
     <header class="board-head">
       <div class="grow">${edit ? html`<${Rename} value=${b.name} onSave=${(name) => change({ name })} />` : html`<h1>${b.name}</h1>`}${b.description && html`<p class="muted">${b.description}</p>`}</div>
       ${edit ? html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//><${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>Save<//>`
-        : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
+        : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="image" kind="bare" aria-label="Copy as image" title="Copy as image" disabled=${!b.tiles.length} onClick=${shot} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
         : html`<${Btn} kind="bare" icon="refresh" aria-label="Refresh all" title="Refresh all" onClick=${() => setTick(tick + 1)} />
           <${Btn} kind="bare" class=${star && "starred"} aria-label="Star" aria-pressed=${star} onClick=${() => tag("board", board.id, { starred: !star }).catch(failed)}><${Icon} n="star" fill=${star} /><//>
           <${Btn} kind="bare" icon=${full ? "shrink" : "expand"} aria-label=${full ? "Exit full screen" : "Full screen"} title=${full ? "Exit full screen" : "Full screen"} onClick=${() => setFull(!full)} />
           <${Menu} items=${[
+            { label: "Copy as image", icon: "image", disabled: !b.tiles.length, on: shot }, "-",
             { title: "Auto-refresh" }, ...[[0, "Off"], [1, "Every minute"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [60, "Every hour"]].map(([n, label]) => ({ label, checked: every === n, on: () => setEvery(n) })), "-",
             { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, { label: "Duplicate", icon: "copy", on: () => post("/api/boards", { ...strip(board), name: `${board.name} (copy)`, tiles: board.tiles.map(({ k, id, card, ...t }) => t) }).then((r) => { loadLibrary(); go(`/dashboard/${r.id}`); toast("Copy created."); }, failed) },
             { label: "Move", icon: "folder", on: () => setDlg("move") }, "-", { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "board", id: board.id, name: board.name }, () => go("/collection", { force: true })) },
@@ -321,6 +325,7 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
   const [r, setR] = useState({ busy: true });
   const [menu, setMenu] = useState(null);
   const [sql, setSql] = useState(null);
+  const box = useRef(null);
   const body = { ask: card.ask, filters: x.filters, vars: x.vars, ...(x.unit ? { unit: x.unit } : {}) };
   const key = JSON.stringify(body);
   useEffect(() => {
@@ -346,9 +351,9 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
       ${x.missed.length > 0 && html`<span class="tip-i warn" title=${`Not affected by: ${x.missed.join(", ")}`}><${Icon} n="eyeOff" size=${14} /></span>`}
       <span class="grow"></span>${r.busy && r.res && html`<${Spin} size=${13} />`}
       ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title on the dashboard" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
-        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[{ label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
+        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[{ label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && !r.error && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
     </header>
-    <div class=${cls("tile-b", r.busy && r.res && "stale")}>
+    <div class=${cls("tile-b", r.busy && r.res && "stale")} ref=${box}>
       ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini onDrill=${drill} table=${{ onCell }} />`}
     </div>
     ${menu && html`<${Pop} at=${{ x: menu.x, y: menu.y }} width=${270} onClose=${() => setMenu(null)}><${DrillMenu} m=${menu} ask=${now} S=${S} close=${() => setMenu(null)} more=${whole} /><//>`}

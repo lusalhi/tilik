@@ -14,7 +14,7 @@ export class ApiError extends Error {
 export const offline = store(false);
 
 async function send(method, path, body, signal) {
-  const raw = body instanceof FormData;
+  const raw = body instanceof FormData || body instanceof Blob;
   let r;
   try {
     r = await fetch(path, {

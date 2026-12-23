@@ -4,13 +4,14 @@ import { get, post, put, schema, withCards, sources, loadSources, loadLibrary, t
 import { Btn, Icon, Spin, Menu, MenuList, Pop, Seg, Rename, Problem, Gone, Loading, Empty, toast, failed } from "./ui.js";
 import { num, count, show, isNum, isTime } from "./format.js";
 import { copy } from "./window.js";
+import { copyImage, picked } from "./picture.js";
 import { Viz, VizPanel, autoShape, blocked, usedColors, forgetColors } from "./viz.js";
 import { Recipe, SourcePicker, useTypes } from "./recipe.js";
 import { SqlPane, SchemaTree, VarPanel } from "./sql.js";
 import { ColumnPicker, FilterEditor } from "./filters.js";
 import { Param, varParam } from "./params.js";
 import { SaveDialog, MoveDialog, AddToBoard, ExportMenu, SqlDialog, RecordDialog, trashItem } from "./dialogs.js";
-import { autoTitle, tidy, drills, pin, groupFor, askUrl, pack, unpack, newQuery, grouped, sameRef, columnsOf, findCol } from "./model.js";
+import { autoTitle, tidy, drills, pin, groupFor, askUrl, pack, unpack, newQuery, grouped, sameRef, columnsOf, findCol, filterText } from "./model.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 const mem = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("tilik." + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("tilik." + k, JSON.stringify(v)); } catch { /* penyimpanan browser dimatikan */ } } };
@@ -106,7 +107,7 @@ function AskView({ card: first, start }) {
   const key = q ? JSON.stringify(tidy(ask)) : "";
   useEffect(() => { if (q && S) { const t = setTimeout(run, ran.current ? 90 : 0); return () => clearTimeout(t); } }, [key, !!S]);
   useEffect(() => { if (native && (card || start?.run) && ask.native.sql.trim()) run(); }, []);
-  const once = useRef(false);
+  const once = useRef(false), result = useRef(null);
   useEffect(() => { if (native && once.current) run(); once.current = true; }, [JSON.stringify(vars)]);
 
   // Alamat ikut berubah supaya hasilnya tidak hilang saat halaman dimuat ulang.
@@ -164,6 +165,7 @@ function AskView({ card: first, start }) {
     return s ? (s.desc ? "desc" : "asc") : null;
   };
   const type = r.res && (viz.type && !blocked(viz.type, r.res) ? viz.type : autoShape(r.res));
+  const shot = () => copyImage({ from: result.current, title, note: q ? (q.filters || []).map((f) => filterText(f, columnsOf(q, S, types))).join("  \u00b7  ") : picked(result.current.parentElement) });
   const params = native ? Object.entries(ask.native.vars || {}).map(([k, v]) => ({ ...varParam(k, v, S), value: vars[k] ?? v.default })) : [];
 
   return html`<div class=${cls("ask", side && "with-side", panel && "with-panel")}>
@@ -184,7 +186,7 @@ function AskView({ card: first, start }) {
     <section class="ask-main">
       ${native && html`<${SqlPane} n=${ask.native} S=${S} handle=${editor} busy=${r.busy} onRun=${run} onStop=${halt} setN=${(f) => setAsk0((a) => ({ native: f(a.native) }))} />`}
       ${params.length > 0 && html`<div class="params">${params.map((p) => html`<${Param} key=${p.id} p=${p} value=${p.value} onChange=${(v) => setVars((o) => { const n = { ...o }; if (v === undefined) delete n[p.id]; else n[p.id] = v; return n; })} />`)}</div>`}
-      <div class=${cls("result", r.busy && r.res && "stale")}>
+      <div class=${cls("result", r.busy && r.res && "stale")} ref=${result}>
         ${r.error ? html`<${Problem} error=${r.error} retry=${run} />` : !r.res ? (r.busy ? html`<${Loading} text="Running\u2026" />` : html`<${Empty} icon="play" title="Not run yet">Write SQL above, then press Run or Ctrl+Enter.<//>`)
           : html`<${Viz} res=${r.res} viz=${peek ? { formats: viz.formats, type: "table", widths: viz.widths } : viz} ask=${tidy(ask)} id=${card?.id} onDrill=${drill} setViz=${setViz} table=${q ? { onHead: headMenu, onCell, onRow: openRow, sort: sortOf } : {}} />`}
         ${r.busy && r.res && html`<${Slow} onStop=${halt} />`}
@@ -193,7 +195,7 @@ function AskView({ card: first, start }) {
         ${type && type !== "table" && html`<${Seg} label="Result view" value=${peek ? "table" : "chart"} options=${[{ value: "chart", icon: "bar", title: "Chart" }, { value: "table", icon: "table", title: "Table" }]} onChange=${(v) => setPeek(v === "table")} />`}
         <${Btn} small icon="sliders" kind=${panel ? "main" : "soft"} aria-pressed=${panel} disabled=${!r.res} onClick=${() => setPanel(!panel)}>Display<//>
         <span class="grow"></span>
-        ${r.res && !r.error && html`<span class="muted stat">${r.res.truncated ? `First ${num(r.res.limit)} rows` : count(r.res.rows.length, "row")}<i>\u00b7</i>${r.res.ms < 1000 ? `${r.res.ms} ms` : `${num(r.res.ms / 1000, { max: 1 })} s`}</span><${ExportMenu} body=${() => ({ ask: tidy(ask), vars })} name=${title} />`}
+        ${r.res && !r.error && html`<span class="muted stat">${r.res.truncated ? `First ${num(r.res.limit)} rows` : count(r.res.rows.length, "row")}<i>\u00b7</i>${r.res.ms < 1000 ? `${r.res.ms} ms` : `${num(r.res.ms / 1000, { max: 1 })} s`}</span><${Btn} small kind="bare" icon="image" aria-label="Copy as image" title="Copy as image" onClick=${shot} /><${ExportMenu} body=${() => ({ ask: tidy(ask), vars })} name=${title} />`}
       </div>
     </section>
     ${panel && r.res && html`<aside class="ask-panel"><header><h2>Display</h2><${Btn} kind="bare" icon="x" aria-label="Close" onClick=${() => setPanel(false)} /></header><${VizPanel} res=${r.res} viz=${viz} setViz=${(v) => { setPeek(false); past.current.push({ ask, viz }); setViz(v); }} /></aside>`}

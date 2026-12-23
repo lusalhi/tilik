@@ -158,7 +158,7 @@ export function Viz({ res, viz = {}, ask, id, mini, onDrill, table = {}, setViz 
   // Tabel: klik judul kolom bisa mengurutkan hasil di layar kalau tidak ada pengurutan di kueri.
   const local = !table.onHead;
   const i = own ? cols.findIndex((c) => c.name === own.name) : -1;
-  const shown = local && i >= 0 ? { cols, rows: sortRows(rows, i, own.desc, cols[i]) } : res;
+  const shown = local && i >= 0 ? { ...res, rows: sortRows(rows, i, own.desc, cols[i]) } : res;
   return html`<${Table} res=${shown} formats=${formats} hide=${viz.hide} order=${viz.order} widths=${viz.widths} mini=${mini}
     sort=${table.sort || ((c) => (own?.name === c.name ? (own.desc ? "desc" : "asc") : null))} onHead=${table.onHead || ((c) => setOwn((o) => (o?.name !== c.name ? { name: c.name, desc: isNum(c.ty) } : o.desc === isNum(c.ty) ? { name: c.name, desc: !o.desc } : null)))}
     onCell=${table.onCell} onRow=${table.onRow} onWidth=${setViz && ((name, w) => setViz({ ...viz, widths: { ...(viz.widths || {}), [name]: w } }))} />`;

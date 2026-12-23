@@ -90,7 +90,7 @@ export function Table({ res, formats = {}, hide = [], order, sort, onHead, onCel
     if (x < b.scrollLeft) b.scrollLeft = x;
     else if (x + live[n.k] > b.scrollLeft + b.clientWidth) b.scrollLeft = x + live[n.k] - b.clientWidth;
   };
-  return html`<div class=${cls("table", mini && "mini")} ref=${box} tabindex="0" role="grid" aria-rowcount=${rows.length + 1} aria-colcount=${vis.length} aria-label="Result table" onScroll=${(e) => setTop(e.currentTarget.scrollTop)} onKeyDown=${keys}>
+  return html`<div class=${cls("table", mini && "mini")} ref=${box} tabindex="0" role="grid" aria-rowcount=${rows.length + 1} aria-colcount=${vis.length} data-cut=${res.truncated ? "1" : undefined} aria-label="Result table" onScroll=${(e) => setTop(e.currentTarget.scrollTop)} onKeyDown=${keys}>
     <div class="tr th" role="row" style=${{ gridTemplateColumns: grid, minWidth: total + "px" }}>
       ${lead ? html`<span class="lead"></span>` : null}
       ${vis.map((i, k) => {
@@ -143,7 +143,7 @@ export function Pivot({ res, pick, formats = {}, total, heat = true, onPick }) {
   const MAXC = 200, MAXR = 1000;
   const cs = m.cs.slice(0, MAXC), rs = m.rs.slice(0, MAXR);
   const dims = (r, c) => [...pick.rows.map((i, k) => ({ col: cols[i], value: r.vs[k] })), ...(c && pick.col >= 0 ? [{ col: cols[pick.col], value: c.v }] : [])];
-  return html`<div class="pivot" tabindex="0" role="region" aria-label="Pivot table"><table>
+  return html`<div class="pivot" tabindex="0" role="region" aria-label="Pivot table" data-rows=${m.rs.length} data-cols=${pick.rows.length + m.cs.length + (total && pick.col >= 0 ? 1 : 0)}><table>
     <thead><tr>${pick.rows.map((i) => html`<th scope="col" class="rh">${cols[i].label}</th>`)}${cs.map((c) => html`<th scope="col" key=${c.k}>${pick.col < 0 ? vc.label : c.v === null ? "(empty)" : show(c.v, cols[pick.col])}</th>`)}${total && pick.col >= 0 && html`<th scope="col" class="sum">Total</th>`}</tr></thead>
     <tbody>${rs.map((r, ri) => html`<tr key=${r.k}>${r.vs.map((v, k) => html`<th scope="row" class="rh">${k < r.vs.length - 1 && ri > 0 && rs[ri - 1].vs.slice(0, k + 1).every((o, j) => o === r.vs[j]) ? "" : v === null ? "(empty)" : show(v, cols[pick.rows[k]])}</th>`)}
       ${cs.map((c) => { const v = r.cells.get(c.k); return html`<td key=${c.k} style=${{ background: v === undefined ? undefined : wash(v) }} class=${onPick && v !== undefined ? "hot" : ""} onClick=${(e) => onPick && v !== undefined && onPick({ dims: dims(r, c), x: e.clientX, y: e.clientY })}>${v === undefined || v === null ? html`<span class="nil">\u2013</span>` : show(v, vc, f)}</td>`; })}
