@@ -137,6 +137,8 @@ pub struct Capabilities {
     supports_end_user_security_context_hash: bool,
     supports_ha_readiness: bool,
     uses_small_chunks: bool,
+    server_logon_types: u8,
+    server_field_version: u8,
 }
 
 impl Capabilities {
@@ -155,6 +157,10 @@ impl Capabilities {
     }
 
     pub fn adjust_for_server_compile_caps(&mut self, caps: &[u8]) {
+        self.server_logon_types =
+            caps.get(CCAP_IX_LOGON_TYPES).copied().unwrap_or(0);
+        self.server_field_version =
+            caps.get(CCAP_IX_FIELD_VERSION).copied().unwrap_or(0);
         if caps.len() > CCAP_IX_FIELD_VERSION
             && caps[CCAP_IX_FIELD_VERSION] < self.ttc_field_version
         {
@@ -278,6 +284,8 @@ impl Capabilities {
     pub fn new() -> Capabilities {
         let mut caps = Capabilities {
             protocol_version: 0,
+            server_logon_types: 0,
+            server_field_version: 0,
             ttc_field_version: 0,
             compile_caps: [0; COMPILE_CAPS_SIZE],
             runtime_caps: [0; RUNTIME_CAPS_SIZE],
@@ -332,6 +340,24 @@ impl Capabilities {
     /// Returns whether the server supports the HA readiness integration.
     pub fn supports_ha_readiness(&self) -> bool {
         self.supports_ha_readiness
+    }
+
+    /// Returns the logon types and the field version reported by the server, for
+    /// use in messages about a refused logon.
+    pub fn server_logon_info(&self) -> (u8, u8) {
+        (self.server_logon_types, self.server_field_version)
+    }
+
+    /// Returns whether the server derives the key that encrypts the password
+    /// with PBKDF2 (12c logon) instead of MD5 (11g logon).
+    pub fn server_uses_o7_logon(&self) -> bool {
+        self.server_logon_types & CCAP_VAL_O7LOGON != 0
+    }
+
+    /// Returns whether the server pads its half of the session key, as releases
+    /// without the logon fix of October 2012 do.
+    pub fn server_pads_session_key(&self) -> bool {
+        self.server_logon_types & CCAP_VAL_O5LOGON_NP == 0
     }
 
     /// Returns whether the connection supports setting request boundaries.

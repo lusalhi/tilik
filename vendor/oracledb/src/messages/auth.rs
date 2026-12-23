@@ -262,7 +262,13 @@ impl AuthMessage {
 
     /// Generates the password verifier and the various keys required by the
     /// server for validation.
-    fn generate_verifier(&mut self, auth_type: &AuthType, user: &str) {
+    fn generate_verifier(
+        &mut self,
+        auth_type: &AuthType,
+        user: &str,
+        uses_o7_logon: bool,
+        pads_session_key: bool,
+    ) {
         // create password hash; the 10g verifier uses DES (padded to a 16 byte
         // AES-128 key), the 11g verifier uses SHA-1 (padded to a 24
         // byte AES-192 key), whereas the 12c verifier uses PBKDF2/SHA-512
@@ -324,20 +330,24 @@ impl AuthMessage {
         // generate second half of session key
         let mut session_key_part_b = vec![0u8; session_key_len];
         rand::rng().fill(&mut session_key_part_b[..]);
+        if pads_session_key && !is_10g && session_key_len == 48 {
+            session_key_part_b[40..].fill(8);
+        }
         let mut session_key = vec![0; session_key_len];
         encrypt_cbc(&password_hash, &session_key_part_b, &mut session_key);
         self.add_pair_binary("AUTH_SESSKEY", &session_key, 1);
 
-        // generate combo key
-        let combo_key = if is_10g
-            && !self.session_data.contains_key("AUTH_PBKDF2_CSK_SALT")
-        {
+        // generate combo key; the server says which way it uses, the length of
+        // the session key alone does not tell
+        let derives_key = self.session_data.contains_key("AUTH_PBKDF2_CSK_SALT")
+            && (uses_o7_logon || session_key_len != 48);
+        let combo_key = if is_10g && !derives_key {
             let mut buf = [0u8; 16];
             for i in 16..32 {
                 buf[i - 16] = session_key_part_a[i] ^ session_key_part_b[i];
             }
             md5::Md5::digest(buf).to_vec()
-        } else if session_key_len == 48 {
+        } else if session_key_len == 48 && !derives_key {
             let mut buf = [0u8; 24];
             for i in 16..40 {
                 buf[i - 16] = session_key_part_a[i] ^ session_key_part_b[i];
@@ -615,6 +625,33 @@ impl AuthMessage {
         }
     }
 
+    /// Adds how the logon was done to the message of a refused password, so that
+    /// its cause can be found without access to the server.
+    pub(crate) fn explain_refusal(&self, client: &Client, e: Error) -> Error {
+        if e.db_error_code() != Some(1017) {
+            return e;
+        }
+        let (logon_types, field_version) = client.caps().server_logon_info();
+        let verifier = match self.verifier_type {
+            constants::VERIFIER_TYPE_10G => "10G",
+            constants::VERIFIER_TYPE_11G_1 | constants::VERIFIER_TYPE_11G_2 => {
+                "11G"
+            }
+            constants::VERIFIER_TYPE_12C => "12C",
+            _ => "none",
+        };
+        let key_length = self
+            .session_data
+            .get("AUTH_SESSKEY")
+            .map_or(0, |value| value.len() / 2);
+        let salt = self.session_data.contains_key("AUTH_PBKDF2_CSK_SALT");
+        e.with_note(&format!(
+            "Logon details: server level {field_version}, logon types \
+             0x{logon_types:x}, password type {verifier}, key {key_length}{}",
+            if salt { " with salt" } else { "" }
+        ))
+    }
+
     /// Sets the combo key to use for performing authentication.
     pub(crate) fn set_combo_key(&mut self, combo_key: &[u8]) {
         self.combo_key = Some(combo_key.to_vec());
@@ -682,7 +719,14 @@ impl Message for AuthMessage {
         } else if !self.phase_one {
             if is_password {
                 let user = client.config().user().unwrap_or_default();
-                self.generate_verifier(auth_type, user);
+                let uses_o7_logon = client.caps().server_uses_o7_logon();
+                let pads_session_key = client.caps().server_pads_session_key();
+                self.generate_verifier(
+                    auth_type,
+                    user,
+                    uses_o7_logon,
+                    pads_session_key,
+                );
             }
             self.add_pair(
                 "SESSION_CLIENT_CHARSET",
@@ -752,6 +796,102 @@ impl Message for AuthMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plays the server's half of a logon and checks that it reads back the
+    /// password, with the key made the way the server announced.
+    fn server_reads_password(
+        verifier_type: u32,
+        key_len: usize,
+        session_key_len: usize,
+        o7: bool,
+        salt: bool,
+        pads: bool,
+    ) {
+        let (user, password) = ("STAGING", "Rahasia");
+        let verifier_salt = [7u8; 10];
+        let mut message = AuthMessage::new();
+        message.verifier_type = verifier_type;
+        let hash = if verifier_type == constants::VERIFIER_TYPE_10G {
+            let mut hash = get_10g_password_hash(user, password).to_vec();
+            hash.extend([0u8; 8]);
+            hash
+        } else {
+            let mut hasher = sha1::Sha1::new();
+            hasher.update(password);
+            hasher.update(verifier_salt);
+            let mut hash = hasher.finalize().to_vec();
+            hash.extend([0u8; 4]);
+            hash
+        };
+        let mut part_a: Vec<u8> = (0..session_key_len as u8).collect();
+        if pads {
+            part_a[40..].fill(8);
+        }
+        let mut encrypted = vec![0u8; session_key_len];
+        encrypt_cbc(&hash, &part_a, &mut encrypted);
+        let hex = |data: &[u8]| base16ct::upper::encode_string(data);
+        let csk_salt = [9u8; 16];
+        let mut data = vec![
+            ("AUTH_SESSKEY", hex(&encrypted)),
+            ("AUTH_VFR_DATA", hex(&verifier_salt)),
+        ];
+        if salt {
+            data.push(("AUTH_PBKDF2_CSK_SALT", hex(&csk_salt)));
+            data.push(("AUTH_PBKDF2_SDER_COUNT", "3".into()));
+        }
+        for (key, value) in data {
+            message.session_data.insert(key.into(), value);
+        }
+        let config = Config::default().set_credentials(user, password);
+        message.generate_verifier(config.get_auth_type(), user, o7, pads);
+
+        let sent = |key: &str| {
+            let pair = message.pairs.iter().find(|p| p.key == key).unwrap();
+            base16ct::upper::decode_vec(&pair.value).unwrap()
+        };
+        let mut part_b = vec![0u8; session_key_len];
+        decrypt_cbc(&hash, &sent("AUTH_SESSKEY"), &mut part_b);
+        if pads {
+            assert_eq!(part_b[40..], [8u8; 8]);
+        }
+        let key = if o7 {
+            let mut both = part_b[..key_len].to_vec();
+            both.extend_from_slice(&part_a[..key_len]);
+            let mut key = vec![0u8; 32];
+            get_derived_key(hex(&both).as_bytes(), &csk_salt, 3, &mut key);
+            key[..key_len].to_vec()
+        } else {
+            let mixed: Vec<u8> = (16..16 + key_len)
+                .map(|i| part_a[i] ^ part_b[i])
+                .collect();
+            let mut key: Vec<u8> =
+                mixed.chunks(16).flat_map(md5::Md5::digest).collect();
+            key.truncate(key_len);
+            key
+        };
+        let secret = sent("AUTH_PASSWORD");
+        let mut plain = vec![0u8; secret.len()];
+        decrypt_cbc(&key, &secret, &mut plain);
+        assert_eq!(&plain[16..16 + password.len()], password.as_bytes());
+    }
+
+    #[test]
+    fn combo_key_follows_server() {
+        let (v10, v11) =
+            (constants::VERIFIER_TYPE_10G, constants::VERIFIER_TYPE_11G_2);
+        // seen on 11.2.0.2 and 18c
+        server_reads_password(v10, 16, 48, false, false, false);
+        server_reads_password(v11, 24, 48, false, false, false);
+        server_reads_password(v10, 16, 32, true, true, false);
+        server_reads_password(v11, 24, 32, true, true, false);
+        // long session key together with the 12c way
+        server_reads_password(v10, 16, 48, true, true, false);
+        server_reads_password(v11, 24, 48, true, true, false);
+        // short session key without the 12c way
+        server_reads_password(v10, 16, 32, false, false, false);
+        // servers without the logon fix of October 2012
+        server_reads_password(v11, 24, 48, false, false, true);
+    }
 
     #[test]
     fn password_hash_10g() {

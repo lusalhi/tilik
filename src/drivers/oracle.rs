@@ -9,6 +9,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -26,6 +27,8 @@ pub struct Db {
 struct Pool {
     spec: ConnSpec,
     idle: Mutex<Vec<Link>>,
+    /// Password-nya harus dikirim lengkap dengan spasi atau tanda kutip di ujungnya.
+    exact: AtomicBool,
 }
 
 /// Satu sambungan, beserta zona waktu yang sedang dipakainya.
@@ -56,6 +59,13 @@ fn hold<T>(f: impl FnOnce() -> T) -> Option<T> {
 
 fn odd() -> Fail {
     Fail::new("Tilik can't read one of the column types in this result. List the columns you need instead of using SELECT *, and leave out object types.")
+}
+
+/// Password tanpa spasi dan tanda kutip di ujungnya, kalau memang ada yang dibuang.
+fn bare(password: &str) -> Option<&str> {
+    let p = password.trim();
+    let p = p.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(p);
+    (!p.is_empty() && p != password).then_some(p)
 }
 
 /// Pesan Oracle tanpa alamat bantuan di baris terakhirnya.
@@ -403,7 +413,7 @@ impl Pool {
         if password.is_empty() {
             return Err(Fail::new("Enter the password for the Oracle database."));
         }
-        let open = |target: &str| -> Result<Connection, Error> {
+        let open_with = |target: &str, password: &str| -> Result<Connection, Error> {
             let mut c = Config::default().set_connect_string(target)?.set_credentials(user, password);
             c = c.set_program("Tilik")?.set_transport_connect_timeout(Some(SHORT));
             if let Some(p) = s.ca_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
@@ -413,6 +423,18 @@ impl Pool {
                 c = c.set_wallet_location(dir.to_string_lossy());
             }
             oracledb::connect(c)
+        };
+        // Program lain, misalnya DBeaver, diam-diam membuang spasi dan tanda kutip di ujung password, jadi
+        // itu dicoba lebih dulu. Kalau ternyata memang bagian dari password, diingat supaya sambungan
+        // berikutnya tidak menambah hitungan salah yang bisa mengunci akunnya.
+        let open = |target: &str| {
+            let Some(p) = bare(password).filter(|_| !self.exact.load(Relaxed)) else {
+                return open_with(target, password);
+            };
+            match open_with(target, p) {
+                Err(e) if e.db_error_code() == Some(1017) => open_with(target, password).inspect(|_| self.exact.store(true, Relaxed)),
+                r => r,
+            }
         };
         let (first, second) = self.targets()?;
         let conn = match (open(&first), second) {
@@ -431,7 +453,11 @@ impl Pool {
         let place = if self.host().starts_with('(') { "that address" } else { self.host() };
         let name = self.spec.database.as_deref().unwrap_or_default().trim();
         match (e.kind(), e.db_error_code()) {
-            (_, Some(1017)) => Fail::with("The Oracle user name or password is wrong.", message(&e)),
+            (_, Some(1017)) => {
+                let user = self.spec.user.as_deref().unwrap_or_default().trim();
+                let at = if self.host().starts_with('(') { place.to_string() } else { format!("{place}, service \"{name}\",") };
+                Fail::with(format!("Oracle at {at} refused this password for user \"{user}\"."), message(&e))
+            }
             (_, Some(28000)) => Fail::with("This Oracle account is locked. Ask the database administrator to unlock it.", message(&e)),
             (_, Some(28001)) => Fail::with("The password of this Oracle account has expired. Change it in another program first, then connect again.", message(&e)),
             (ErrorKind::InvalidServiceName(..) | ErrorKind::InvalidSid(..), _) => Fail::with(format!("Oracle at {place} is running, but it has no service named \"{name}\"."), message(&e)),
@@ -654,7 +680,7 @@ fn readable<'a>(sql: &'a str, cols: &[(String, Kind)]) -> Res<Cow<'a, str>> {
 
 impl Db {
     pub fn new(spec: &ConnSpec) -> Db {
-        Db { pool: Arc::new(Pool { spec: spec.clone(), idle: Mutex::default() }), gate: Arc::new(Semaphore::new(LINKS)) }
+        Db { pool: Arc::new(Pool { spec: spec.clone(), idle: Mutex::default(), exact: AtomicBool::default() }), gate: Arc::new(Semaphore::new(LINKS)) }
     }
 
     async fn apart<T: Send + 'static>(&self, f: impl FnOnce(&Pool) -> Res<T> + Send + 'static) -> Res<T> {
@@ -851,6 +877,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn password_ends_are_cleaned_like_other_programs_do() {
+        for (typed, clean) in [("rahasia ", "rahasia"), (" ra ha\t", "ra ha"), ("\"rahasia\"", "rahasia"), ("rahasia\r\n", "rahasia")] {
+            assert_eq!(bare(typed), Some(clean), "{typed:?}");
+        }
+        for same in ["rahasia", "ra ha", "ra\"ha", "\"rahasia", "\"\"", "  "] {
+            assert_eq!(bare(same), None, "{same:?}");
+        }
+    }
+
+    #[test]
     fn only_single_read_queries_pass() {
         assert_eq!(inspect("  SELECT 1 FROM dual;\n/\n").unwrap(), "SELECT 1 FROM dual");
         assert_eq!(inspect("select 6\n/\n2 from dual").unwrap(), "select 6\n/\n2 from dual");
@@ -893,7 +929,7 @@ mod tests {
 
     #[test]
     fn addresses_are_built_safely() {
-        let pool = |host: &str, name: &str, ssl: &str| Pool { spec: ConnSpec { host: Some(host.into()), database: Some(name.into()), ssl: Some(ssl.into()), ..Default::default() }, idle: Mutex::default() };
+        let pool = |host: &str, name: &str, ssl: &str| Pool { spec: ConnSpec { host: Some(host.into()), database: Some(name.into()), ssl: Some(ssl.into()), ..Default::default() }, idle: Mutex::default(), exact: AtomicBool::default() };
         assert_eq!(pool("db", "ORCL", "off").targets().unwrap().0, "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=db)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCL)))");
         assert!(pool("db", "ORCL", "verify").targets().unwrap().1.unwrap().contains("(PROTOCOL=tcps)(HOST=db)(PORT=2484))(CONNECT_DATA=(SID=ORCL)"));
         assert!(pool("db", "x)(SERVER=y", "off").targets().is_err());

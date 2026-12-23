@@ -579,6 +579,14 @@ impl Error {
         Error::new(ErrorKind::DbError(db_error), None)
     }
 
+    /// Adds a line to the message of a database error.
+    pub(crate) fn with_note(mut self, note: &str) -> Error {
+        if let ErrorKind::DbError(db_error) = &mut self.0.kind {
+            db_error.add_note(note);
+        }
+        self
+    }
+
     /// Returns a dead connection error that took place because the network
     /// socket was closed.
     pub(crate) fn dead_connection() -> Error {

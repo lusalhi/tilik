@@ -890,7 +890,8 @@ impl Client {
             self.process_message(&mut fast_auth_message)?;
             let auth_message = fast_auth_message.auth_message();
             if auth_message.resend_needed() {
-                self.process_message(auth_message)?;
+                self.process_message(auth_message)
+                    .map_err(|e| auth_message.explain_refusal(self, e))?;
             }
             self.post_connect(auth_message)
 
@@ -910,7 +911,8 @@ impl Client {
             self.process_message(&mut protocol_message)?;
             self.process_message(&mut data_types_message)?;
             self.caps.set_supports_end_of_response(orig_value);
-            self.process_message(&mut auth_message)?;
+            self.process_message(&mut auth_message)
+                .map_err(|e| auth_message.explain_refusal(self, e))?;
             self.post_connect(&mut auth_message)
         }
     }
@@ -1092,6 +1094,11 @@ impl Client {
         &self,
     ) -> Result<Option<std::time::Duration>, Error> {
         self.transport.get_read_timeout()
+    }
+
+    /// Returns the capabilities negotiated with the server.
+    pub(crate) fn caps(&self) -> &Capabilities {
+        &self.caps
     }
 
     /// Returns the compile time capabilities.

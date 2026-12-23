@@ -201,6 +201,11 @@ impl DbError {
         )
     }
 
+    /// Adds a line to the error message.
+    pub(crate) fn add_note(&mut self, note: &str) {
+        self.message = format!("{}\n{note}", self.message.trim_end());
+    }
+
     /// Returns the error code associated with the database error.
     pub fn code(&self) -> usize {
         self.code
