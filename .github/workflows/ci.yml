@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main, claude/quirky-ride-ahbjkk]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Commit baru di PR menghentikan pengujian commit sebelumnya. Di main semuanya diuji sampai selesai.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+env:
+  # Sama dengan versi yang disebut di README.
+  RUST: 1.97.0
+  CARGO_TERM_COLOR: always
+  # Tanpa keterangan debug lengkap, kompilasinya lebih cepat dan cache-nya lebih kecil.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  PYTHONUTF8: 1
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      # Satu sistem yang gagal tidak menghentikan dua lainnya.
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+
+      # DuckDB dikompilasi dari sumbernya, jadi hasilnya disimpan untuk pengujian berikutnya.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Run the tests
+        run: cargo test --locked
+
+      - name: Build Tilik
+        run: cargo build --locked
+
+      - name: Start Tilik and use it
+        run: python3 tools/uji/nyala.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }}
+
+      - name: Install the Linux web engine
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 xvfb xauth
+
+      - name: Open Tilik's window
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} python3 tools/uji/nyala.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }} --jendela
