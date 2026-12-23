@@ -304,7 +304,10 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
     }
     let col = |name: &str, db_type: &str, how: Use| d.shape(&Sql::raw(d.ident(name)), db_type, how).inline(d);
     let list: Vec<String> = wanted.iter().map(|f| col(&f.name, &f.db_type, Use::Show)).collect();
-    let got = collect(e.clone(), job(format!("SELECT {} FROM {from} {}", list.join(", "), d.first_rows(SAMPLE as u64)), SAMPLE, 30)).await?;
+    // Kolomnya diberi nama, karena hitungan tanpa nama tidak bisa dibungkus lagi.
+    let list: Vec<String> = list.iter().enumerate().map(|(i, x)| format!("{x} AS c{i}")).collect();
+    let sample = d.first_rows(Sql::raw(format!("SELECT {} FROM {from}", list.join(", "))), SAMPLE as u64);
+    let got = collect(e.clone(), job(sample.inline(d), SAMPLE, 30)).await?;
 
     let whole = got.rows.len() < SAMPLE;
     let mut count = whole.then_some(got.rows.len() as i64);

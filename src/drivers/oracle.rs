@@ -435,7 +435,7 @@ impl Pool {
             (_, Some(28000)) => Fail::with("This Oracle account is locked. Ask the database administrator to unlock it.", message(&e)),
             (_, Some(28001)) => Fail::with("The password of this Oracle account has expired. Change it in another program first, then connect again.", message(&e)),
             (ErrorKind::InvalidServiceName(..) | ErrorKind::InvalidSid(..), _) => Fail::with(format!("Oracle at {place} is running, but it has no service named \"{name}\"."), message(&e)),
-            (ErrorKind::ServerVersionNotSupported, _) => Fail::with("This Oracle version is too old. Tilik needs Oracle Database 12.2 or newer.", message(&e)),
+            (ErrorKind::ServerVersionNotSupported, _) => Fail::with("This Oracle version is too old. Tilik needs Oracle Database 11.2 or newer.", message(&e)),
             _ => Fail::with(format!("Can't connect to Oracle at {place}."), message(&e)),
         }
     }
@@ -568,6 +568,12 @@ fn open(l: &mut Link, sql: &str, job: &Job) -> Res<Cursor> {
                 drop(st);
                 l.conn.rollback().map_err(fail)?;
                 continue;
+            }
+            // Di versi 11 driver-nya gagal mencari bentuk tipe objek, dan kesalahannya datang dari blok PL/SQL miliknya.
+            Some(Err(e)) if e.db_error_code() == Some(6550) => {
+                drop(st);
+                l.state = State::Confused;
+                return Err(odd());
             }
             Some(r) => r.map_err(fail)?,
             None => {
@@ -728,23 +734,39 @@ fn all<T>(c: &Connection, sql: &str, f: impl Fn(&mut Row) -> Result<T, Error>) -
     st.query(&[]).map_err(bad)?.map(|r| r.and_then(|mut r| f(&mut r)).map_err(bad)).collect()
 }
 
+/// Syarat untuk tabel yang bukan bawaan Oracle.
+///
+/// Penandanya baru ada sejak versi 12. Di versi 11 pemilik bawaannya disebut satu per satu, dan tabel bawaan di akun
+/// SYSTEM dikenali dari namanya, karena akun itu juga dipakai orang untuk menyimpan tabelnya sendiri. Namanya dicocokkan
+/// seketat mungkin, supaya tabel orang seperti SALES$ atau MVIEW_SALES tetap tampil.
+fn not_built_in(major: usize) -> &'static str {
+    if major >= 12 {
+        return "o.oracle_maintained = 'N'";
+    }
+    "o.owner NOT IN ('ANONYMOUS', 'APEX_PUBLIC_USER', 'APPQOSSYS', 'CTXSYS', 'DBSNMP', 'DIP', 'DMSYS', 'DVF', 'DVSYS', 'EXFSYS', 'LBACSYS', 'MDDATA', 'MDSYS', 'MGMT_VIEW', 'OLAPSYS',
+             'ORACLE_OCM', 'ORDDATA', 'ORDPLUGINS', 'ORDSYS', 'OUTLN', 'OWBSYS', 'OWBSYS_AUDIT', 'SI_INFORMTN_SCHEMA', 'SPATIAL_CSW_ADMIN_USR', 'SPATIAL_WFS_ADMIN_USR', 'SYS', 'SYSMAN',
+             'TSMSYS', 'WKPROXY', 'WKSYS', 'WK_TEST', 'WMSYS', 'XDB', 'XS$NULL')
+           AND NOT (o.owner = 'SYSTEM' AND REGEXP_LIKE(o.object_name, '^(AQ\\$|DEF\\$_|LOGMNR|LOGSTDBY\\$|MVIEW\\$_|REPCAT\\$_)|^(HELP|OL\\$(HINTS|NODES)?|PRODUCT_PRIVS|SQLPLUS_PRODUCT_PROFILE|MVIEW_(EVALUATIONS|EXCEPTIONS|FILTER|FILTERINSTANCE|LOG|RECOMMENDATIONS|WORKLOAD))$', 'c'))"
+}
+
 fn catalog(c: &Connection) -> Res<Vec<RawTable>> {
     type Text = Option<String>;
     let need = |r: &mut Row, i: usize| Ok::<String, Error>(r.take::<Text>(i)?.unwrap_or_default());
     let me = all(c, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual", |r| need(r, 0))?.pop().unwrap_or_default();
 
     // Tabel bawaan Oracle, isi keranjang sampah, dan tabel pembantu tidak ditampilkan.
+    let ours = not_built_in(c.version().map_err(|e| explain(e, SHORT))?.0);
     let found = all(
         c,
-        "SELECT o.owner, o.object_name, o.object_type, t.num_rows, m.comments
+        &format!("SELECT o.owner, o.object_name, o.object_type, t.num_rows, m.comments
          FROM all_objects o
          LEFT JOIN all_tables t ON t.owner = o.owner AND t.table_name = o.object_name
          LEFT JOIN all_tab_comments m ON m.owner = o.owner AND m.table_name = o.object_name
-         WHERE o.object_type IN ('TABLE', 'VIEW') AND o.oracle_maintained = 'N' AND o.secondary = 'N' AND o.temporary = 'N'
+         WHERE o.object_type IN ('TABLE', 'VIEW') AND {ours} AND o.secondary = 'N' AND o.temporary = 'N'
            AND (t.table_name IS NULL OR (t.nested = 'NO' AND (t.iot_type IS NULL OR t.iot_type = 'IOT')))
            AND o.object_name NOT LIKE 'BIN$%' AND o.object_name NOT LIKE 'MLOG$\\_%' ESCAPE '\\' AND o.object_name NOT LIKE 'RUPD$\\_%' ESCAPE '\\'
            AND (o.owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') OR (o.owner NOT LIKE 'APEX\\_%' ESCAPE '\\' AND o.owner NOT IN ('FLOWS_FILES', 'ORDS_METADATA', 'ORDS_PUBLIC_USER')))
-         ORDER BY o.owner, o.object_name",
+         ORDER BY o.owner, o.object_name"),
         |r| Ok((need(r, 0)?, need(r, 1)?, need(r, 2)?, r.take::<Option<OracleNumber>>(3)?, r.take::<Text>(4)?)),
     )?;
     let mut out = Vec::with_capacity(found.len());
