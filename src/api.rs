@@ -654,7 +654,7 @@ async fn upload_drop(State(a): Ax, Path(token): Path<String>) -> Out {
 
 fn store_sheets(app: &App, source: i64, sheets: &[import::Sheet], picks: &[CommitSheet]) -> Res<Vec<(String, String, Mode)>> {
     let meta = app.store.meta();
-    let mut out = vec![];
+    let mut jobs = vec![];
     for s in picks {
         let sheet = sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
         let want = match (s.mode, s.table_id) {
@@ -662,9 +662,10 @@ fn store_sheets(app: &App, source: i64, sheets: &[import::Sheet], picks: &[Commi
             (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
             _ => return Err(Fail::new("Pick the target table.")),
         };
-        out.push((import::store(&app.uploads_path(), sheet, &s.cols, &want, s.mode)?, s.name.clone(), s.mode));
+        jobs.push(import::Job { sheet, cols: &s.cols, want, mode: s.mode });
     }
-    Ok(out)
+    let names = import::store(&app.uploads_path(), &jobs)?;
+    Ok(names.into_iter().zip(picks).map(|(n, s)| (n, s.name.clone(), s.mode)).collect())
 }
 
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
@@ -690,7 +691,7 @@ async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Co
     .map_err(|e| Fail::with("The import stopped unexpectedly.", e))??;
     let synced = a.sync(source).await;
     tokio::task::spawn_blocking(desk::release_memory);
-    synced?;
+    synced.map_err(|e| Fail::with("The file was saved, but its tables can't be read yet. Open \"My files\" on the Data page and choose \"Reread tables\".", e))?;
     let mut ids = vec![];
     for (name, label, mode) in made.0 {
         let meta = a.store.meta();

@@ -235,7 +235,8 @@ export function Upload({ file, onClose }) {
       const sheets = plan.sheets.map((s, index) => ({ s, index })).filter((x) => x.s.on).map(({ s, index }) => ({ index, name: s.want, cols: s.cols.map((c) => ({ name: c.name, kind: c.kind })), mode: s.mode, ...(s.mode !== "new" ? { table_id: s.table_id } : {}) }));
       const r = await post(`/api/upload/${plan.token}`, { sheets });
       dropSchema(r.source);
-      await loadSources();
+      // Berkasnya sudah tersimpan, jadi daftar yang gagal dimuat ulang bukan gagal simpan.
+      await loadSources().catch(() => {});
       onClose();
       toast(sheets.length > 1 ? `${sheets.length} tables saved.` : `"${sheets[0].name}" saved as a table.`, { action: { label: "Automatic summary", on: () => go(`/summary/${r.tables[0]}`) } });
       go(sheets.length > 1 ? `/data/${r.source}` : browse({ db_id: r.source, id: r.tables[0] }));

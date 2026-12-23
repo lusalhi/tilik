@@ -194,6 +194,7 @@ impl App {
     }
 
     fn hold_for(self: &Arc<App>, time: Duration, token: String, file: String, sheets: Vec<Sheet>) {
+        let until = Instant::now() + time;
         let mut gone = vec![];
         {
             let mut held = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -201,20 +202,22 @@ impl App {
                 let Some(oldest) = held.iter().min_by_key(|(_, p)| p.until).map(|(k, _)| k.clone()) else { break };
                 gone.extend(held.remove(&oldest));
             }
+            held.insert(token, Pending { until, file, sheets });
         }
         discard(gone);
-        self.keep(time, token, file, sheets);
+        self.expire(until);
     }
 
     /// Kembalikan berkas yang gagal disimpan. Upload lain yang masih ditahan tidak ikut dibuang,
     /// jadi untuk sementara jumlahnya boleh lebih satu.
     pub fn put_back(self: &Arc<App>, token: String, held: Pending) {
-        self.keep(HOLD, token, held.file, held.sheets);
+        let until = Instant::now() + HOLD;
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, Pending { until, ..held });
+        self.expire(until);
     }
 
-    fn keep(self: &Arc<App>, time: Duration, token: String, file: String, sheets: Vec<Sheet>) {
-        let until = Instant::now() + time;
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, Pending { until, file, sheets });
+    /// Buang yang waktunya habis begitu saatnya tiba.
+    fn expire(self: &Arc<App>, until: Instant) {
         let app = Arc::downgrade(self);
         tokio::spawn(async move {
             tokio::time::sleep_until(until.into()).await;
