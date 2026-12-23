@@ -498,8 +498,22 @@ fn fill(c: &Connection, name: &str, forms: &[Form], rows: impl Iterator<Item = V
     Ok(to.flush()?)
 }
 
-/// Simpan lembar sebagai tabel. Semua atau tidak sama sekali.
-pub fn store(path: &Path, s: &Sheet, picks: &[ColPick], want: &str, mode: Mode) -> Res<String> {
+/// Satu lembar yang akan disimpan sebagai tabel.
+pub struct Job<'a> {
+    pub sheet: &'a Sheet,
+    pub cols: &'a [ColPick],
+    pub want: String,
+    pub mode: Mode,
+}
+
+/// Simpan lembar-lembar satu berkas. Semua atau tidak sama sekali, supaya aman diulang kalau ada yang gagal.
+pub fn store(path: &Path, jobs: &[Job]) -> Res<Vec<String>> {
+    duck::write(path, |c| jobs.iter().map(|j| store_one(c, j)).collect())
+}
+
+fn store_one(c: &Connection, job: &Job) -> Res<String> {
+    let Job { sheet: s, cols: picks, want, mode } = job;
+    let mode = *mode;
     if picks.len() != s.head.len() {
         return Err(Fail::new("The column choices don't match the file. Upload it again."));
     }
@@ -512,66 +526,64 @@ pub fn store(path: &Path, s: &Sheet, picks: &[ColPick], want: &str, mode: Mode) 
     let cell = |r: &[Cell], i: usize| convert(&r[i], picks[i].kind).unwrap_or(Cell::Empty);
     // Mulai dari tipe yang dipilih, lalu diperlebar kalau isinya butuh, misalnya bilangan bulat jadi pecahan.
     let form = |i: usize, start: Form| s.rows.iter().fold(start, |f, r| f.fit(std::iter::once(&cell(r, i))));
-    duck::write(path, |c| {
-        let exists = |n: &str| c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE lower(table_name) = lower(?)", [n], |r| r.get::<_, bool>(0));
-        let mut name = if mode == Mode::New { slug(want) } else { want.to_string() };
-        if mode == Mode::New {
-            let base = name.clone();
-            let mut i = 2;
-            while exists(&name)? {
-                name = format!("{base}_{i}");
-                i += 1;
-            }
-        } else if !exists(&name)? {
-            return Err(Fail::not_found("The target table"));
+    let exists = |n: &str| c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE lower(table_name) = lower(?)", [n], |r| r.get::<_, bool>(0));
+    let mut name = if mode == Mode::New { slug(want) } else { want.to_string() };
+    if mode == Mode::New {
+        let base = name.clone();
+        let mut i = 2;
+        while exists(&name)? {
+            name = format!("{base}_{i}");
+            i += 1;
         }
-        if mode != Mode::Append {
-            if mode == Mode::Replace {
-                c.execute_batch(&format!("DROP TABLE {}", quote(&name)))?;
-            }
-            let forms: Vec<Form> = cols
-                .iter()
-                .map(|i| {
-                    let start = match picks[*i].kind {
-                        Kind::Text | Kind::Skip => Form::Text,
-                        Kind::Bool => Form::Bool,
-                        Kind::Number | Kind::NumberDot | Kind::NumberComma => Form::Int,
-                        Kind::Date | Kind::DateDmy | Kind::DateMdy => Form::Date,
-                    };
-                    form(*i, start)
-                })
-                .collect();
-            create(c, &name, &names.into_iter().zip(forms.iter().copied()).collect::<Vec<_>>())?;
-            fill(c, &name, &forms, s.rows.iter().map(|r| cols.iter().map(|i| cell(r, *i)).collect()))?;
-            return Ok(name);
+    } else if !exists(&name)? {
+        return Err(Fail::not_found("The target table"));
+    }
+    if mode != Mode::Append {
+        if mode == Mode::Replace {
+            c.execute_batch(&format!("DROP TABLE {}", quote(&name)))?;
         }
-        let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
-        let have: Vec<(String, String)> = st.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-        if let Some(n) = names.iter().find(|n| !have.iter().any(|h| h.0.eq_ignore_ascii_case(n))) {
-            return Err(Fail::new(format!("Column \"{n}\" doesn't exist in the target table. Match the column headings, or choose to replace the contents.")));
-        }
-        // Isi baru yang tidak muat di tipe lama membuat kolomnya diperlebar, bukan ditolak.
-        let mut forms = vec![];
-        let mut from = vec![];
-        for (h, ty) in &have {
-            let old = Form::parse(ty);
-            let i = names.iter().position(|n| n.eq_ignore_ascii_case(h)).map(|k| cols[k]);
-            let new = i.map_or(old, |i| form(i, old));
-            if new != old {
-                let q = quote(h);
-                let kept = match (old, new) {
-                    (Form::Num, Form::Text) => format!("regexp_replace(CAST({q} AS VARCHAR), '\\.0$', '')"),
-                    (Form::Bool, Form::Text) => format!("CASE WHEN {q} THEN 'yes' WHEN NOT {q} THEN 'no' END"),
-                    _ => format!("CAST({q} AS {})", new.sql()),
+        let forms: Vec<Form> = cols
+            .iter()
+            .map(|i| {
+                let start = match picks[*i].kind {
+                    Kind::Text | Kind::Skip => Form::Text,
+                    Kind::Bool => Form::Bool,
+                    Kind::Number | Kind::NumberDot | Kind::NumberComma => Form::Int,
+                    Kind::Date | Kind::DateDmy | Kind::DateMdy => Form::Date,
                 };
-                c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {q} TYPE {} USING {kept}", quote(&name), new.sql()))?;
-            }
-            forms.push(new);
-            from.push(i);
+                form(*i, start)
+            })
+            .collect();
+        create(c, &name, &names.into_iter().zip(forms.iter().copied()).collect::<Vec<_>>())?;
+        fill(c, &name, &forms, s.rows.iter().map(|r| cols.iter().map(|i| cell(r, *i)).collect()))?;
+        return Ok(name);
+    }
+    let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
+    let have: Vec<(String, String)> = st.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    if let Some(n) = names.iter().find(|n| !have.iter().any(|h| h.0.eq_ignore_ascii_case(n))) {
+        return Err(Fail::new(format!("Column \"{n}\" doesn't exist in the target table. Match the column headings, or choose to replace the contents.")));
+    }
+    // Isi baru yang tidak muat di tipe lama membuat kolomnya diperlebar, bukan ditolak.
+    let mut forms = vec![];
+    let mut from = vec![];
+    for (h, ty) in &have {
+        let old = Form::parse(ty);
+        let i = names.iter().position(|n| n.eq_ignore_ascii_case(h)).map(|k| cols[k]);
+        let new = i.map_or(old, |i| form(i, old));
+        if new != old {
+            let q = quote(h);
+            let kept = match (old, new) {
+                (Form::Num, Form::Text) => format!("regexp_replace(CAST({q} AS VARCHAR), '\\.0$', '')"),
+                (Form::Bool, Form::Text) => format!("CASE WHEN {q} THEN 'yes' WHEN NOT {q} THEN 'no' END"),
+                _ => format!("CAST({q} AS {})", new.sql()),
+            };
+            c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {q} TYPE {} USING {kept}", quote(&name), new.sql()))?;
         }
-        fill(c, &name, &forms, s.rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, i))).collect()))?;
-        Ok(name)
-    })
+        forms.push(new);
+        from.push(i);
+    }
+    fill(c, &name, &forms, s.rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, i))).collect()))?;
+    Ok(name)
 }
 
 pub fn drop_table(path: &Path, name: &str) -> Res<()> {
@@ -625,6 +637,37 @@ mod tests {
         assert_eq!(s.rows[0][0], Cell::Text("Café – A".into()));
         assert!(read(b"\n\n".to_vec(), "x.csv").is_err());
         assert!(read(b"%PDF-1.7".to_vec(), "x.pdf").is_err());
+    }
+
+    fn store(path: &Path, s: &Sheet, cols: &[ColPick], want: &str, mode: Mode) -> Res<String> {
+        super::store(path, &[Job { sheet: s, cols, want: want.into(), mode }]).map(|mut n| n.remove(0))
+    }
+
+    #[test]
+    fn sheets_are_saved_together_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("tilik-together-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("u.duckdb");
+        let file = |text: &str| {
+            let (s, p) = one(text);
+            (s, p.iter().map(|c| ColPick { name: c.name.clone(), kind: c.kind }).collect::<Vec<_>>())
+        };
+        let (whole, part, text) = (file("n\n1\n2\n"), file("n\n2.5\n"), file("n\nabc\n"));
+        let save = |jobs: &[(&(Sheet, Vec<ColPick>), &str, Mode)]| super::store(&db, &jobs.iter().map(|(f, want, mode)| Job { sheet: &f.0, cols: &f.1, want: want.to_string(), mode: *mode }).collect::<Vec<_>>());
+        let all = |t: &str| duck::read(&db, |c| Ok(c.query_row(&format!("SELECT string_agg(CAST(n AS VARCHAR), ' ' ORDER BY CAST(n AS VARCHAR)) FROM {t}"), [], |r| r.get::<_, String>(0))?)).unwrap();
+
+        // Lembar kedua gagal, jadi yang pertama juga batal dan bisa diulang tanpa isi atau nama yang dobel.
+        assert!(save(&[(&whole, "t", Mode::New), (&part, "missing", Mode::Append)]).is_err());
+        assert_eq!(save(&[(&whole, "t", Mode::New), (&part, "t", Mode::New)]).unwrap(), ["t", "t_2"]);
+        assert!(save(&[(&whole, "t", Mode::Append), (&part, "missing", Mode::Append)]).is_err());
+        assert_eq!(all("t"), "1 2");
+
+        // Beberapa lembar boleh masuk ke tabel yang sama, juga kalau tipe kolomnya berubah di tengah jalan.
+        save(&[(&whole, "t", Mode::Append), (&part, "t", Mode::Append), (&text, "t", Mode::Append)]).unwrap();
+        assert_eq!(all("t"), "1 1 2 2 2.5 abc");
+        save(&[(&whole, "t", Mode::Replace), (&part, "t", Mode::Replace), (&whole, "t", Mode::Append)]).unwrap();
+        assert_eq!(all("t"), "1.0 2.0 2.5");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

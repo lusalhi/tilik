@@ -1,5 +1,5 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
-use crate::app::{App, Extra, Pending};
+use crate::app::{App, Extra};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
 use crate::query::sql::Dialect;
@@ -116,7 +116,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/export/reveal", post(export_reveal))
         .route("/api/image", post(image_save).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
-        .route("/api/upload/{token}", post(upload_commit))
+        .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
         .route("/api/library", get(library))
         .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
         .route("/api/folders", post(folder_add))
@@ -610,22 +610,19 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
         // Nama yang sudah memakai spasi berarti sudah ditulis untuk dibaca orang.
         let tidy = crate::sync::humanize;
         let (sheets, plans) = tokio::task::spawn_blocking(move || {
-            let s = import::read(bytes.to_vec(), &file)?;
-            let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.rows.len(), "cols": import::plan(x) })).collect();
-            Ok::<_, Fail>((s, p))
+            let out = import::read(bytes.to_vec(), &file).map(|s| {
+                let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.rows.len(), "cols": import::plan(x) })).collect();
+                (s, p)
+            });
+            drop(bytes);
+            desk::release_memory();
+            out
         })
         .await
         .map_err(|e| Fail::with("This file can't be read.", e))??;
         let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut held = a.pending.lock().unwrap_or_else(|e| e.into_inner());
-        held.retain(|_, p| p.at.elapsed() < Duration::from_secs(3600));
-        if held.len() >= 3 {
-            if let Some(k) = held.iter().min_by_key(|(_, p)| p.at).map(|(k, _)| k.clone()) {
-                held.remove(&k);
-            }
-        }
         let token = format!("{:x}", Instant::now().elapsed().as_nanos() + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
-        held.insert(token.clone(), Pending { at: Instant::now(), file: name.clone(), sheets });
+        a.hold(token.clone(), name.clone(), sheets);
         return Ok(Json(json!({ "token": token, "file": name, "name": stem, "sheets": plans })));
     }
     Err(Fail::new("No file was chosen."))
@@ -649,35 +646,52 @@ struct Commit {
     sheets: Vec<CommitSheet>,
 }
 
+/// Unggahan yang dibatalkan langsung dibuang, tidak menunggu waktunya habis.
+async fn upload_drop(State(a): Ax, Path(token): Path<String>) -> Out {
+    a.drop_held(&token);
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn store_sheets(app: &App, source: i64, sheets: &[import::Sheet], picks: &[CommitSheet]) -> Res<Vec<(String, String, Mode)>> {
+    let meta = app.store.meta();
+    let mut jobs = vec![];
+    for s in picks {
+        let sheet = sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
+        let want = match (s.mode, s.table_id) {
+            (Mode::New, _) => s.name.clone(),
+            (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
+            _ => return Err(Fail::new("Pick the target table.")),
+        };
+        jobs.push(import::Job { sheet, cols: &s.cols, want, mode: s.mode });
+    }
+    let names = import::store(&app.uploads_path(), &jobs)?;
+    Ok(names.into_iter().zip(picks).map(|(n, s)| (n, s.name.clone(), s.mode)).collect())
+}
+
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
     let _turn = a.uploads.lock().await;
-    let held = a.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&token).ok_or_else(|| Fail::new("The uploaded file has expired. Choose the file again."))?;
-    let source = a.uploads_source()?;
-    let app = a.clone();
-    let made = tokio::task::spawn_blocking(move || {
-        let meta = app.store.meta();
-        let mut out = vec![];
-        for s in &c.sheets {
-            let sheet = held.sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
-            let want = match (s.mode, s.table_id) {
-                (Mode::New, _) => s.name.clone(),
-                (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
-                _ => return Err(Fail::new("Pick the target table.")),
-            };
-            match import::store(&app.uploads_path(), sheet, &s.cols, &want, s.mode) {
-                Ok(n) => out.push((n, s.name.clone(), s.mode)),
-                Err(e) => {
-                    // Kembalikan berkasnya supaya pilihan bisa diperbaiki tanpa unggah ulang.
-                    app.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, held);
-                    return Err(e);
-                }
-            }
+    let held = a.take_held(&token).ok_or_else(|| Fail::new("The uploaded file has expired. Choose the file again."))?;
+    // Kalau gagal, berkasnya dikembalikan supaya pilihan bisa diperbaiki tanpa unggah ulang.
+    let source = match a.uploads_source() {
+        Ok(s) => s,
+        Err(e) => {
+            a.put_back(token, held);
+            return Err(e);
         }
-        Ok((out, held.file))
+    };
+    let app = a.clone();
+    let made = tokio::task::spawn_blocking(move || match store_sheets(&app, source, &held.sheets, &c.sheets) {
+        Ok(out) => Ok((out, held.file)),
+        Err(e) => {
+            app.put_back(token, held);
+            Err(e)
+        }
     })
     .await
     .map_err(|e| Fail::with("The import stopped unexpectedly.", e))??;
-    a.sync(source).await?;
+    let synced = a.sync(source).await;
+    tokio::task::spawn_blocking(desk::release_memory);
+    synced.map_err(|e| Fail::with("The file was saved, but its tables can't be read yet. Open \"My files\" on the Data page and choose \"Reread tables\".", e))?;
     let mut ids = vec![];
     for (name, label, mode) in made.0 {
         let meta = a.store.meta();
