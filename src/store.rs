@@ -230,6 +230,10 @@ impl Store {
         if v == 0 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
         }
+        if v == 1 {
+            // Unggahan versi lama tersimpan di SQLite. Berkasnya tetap bisa dibaca sebagai database biasa.
+            conn.execute("UPDATE source SET kind = 'user' WHERE kind = 'uploads'", [])?;
+        }
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         let s = Store { conn: Mutex::new(conn), meta: RwLock::new(Arc::new(Meta::default())) };
@@ -396,20 +400,6 @@ impl Store {
     }
     pub fn cards_using(&self, source: i64) -> Res<i64> {
         Ok(self.conn().query_row("SELECT COUNT(*) FROM card WHERE source_id = ?1 AND trashed_at IS NULL", [source], |r| r.get(0))?)
-    }
-
-    pub fn cards_of(&self, source: i64) -> Res<Vec<Card>> {
-        let c = self.conn();
-        let mut st = c.prepare("SELECT * FROM card WHERE source_id = ?1 ORDER BY id")?;
-        Ok(st.query_map([source], card_row)?.collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
-    }
-    /// Semua tempat yang bisa menyebut nama kolom hasil sebuah pertanyaan: susunan kueri dan tampilan di dashboard.
-    pub fn looks(&self) -> Res<String> {
-        Ok(self.conn().query_row(
-            "SELECT json_group_array(json(x)) FROM (SELECT ask AS x FROM card WHERE json_type(ask, '$.query') IS NOT NULL UNION ALL SELECT opts FROM tile UNION ALL SELECT viz FROM card WHERE json_type(ask, '$.query') IS NOT NULL)",
-            [],
-            |r| r.get(0),
-        )?)
     }
 
     // Metadata yang disunting pengguna

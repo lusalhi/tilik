@@ -300,13 +300,6 @@ async fn source_edit(State(a): Ax, Path(id): Path<i64>, Json(mut s): Json<Source
     Ok(Json(json!({ "id": id })))
 }
 
-/// Berkas unggahan versi lama yang tidak lagi terdaftar sebagai sumber data, jadi hanya cadangan.
-fn old_uploads(a: &App) -> Res<Option<std::path::PathBuf>> {
-    let p = a.dir.join("berkas-saya.db");
-    let used = a.store.sources()?.iter().any(|s| s.spec.path.as_deref().is_some_and(|x| std::path::Path::new(x) == p));
-    Ok((!used && p.is_file()).then_some(p))
-}
-
 async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     let _turn = a.uploads.lock().await;
     let s = a.store.source(id)?;
@@ -314,13 +307,8 @@ async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.store.delete_source(id)?;
     a.forget_engine(id);
     // Hanya berkas buatan Tilik sendiri yang ikut dihapus, bukan database pengguna.
-    if matches!(s.kind.as_str(), "sample" | "uploads" | crate::upgrade::OLD) {
+    if matches!(s.kind.as_str(), "sample" | "uploads") {
         if let Some(p) = s.spec.path.map(std::path::PathBuf::from).filter(|p| p.parent() == Some(a.dir.as_path())) {
-            let _ = std::fs::remove_file(p);
-        }
-        if s.kind == "uploads"
-            && let Some(p) = old_uploads(&a)?
-        {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -373,23 +361,15 @@ async fn field_edit(State(a): Ax, Path(id): Path<i64>, Json(v): Json<Value>) -> 
 /// Hapus tabel hasil unggahan. Tabel di database pengguna tidak pernah disentuh.
 async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     let _turn = a.uploads.lock().await;
-    crate::upgrade::run(&a).await?;
     let meta = a.store.meta();
     let t = meta.table(id).ok_or_else(|| Fail::not_found("The table"))?;
     if a.store.source(t.db_id)?.kind != "uploads" {
         return Err(Fail::new("Only uploaded tables can be deleted from here."));
     }
-    let (path, old, name) = (a.uploads_path(), old_uploads(&a)?, t.name.clone());
-    tokio::task::spawn_blocking(move || {
-        import::drop_table(&path, &name)?;
-        // Cadangan dari versi lama ikut dibersihkan, supaya data yang dihapus benar-benar hilang.
-        if let Some(p) = old {
-            rusqlite::Connection::open(p)?.execute_batch(&format!("DROP TABLE IF EXISTS {}; VACUUM;", import::quote(&name)))?;
-        }
-        Ok::<_, Fail>(())
-    })
-    .await
-    .map_err(|e| Fail::with("The table could not be deleted.", e))??;
+    let (path, name) = (a.uploads_path(), t.name.clone());
+    tokio::task::spawn_blocking(move || import::drop_table(&path, &name))
+        .await
+        .map_err(|e| Fail::with("The table could not be deleted.", e))??;
     a.sync(t.db_id).await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -649,7 +629,6 @@ struct Commit {
 
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
     let _turn = a.uploads.lock().await;
-    crate::upgrade::run(&a).await?;
     let held = a.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&token).ok_or_else(|| Fail::new("The uploaded file has expired. Choose the file again."))?;
     let source = a.uploads_source()?;
     let app = a.clone();

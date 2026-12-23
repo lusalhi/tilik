@@ -32,7 +32,7 @@ pub struct App {
     pub dir: PathBuf,
     engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
     pub pending: Mutex<HashMap<String, Pending>>,
-    /// Dipegang selama berkas unggahan diubah atau dipindah.
+    /// Dipegang selama berkas unggahan diubah, supaya perubahannya bergiliran.
     pub uploads: tokio::sync::Mutex<()>,
     pub quit: Notify,
     /// true selama data contoh sedang dibuat, supaya halaman depan tidak mengira datanya kosong.
@@ -192,5 +192,38 @@ impl App {
         crate::drivers::duck::write(&path, |_| Ok(()))?;
         let spec = crate::drivers::ConnSpec { path: Some(path.to_string_lossy().into_owned()), ..Default::default() };
         self.store.add_source("My files", Dialect::Duckdb, &spec, "uploads")
+    }
+
+    /// Alamat berkas milik Tilik disimpan lengkap. Kalau folder datanya dipindah atau dipulihkan dari cadangan,
+    /// alamatnya diarahkan ke berkas yang ada di folder ini.
+    pub fn settle(&self) -> Res<()> {
+        for s in self.store.sources()?.into_iter().filter(|s| s.kind != "user") {
+            let Some(name) = s.spec.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()) else { continue };
+            let here = self.dir.join(name);
+            if s.spec.path.as_deref().map(std::path::Path::new) != Some(here.as_path()) && here.is_file() {
+                self.store.update_source(s.id, &s.name, &crate::drivers::ConnSpec { path: Some(here.to_string_lossy().into_owned()), ..s.spec })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::ConnSpec;
+
+    #[test]
+    fn a_moved_data_folder_finds_its_own_files() {
+        let dir = std::env::temp_dir().join(format!("tilik-settle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mine.db"), "").unwrap();
+        let app = App::new(Store::memory().unwrap(), dir.clone());
+        let add = |kind: &str, path: &str| app.store.add_source("x", Dialect::Sqlite, &ConnSpec { path: Some(path.into()), ..Default::default() }, kind).unwrap();
+        let ids = [add("uploads", "/before/mine.db"), add("sample", "/before/other.db"), add("user", "/before/mine.db")];
+        app.settle().unwrap();
+        let at = ids.map(|i| app.store.source(i).unwrap().spec.path.unwrap());
+        assert_eq!(at, [dir.join("mine.db").to_string_lossy().into_owned(), "/before/other.db".into(), "/before/mine.db".into()]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

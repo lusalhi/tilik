@@ -479,21 +479,21 @@ fn value(c: &Cell, f: Form) -> Duck {
     }
 }
 
-pub fn quote(n: &str) -> String {
+fn quote(n: &str) -> String {
     format!("\"{}\"", n.replace('"', "\"\""))
 }
 
 /// Buat tabel baru yang kosong.
-pub fn create(c: &Connection, name: &str, cols: &[(String, Form)]) -> Res<()> {
+fn create(c: &Connection, name: &str, cols: &[(String, Form)]) -> Res<()> {
     let defs: Vec<String> = cols.iter().map(|(n, f)| format!("{} {}", quote(n), f.sql())).collect();
     Ok(c.execute_batch(&format!("CREATE TABLE {} ({})", quote(name), defs.join(", ")))?)
 }
 
 /// Tambahkan baris ke tabel. Urutan dan jumlah isinya harus sama dengan kolom tabelnya.
-pub fn fill(c: &Connection, name: &str, forms: &[Form], rows: impl Iterator<Item = Res<Vec<Cell>>>) -> Res<()> {
+fn fill(c: &Connection, name: &str, forms: &[Form], rows: impl Iterator<Item = Vec<Cell>>) -> Res<()> {
     let mut to = c.appender(name)?;
     for r in rows {
-        to.append_row(appender_params_from_iter(r?.iter().zip(forms).map(|(c, f)| value(c, *f)).collect::<Vec<_>>()))?;
+        to.append_row(appender_params_from_iter(r.iter().zip(forms).map(|(c, f)| value(c, *f)).collect::<Vec<_>>()))?;
     }
     Ok(to.flush()?)
 }
@@ -542,7 +542,7 @@ pub fn store(path: &Path, s: &Sheet, picks: &[ColPick], want: &str, mode: Mode) 
                 })
                 .collect();
             create(c, &name, &names.into_iter().zip(forms.iter().copied()).collect::<Vec<_>>())?;
-            fill(c, &name, &forms, s.rows.iter().map(|r| Ok(cols.iter().map(|i| cell(r, *i)).collect())))?;
+            fill(c, &name, &forms, s.rows.iter().map(|r| cols.iter().map(|i| cell(r, *i)).collect()))?;
             return Ok(name);
         }
         let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
@@ -569,7 +569,7 @@ pub fn store(path: &Path, s: &Sheet, picks: &[ColPick], want: &str, mode: Mode) 
             forms.push(new);
             from.push(i);
         }
-        fill(c, &name, &forms, s.rows.iter().map(|r| Ok(from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, i))).collect())))?;
+        fill(c, &name, &forms, s.rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, i))).collect()))?;
         Ok(name)
     })
 }

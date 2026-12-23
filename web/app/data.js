@@ -10,7 +10,7 @@ import { go } from "./router.js";
 export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB" };
 /** Database yang berupa satu berkas di komputer ini. */
 const FILE = { sqlite: { ext: ".db or .sqlite", name: "store.db" }, duckdb: { ext: ".duckdb or .db", name: "store.duckdb" } };
-const kindName = (s) => (s.kind === "sample" ? "Sample data" : s.kind === "uploads" ? "Uploaded files" : s.kind === "old_uploads" ? "Old copy of uploaded files" : ENGINE[s.engine]);
+const kindName = (s) => (s.kind === "sample" ? "Sample data" : s.kind === "uploads" ? "Uploaded files" : ENGINE[s.engine]);
 const srcIcon = (s) => (s.kind.endsWith("uploads") ? "sheet" : "database");
 const where = (s) => (s.kind !== "user" ? null : s.spec.path || `${s.spec.host || "localhost"}/${s.spec.database || ""}`);
 const browse = (t) => askUrl({ query: newQuery(t.db_id, { table: t.id }) }, {});
@@ -122,7 +122,6 @@ export function SourcePage({ id }) {
     <header class="page-head"><div class="grow"><h1>${s.name}</h1><p class="muted">${kindName(s)}${s.version ? ` \u00b7 ${s.version}` : ""}${where(s) ? ` \u00b7 ${where(s)}` : ""}${s.synced_at ? ` \u00b7 read ${ago(s.synced_at)}` : ""}</p></div>
       ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//><${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>
       <${Menu} items=${[s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
-    ${s.kind === "old_uploads" && html`<${Note}>Uploads now live in "My files". Some SQL questions give a different result there, so they still read this old copy. New uploads are not added here.<//>`}
     ${s.status === "error" && html`<${Problem} error=${{ message: "This database can't be read yet.", detail: s.error }} retry=${sync} />`}
     ${error ? html`<${Problem} error=${error} retry=${again} />` : !S ? html`<${Loading} text=${s.status === "syncing" ? "Reading tables and their contents\u2026" : ""} />` : html`
       ${all.length > 6 && html`<div class="searchbar"><${Icon} n="search" /><input value=${q} placeholder="Search tables" aria-label="Search tables" onInput=${(e) => setQ(e.target.value)} /></div>`}

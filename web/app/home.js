@@ -24,7 +24,7 @@ export function HomePage() {
   useEffect(() => {
     // Yang milik pengguna didahulukan daripada data contoh.
     const order = [...pick].sort((a, b) => (a.kind === "sample") - (b.kind === "sample"));
-    Promise.all(order.filter((s) => s.kind !== "old_uploads").map((s) => schema(s.id).then((S) => s.suggested.slice(0, 4).map((id) => ({ t: S.byId.get(id), s })).filter((x) => x.t), () => []))).then((r) => setIdeas(r.flat().slice(0, 6)));
+    Promise.all(order.map((s) => schema(s.id).then((S) => s.suggested.slice(0, 4).map((id) => ({ t: S.byId.get(id), s })).filter((x) => x.t), () => []))).then((r) => setIdeas(r.flat().slice(0, 6)));
   }, [key]);
   if (!lib || !src) return html`<main class="page"><${Loading} /></main>`;
   const live = lib.filter((x) => !x.trashed_at);
