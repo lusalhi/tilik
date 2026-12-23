@@ -125,7 +125,7 @@ Your questions, dashboards and uploads are stored here. To make a backup, close 
 
 ## What Tilik does not do
 
-Tilik is made for one person on one computer. It has no user accounts or permissions, no scheduled emails or alerts, no embedding, and no maps. If a team needs to share live dashboards, a server such as [Metabase](https://www.metabase.com) is a better fit.
+Tilik is built for one person on one computer, so it has no user accounts, scheduled reports, or embedding. It is not meant for teams that need shared live dashboards.
 
 ## Command line
 
@@ -198,10 +198,6 @@ The results go to `dist/`. To build only one, add `windows`, `linux` or `macos` 
 Bug reports and ideas are welcome in [Issues](https://github.com/lusalhi/tilik/issues). For a bug, please include your system, the Tilik version from `tilik --version`, and the steps that lead to it. Remove passwords and private data from screenshots first.
 
 For a larger change, open an issue before you start, so we can agree on the direction. Run `cargo test` before you send a pull request. The app is in English, while most code comments are in Indonesian. Either language is fine in contributions.
-
-## Relation to Metabase
-
-Tilik is inspired by [Metabase](https://www.metabase.com), but it is a separate project and is not affiliated with or endorsed by it. The code, design, name and sample data are Tilik's own. Some of Tilik's behavior, such as how dates and empty values are counted, was checked against a study of Metabase's published files.
 
 ## License
 
