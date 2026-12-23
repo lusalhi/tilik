@@ -86,7 +86,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 
 ### And the rest
 
-- **Charts:** line, area, bar, row, combined, composition, pie, scatter and funnel, plus numbers, trends, gauges, tables and pivot tables.
+- **Charts:** line, area, bar, row, combined, composition, pie, scatter, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel.
 - **Dashboards:** drag to arrange, filter every card at once, refresh on a timer, and show full screen.
 - **Automatic summaries:** one click turns a table into a dashboard.
 - **Copy as image:** one click puts a chart, a table or a whole dashboard on the clipboard, ready to paste into a chat or a slide.

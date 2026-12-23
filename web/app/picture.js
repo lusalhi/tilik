@@ -223,6 +223,9 @@ function whole(box, drop) {
   };
 }
 
+/** Kartu angka sudah memuat judulnya sendiri di samping ikon. */
+const titled = (n) => { const t = n.querySelector(".kpi .tile-t"); return !!t && t.scrollWidth <= t.clientWidth; };
+
 /** Isi sebuah wadah tanpa jarak tepinya dan tanpa ruang kosong di atas dan bawahnya. */
 function frame(n, page) {
   const s = getComputedStyle(n), r = n.getBoundingClientRect(), drop = new Set();
@@ -231,6 +234,8 @@ function frame(n, page) {
   const own = [...n.querySelectorAll(".table, .pivot")].map((t) => [t, whole(t, drop)]).find(([t]) => t.parentElement === n)?.[1];
   if (own) ({ right, bottom, foot: b.foot } = own);
   else if (!page) {
+    // Judul kartu angka yang terpotong ditulis utuh di atas gambar, jadi yang di dalam tidak digambar lagi.
+    if (!titled(n)) for (const t of n.querySelectorAll("header .tile-t")) drop.add(t);
     const ends = [...n.querySelectorAll("*")].filter((e) => (e.localName === "svg" || (!e.firstElementChild && !e.closest("svg"))) && !e.closest(SKIP)).map((e) => e.getBoundingClientRect()).filter((o) => o.width && o.height);
     if (ends.length) {
       b.y = Math.max(b.y, Math.min(...ends.map((o) => o.top)));
@@ -245,7 +250,9 @@ function frame(n, page) {
 /** Gambar sebuah wadah dengan judul dan catatan di atasnya. page: seluruh dashboard. */
 export function draw({ from, title, note, page }) {
   const spots = [...from.querySelectorAll(".table, .pivot")].map((t) => [t, t.scrollLeft, t.scrollTop]);
-  try { return paint({ from, title, note, page }); } finally { for (const [t, x, y] of spots) t.scrollTo({ left: x, top: y, behavior: "instant" }); }
+  // Tombol menu yang sedang disorot jangan sampai menggeser garis kecil di kartu angka.
+  from.classList.add("shot");
+  try { return paint({ from, title, note, page }); } finally { from.classList.remove("shot"); for (const [t, x, y] of spots) t.scrollTo({ left: x, top: y, behavior: "instant" }); }
 }
 
 function paint({ from, title, note, page }) {
@@ -255,17 +262,17 @@ function paint({ from, title, note, page }) {
   g.font = big.font;
   // Kartu yang sempit dilebarkan sedikit supaya judulnya tidak terpotong-potong.
   const w = Math.ceil(page ? b.w : Math.max(b.w, Math.min(400, g.measureText(title).width + 1)));
-  const heads = wrap(g, title, w);
+  const heads = !page && titled(from) ? [] : wrap(g, title, w);
   g.font = small.font;
   const notes = note ? wrap(g, note, w) : [];
-  const top = pad + heads.length * big.h + (notes.length ? 2 + notes.length * small.h : 0) + (page ? 18 : 12);
+  const top = pad + heads.length * big.h + (notes.length ? 2 + notes.length * small.h : 0) + (page ? 18 : heads.length || notes.length ? 12 : 0);
   const W = w + pad * 2, H = Math.ceil(top + b.h + (b.foot ? 26 : 0) + pad);
   // Dua kali ukuran layar supaya tetap tajam. Dashboard yang sangat panjang dikecilkan agar muat di kanvas.
   const k = Math.min(Math.max(2, devicePixelRatio), 16000 / Math.max(W, H), Math.sqrt(6e7 / (W * H)));
   canvas.width = Math.round(W * k);
   canvas.height = Math.round(H * k);
   g.scale(k, k);
-  g.fillStyle = v(page ? "--page" : "--card");
+  g.fillStyle = page ? v("--page") : getComputedStyle(from).getPropertyValue("--under").trim();
   g.fillRect(0, 0, W, H);
   const say = (list, o, color, y) => { g.font = o.font; g.fillStyle = v(color); list.forEach((t, i) => g.fillText(t, pad, y + (i + 0.72) * o.h)); };
   say(heads, big, "--ink", pad);
@@ -282,7 +289,7 @@ function paint({ from, title, note, page }) {
 }
 
 /** Isian yang sedang dipakai, ditulis sebagai catatan supaya gambarnya tidak menyesatkan. */
-export const picked = (at, skip = []) => [...(at?.querySelectorAll(":scope > .params > .param.set") || [])]
+export const picked = (at, skip = []) => [...(at?.querySelectorAll(":scope > .params > .param.set, :scope > .board-head > .params > .param.set") || [])]
   .map((p) => [p.querySelector(".param-n")?.textContent, p.querySelector("b")?.textContent]).filter(([n]) => !skip.includes(n)).map(([n, t]) => (n ? `${n}: ${t}` : t)).join("  \u00b7  ");
 
 /**

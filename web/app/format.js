@@ -139,10 +139,10 @@ export function show(v, c = {}, f = {}) {
 }
 
 /** Versi pendek untuk label di atas batang dan kotak angka. Ribuan kecil tetap ditulis utuh. */
-export function brief(v, c = {}, f = {}) {
+export function brief(v, c = {}, f = {}, max = 1) {
   if (v === null || v === undefined) return "";
   if (f.style === "percent") return show(v, c, f);
-  const a = Math.abs(Number(v)), t = a >= 1000 && a < 10000 ? num(v, { max: 0 }) : short(v);
+  const a = Math.abs(Number(v)), t = a >= 1000 && a < 10000 ? num(v, { max: 0 }) : short(v, max);
   return isMoney(c, f) ? money(t) : (f.prefix || "") + t + (f.suffix || "");
 }
 

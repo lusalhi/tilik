@@ -5,7 +5,7 @@ import { download } from "./window.js";
 import { copyImage, picked } from "./picture.js";
 import { Btn, Icon, Spin, Menu, MenuList, Drop, Pop, Rename, Problem, Gone, Loading, Empty, Dialog, Field, Input, Area, Select, SearchList, toast, failed, confirm } from "./ui.js";
 import { isNum, isTime } from "./format.js";
-import { Viz, shapeIcon } from "./viz.js";
+import { Viz, shapeIcon, shapeOf, isKpi } from "./viz.js";
 import { ColumnPicker } from "./filters.js";
 import { Param, filled } from "./params.js";
 import { DrillMenu } from "./ask.js";
@@ -204,8 +204,13 @@ function BoardView({ first, query, fresh, insight }) {
 
   return html`<main class=${cls("board", edit && "editing")} ref=${page}>
     <header class="board-head">
-      <div class="grow">${edit ? html`<${Rename} value=${b.name} onSave=${(name) => change({ name })} />` : html`<h1>${b.name}</h1>`}${b.description && html`<p class="muted">${b.description}</p>`}</div>
-      ${edit ? html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//><${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>Save<//>`
+      <div class="grow">${edit ? html`<${Rename} value=${b.name} onSave=${(name) => change({ name })} />` : html`<h1>${b.name}</h1>`}</div>
+      ${b.params.length > 0 && html`<div class="params">${b.params.map((p) => {
+        const gear = edit && html`<button type="button" class="chip-x" title="Edit filter" aria-label=${`Edit ${p.name}`} onClick=${() => setDlg({ param: p.id })}><${Icon} n="sliders" size=${13} /></button>`;
+        if (p.type === "unit") return html`<span key=${p.id} class=${cls("param", values[p.id] && "set")}><${Drop} class="param-b" panel=${(close) => html`<${MenuList} onClose=${close} items=${[["", "Card default"], ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k))].map(([k, l]) => ({ label: l, checked: (values[p.id] || "") === k, on: () => setValue(p.id, k || undefined) }))} />`}><span class="param-n">${p.name}</span>${values[p.id] && html`<b>${BUCKETS.find((x) => x[0] === values[p.id])?.[1].toLowerCase()}</b>`}<${Icon} n="chevDown" size=${13} /><//>${gear}</span>`;
+        return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p) }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
+      })}${!edit && b.params.some((p) => !same(values[p.id], p.default)) && html`<button type="button" class="link" onClick=${() => setValues(Object.fromEntries(b.params.filter((p) => p.default !== undefined).map((p) => [p.id, p.default])))}>Reset</button>`}</div>`}
+      <div class="acts">${edit ? html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//><${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>Save<//>`
         : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="image" kind="bare" aria-label="Copy as image" title="Copy as image" disabled=${!b.tiles.length} onClick=${shot} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
         : html`<${Btn} kind="bare" icon="refresh" aria-label="Refresh all" title="Refresh all" onClick=${() => setTick(tick + 1)} />
           <${Btn} kind="bare" class=${star && "starred"} aria-label="Star" aria-pressed=${star} onClick=${() => tag("board", board.id, { starred: !star }).catch(failed)}><${Icon} n="star" fill=${star} /><//>
@@ -216,17 +221,13 @@ function BoardView({ first, query, fresh, insight }) {
             { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, { label: "Duplicate", icon: "copy", on: () => post("/api/boards", { ...strip(board), name: `${board.name} (copy)`, tiles: board.tiles.map(({ k, id, card, ...t }) => t) }).then((r) => { loadLibrary(); go(`/dashboard/${r.id}`); toast("Copy created."); }, failed) },
             { label: "Move", icon: "folder", on: () => setDlg("move") }, "-", { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "board", id: board.id, name: board.name }, () => go("/collection", { force: true })) },
           ]} />
-          <${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//>`}
+          <${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//>`}</div>
     </header>
+    ${b.description && html`<p class="muted about">${b.description}</p>`}
     ${edit && html`<div class="toolbar"><${Drop} class="btn soft small" width=${340} panel=${(close) => html`<${CardPicker} onPick=${(id) => { close(); addCard(id); }} />`}><${Icon} n="plus" size=${14} /><span>Card</span><//>
       <${Btn} small icon="heading" onClick=${() => add({ kind: "heading", opts: { text: "Section heading" } }, 24, 1)}>Heading<//><${Btn} small icon="text" onClick=${() => add({ kind: "text", opts: { text: "" } }, 8, 4)}>Text<//>
       <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//>
       <span class="muted">Drag a card's title to move it, or its corner to resize it.</span></div>`}
-    ${b.params.length > 0 && html`<div class="params stick">${b.params.map((p) => {
-      const gear = edit && html`<button type="button" class="chip-x" title="Edit filter" aria-label=${`Edit ${p.name}`} onClick=${() => setDlg({ param: p.id })}><${Icon} n="sliders" size=${13} /></button>`;
-      if (p.type === "unit") return html`<span key=${p.id} class=${cls("param", values[p.id] && "set")}><${Drop} class="param-b" panel=${(close) => html`<${MenuList} onClose=${close} items=${[["", "Card default"], ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k))].map(([k, l]) => ({ label: l, checked: (values[p.id] || "") === k, on: () => setValue(p.id, k || undefined) }))} />`}><span class="param-n">${p.name}</span>${values[p.id] && html`<b>${BUCKETS.find((x) => x[0] === values[p.id])?.[1].toLowerCase()}</b>`}<${Icon} n="chevDown" size=${13} /><//>${gear}</span>`;
-      return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p) }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
-    })}${!edit && b.params.some((p) => !same(values[p.id], p.default)) && html`<button type="button" class="link" onClick=${() => setValues(Object.fromEntries(b.params.filter((p) => p.default !== undefined).map((p) => [p.id, p.default])))}>Reset</button>`}</div>`}
     ${!b.tiles.length ? html`<${Empty} icon="board" title="This dashboard is empty">${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//>`
       : html`<${Grid} tiles=${b.tiles} edit=${edit} onLayout=${(tiles) => change({ tiles })} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight}
           onDrop=${() => setDraft((d) => ({ ...d, tiles: settle(d.tiles.filter((x) => x.k !== t.k)) }))} onChange=${(f) => setTile(t.k, f)} />`} />`}
@@ -344,17 +345,19 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
   // Titik yang diklik bisa langsung jadi saringan seluruh dashboard.
   const whole = (menu?.dims || []).flatMap((d) => params.filter((p) => p.type !== "unit" && (p.field ? p.field === d.col.field_id : p.type === "date" && t.opts.maps?.[p.id]?.col && sameRef(t.opts.maps[p.id].col, d.col.r))).map((p) => { const { op, args } = pin(d.col, d.value); return { label: `Filter dashboard: ${p.name}`, icon: "filter", on: () => { setMenu(null); setValue(p.id, { op, args }); } }; }));
   const title = t.opts.title || card.name;
-  return html`<div class="tile-in">
-    <header ...${edit ? { onPointerDown: grab.onPointerDown } : {}}>
-      ${edit ? html`<span class="tile-t" title=${title}>${title}</span>` : html`<a class="tile-t" href=${href} title=${title}>${title}</a>`}
+  // Kartu angka menaruh ikon dan garis kecilnya sejajar dengan judul, jadi kepalanya digambar bersama isinya.
+  const kpi = !card.trashed && !r.error && r.res && isKpi(shapeOf(r.res, card.viz)) && (r.res.rows.length > 0);
+  const bar = (icon, side) => html`<header ...${edit ? { onPointerDown: grab.onPointerDown } : {}}>
+      ${icon}${edit ? html`<span class="tile-t" title=${title}>${title}</span>` : html`<a class="tile-t" href=${href} title=${title}>${title}</a>`}
       ${card.description && html`<span class="tip-i" title=${card.description}><${Icon} n="info" size=${14} /></span>`}
       ${x.missed.length > 0 && html`<span class="tip-i warn" title=${`Not affected by: ${x.missed.join(", ")}`}><${Icon} n="eyeOff" size=${14} /></span>`}
-      <span class="grow"></span>${r.busy && r.res && html`<${Spin} size=${13} />`}
+      <span class="grow"></span>${r.busy && r.res && html`<${Spin} size=${13} />`}${!edit && side}
       ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title on the dashboard" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
         : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[{ label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && !r.error && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
-    </header>
+    </header>`;
+  return html`<div class=${cls("tile-in", kpi && "has-kpi")}>${!kpi && bar()}
     <div class=${cls("tile-b", r.busy && r.res && "stale")} ref=${box}>
-      ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini onDrill=${drill} table=${{ onCell }} />`}
+      ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini head=${kpi ? bar : undefined} onDrill=${drill} table=${{ onCell }} />`}
     </div>
     ${menu && html`<${Pop} at=${{ x: menu.x, y: menu.y }} width=${270} onClose=${() => setMenu(null)}><${DrillMenu} m=${menu} ask=${now} S=${S} close=${() => setMenu(null)} more=${whole} /><//>`}
     ${sql && html`<${SqlDialog} sql=${sql} onClose=${() => setSql(null)} />`}

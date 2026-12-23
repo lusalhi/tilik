@@ -198,7 +198,7 @@ function AskView({ card: first, start }) {
         ${r.res && !r.error && html`<span class="muted stat">${r.res.truncated ? `First ${num(r.res.limit)} rows` : count(r.res.rows.length, "row")}<i>\u00b7</i>${r.res.ms < 1000 ? `${r.res.ms} ms` : `${num(r.res.ms / 1000, { max: 1 })} s`}</span><${Btn} small kind="bare" icon="image" aria-label="Copy as image" title="Copy as image" onClick=${shot} /><${ExportMenu} body=${() => ({ ask: tidy(ask), vars })} name=${title} />`}
       </div>
     </section>
-    ${panel && r.res && html`<aside class="ask-panel"><header><h2>Display</h2><${Btn} kind="bare" icon="x" aria-label="Close" onClick=${() => setPanel(false)} /></header><${VizPanel} res=${r.res} viz=${viz} setViz=${(v) => { setPeek(false); past.current.push({ ask, viz }); setViz(v); }} /></aside>`}
+    ${panel && r.res && html`<aside class="ask-panel"><header><h2>Display</h2><${Btn} kind="bare" icon="x" aria-label="Close" onClick=${() => setPanel(false)} /></header><${VizPanel} res=${r.res} viz=${viz} ask=${tidy(ask)} id=${card?.id} setViz=${(v) => { setPeek(false); past.current.push({ ask, viz }); setViz(v); }} /></aside>`}
 
     ${menu && html`<${Pop} at=${menu.el || { x: menu.x, y: menu.y }} width=${270} onClose=${() => setMenu(null)}>
       ${menu.kind === "drill" ? html`<${DrillMenu} m=${menu} ask=${ask} S=${S} types=${types} close=${() => setMenu(null)} addFilter=${addFilter} />`

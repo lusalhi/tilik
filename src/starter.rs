@@ -114,17 +114,23 @@ fn cards(app: &App, id: i64) -> Res<()> {
         })
     };
 
-    let a = save("Revenue last month", "Compared with the month before.", trx, json!({ "aggs": [revenue], "groups": [month], "filters": [past(2)] }), json!({ "type": "trend" }))?;
-    let b = save("Orders last month", "Compared with the month before.", trx, json!({ "aggs": [count], "groups": [month], "filters": [past(2)] }), json!({ "type": "trend" }))?;
+    let a = save("Revenue last month", "", trx, json!({ "aggs": [revenue], "groups": [month], "filters": [past(12)] }), json!({ "type": "trend", "icon": "trend" }))?;
+    let b = save("Orders last month", "", trx, json!({ "aggs": [count], "groups": [month], "filters": [past(12)] }), json!({ "type": "trend", "icon": "bag" }))?;
     let c = save(
         "Average order value",
-        "Compared with the month before.",
+        "",
         trx,
-        json!({ "aggs": [{ "fn": "avg", "col": total, "name": "Average order" }], "groups": [month], "filters": [past(2)] }),
-        json!({ "type": "trend", "decimals": 0 }),
+        json!({ "aggs": [{ "fn": "avg", "col": total, "name": "Average order" }], "groups": [month], "filters": [past(12)] }),
+        json!({ "type": "trend", "decimals": 0, "icon": "receipt" }),
     )?;
-    let d = save("Average rating", "From customers who left a rating, on a scale of 1 to 5.", trx, json!({ "aggs": [{ "fn": "avg", "col": { "field": f("orders", "rating")? }, "name": "Rating" }] }), json!({ "type": "gauge", "min": 1, "max": 5, "decimals": 2 }))?;
-    let e = save("Revenue by month", "", trx, json!({ "aggs": [revenue], "groups": [month], "filters": [past(24)] }), json!({ "type": "area" }))?;
+    let d = save(
+        "Average rating",
+        "From customers who left a rating, on a scale of 1 to 5.",
+        trx,
+        json!({ "aggs": [{ "fn": "avg", "col": { "field": f("orders", "rating")? }, "name": "Rating" }], "groups": [month], "filters": [past(12)] }),
+        json!({ "type": "trend", "decimals": 2, "icon": "star" }),
+    )?;
+    let e = save("Revenue by month", "", trx, json!({ "aggs": [revenue], "groups": [month], "filters": [past(24)] }), json!({ "type": "bar" }))?;
     let g = save(
         "Orders by channel",
         "The share of delivery keeps growing.",
@@ -132,10 +138,10 @@ fn cards(app: &App, id: i64) -> Res<()> {
         json!({ "aggs": [count], "groups": [month, { "col": { "field": f("orders", "channel")? } }], "filters": [past(12)] }),
         json!({ "type": "bar", "stack": "stack" }),
     )?;
-    let h = save("Revenue by branch", "", trx, json!({ "aggs": [revenue], "groups": [{ "col": branch }], "sort": [{ "agg": 0, "desc": true }] }), json!({ "type": "row" }))?;
+    let h = save("Revenue by branch", "", trx, json!({ "aggs": [revenue], "groups": [{ "col": branch }, month] }), json!({ "type": "row", "x": "name", "stack": "change" }))?;
     let to_trx = json!([{ "alias": "Orders", "source": { "table": trx }, "on": [{ "left": { "field": f("order_items", "order_id")? }, "right": { "field": f("orders", "id")? } }] }]);
     let i = save("Top 10 menu items", "By number of items sold.", item, json!({ "joins": to_trx, "aggs": [sold], "groups": [{ "col": menu }], "sort": [{ "agg": 0, "desc": true }], "limit": 10 }), json!({ "type": "row" }))?;
-    let j = save("Busiest hours", "", trx, json!({ "aggs": [count], "groups": [{ "col": time, "bucket": "hour_of_day" }] }), json!({ "type": "bar" }))?;
+    let j = save("Busiest hours", "", trx, json!({ "aggs": [count], "groups": [{ "col": time, "bucket": "day_of_week" }, { "col": time, "bucket": "hour_of_day" }] }), json!({ "type": "heat" }))?;
     let k = save("Payment methods", "", trx, json!({ "aggs": [count], "groups": [{ "col": { "field": f("orders", "payment")? } }], "sort": [{ "agg": 0, "desc": true }] }), json!({ "type": "share" }))?;
     save(
         "Items sold by category and branch",
@@ -160,18 +166,30 @@ fn cards(app: &App, id: i64) -> Res<()> {
         "category": { "type": "text", "label": "Category" },
         "time": { "type": "field", "label": "Time", "field": f("orders", "ordered_at")?, "alias": "o" },
     }))?;
-    app.store.save_card(&Card {
-        id: 0,
-        name: "Menu items and revenue (SQL)".into(),
-        description: Some("Written in SQL, with variables.".into()),
-        folder_id: Some(folder),
-        ask: Ask::Native(Native { db: id, sql: sql.into(), vars }),
-        viz: json!({ "type": "table" }),
-        cols: vec![],
-        created_at: String::new(),
-        updated_at: String::new(),
-        trashed_at: None,
-    })?;
+    let write = |name: &str, about: &str, sql: &str, vars: BTreeMap<String, crate::query::Var>, viz: Value| {
+        app.store.save_card(&Card {
+            id: 0,
+            name: name.into(),
+            description: Some(about.into()),
+            folder_id: Some(folder),
+            ask: Ask::Native(Native { db: id, sql: sql.into(), vars }),
+            viz,
+            cols: vec![],
+            created_at: String::new(),
+            updated_at: String::new(),
+            trashed_at: None,
+        })
+    };
+    write("Menu items and revenue (SQL)", "Written in SQL, with variables.", sql, vars, json!({ "type": "table" }))?;
+    let steps = "-- How far members get, from signing up to their tenth order.\nWITH visits AS (\n  SELECT member_id, COUNT(*) AS n\n  FROM orders\n  WHERE member_id IS NOT NULL\n  GROUP BY member_id\n)\nSELECT 'Joined' AS step, COUNT(*) AS members FROM members\nUNION ALL SELECT 'Ordered', COUNT(*) FROM visits\nUNION ALL SELECT 'Came back', COUNT(*) FROM visits WHERE n >= 2\nUNION ALL SELECT '5+ orders', COUNT(*) FROM visits WHERE n >= 5\nUNION ALL SELECT '10+ orders', COUNT(*) FROM visits WHERE n >= 10";
+    let m = write("From sign-up to regular", "Members by how often they have ordered. Written in SQL.", steps, BTreeMap::new(), json!({ "type": "funnel" }))?;
+    let n = save(
+        "How people order and pay",
+        "",
+        trx,
+        json!({ "aggs": [revenue], "groups": [{ "col": { "field": f("orders", "channel")? } }, { "col": { "field": f("orders", "payment")? } }] }),
+        json!({ "type": "flow" }),
+    )?;
 
     let on = |city: Value, time: Value| json!({ "maps": { "time": { "col": time }, "city": { "col": city } } });
     let city = json!({ "field": f("branches", "city")?, "via": f("orders", "branch_id")? });
@@ -187,13 +205,15 @@ fn cards(app: &App, id: i64) -> Res<()> {
         tile(a, 0, 0, 6, 4, only_city()),
         tile(b, 6, 0, 6, 4, only_city()),
         tile(c, 12, 0, 6, 4, only_city()),
-        tile(d, 18, 0, 6, 4, here()),
-        tile(e, 0, 4, 14, 8, here()),
-        tile(h, 14, 4, 10, 8, here()),
-        tile(g, 0, 12, 12, 8, here()),
-        tile(j, 12, 12, 12, 8, here()),
-        tile(i, 0, 20, 14, 9, joined),
-        tile(k, 14, 20, 10, 9, here()),
+        tile(d, 18, 0, 6, 4, only_city()),
+        tile(e, 0, 4, 15, 9, here()),
+        tile(h, 15, 4, 9, 9, here()),
+        tile(j, 0, 13, 14, 8, here()),
+        tile(m, 14, 13, 10, 8, json!({})),
+        tile(n, 0, 21, 15, 9, here()),
+        tile(i, 15, 21, 9, 9, joined),
+        tile(g, 0, 30, 15, 8, here()),
+        tile(k, 15, 30, 9, 8, here()),
     ];
     let board = app.store.save_board(&Board {
         id: 0,

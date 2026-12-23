@@ -34,7 +34,8 @@ const icons = {
   group: "group", limit: "list-ordered", columns: "columns-3", join: "merge", formula: "square-function", info: "info", alert: "triangle-alert", ok: "circle-check", home: "house", library: "library",
   sparkles: "sparkles", expand: "maximize", shrink: "minimize", grip: "grip-vertical", heading: "heading", undo: "undo-2", external: "external-link", pin: "map-pin", image: "image", mail: "mail",
   phone: "phone", json: "braces", binary: "binary", restore: "archive-restore", history: "history", lock: "lock", server: "server", zoom: "zoom-in", list: "list", rows: "rows-3", panel: "panel-left",
-  layers: "layers", combo: "chart-no-axes-combined", help: "circle-help",
+  layers: "layers", combo: "chart-no-axes-combined", help: "circle-help", heat: "layout-grid", flow: "spline", palette: "palette",
+  money: "banknote", receipt: "receipt-text", bag: "shopping-bag", users: "users", box: "package", percent: "percent", target: "target", heart: "heart", store: "store", truck: "truck",
 };
 let out = "// Dibuat oleh tools/vendor/build.mjs dari ikon Lucide (ISC). Jangan diedit langsung.\nexport const ICONS = {\n";
 for (const [k, n] of Object.entries(icons)) {

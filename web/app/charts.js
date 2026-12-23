@@ -53,7 +53,7 @@ export const running = (key, unit) => {
   return stamp(key) <= now && now < stamp(nextBucket(key, unit));
 };
 
-function fillKeys(col, keys) {
+export function fillKeys(col, keys) {
   const b = col.bucket;
   const has = keys.filter((k) => k !== null), blank = keys.length !== has.length ? [null] : [];
   if (!has.length) return keys;
@@ -80,8 +80,8 @@ function fillKeys(col, keys) {
   return keys;
 }
 
-const keyOf = (v) => (v === null || v === undefined ? "\u0000" : typeof v + ":" + v);
-const byValue = (a, b) => (a === null ? 1 : b === null ? -1 : typeof a === "number" && typeof b === "number" ? a - b : a < b ? -1 : a > b ? 1 : 0);
+export const keyOf = (v) => (v === null || v === undefined ? "\u0000" : typeof v + ":" + v);
+export const byValue = (a, b) => (a === null ? 1 : b === null ? -1 : typeof a === "number" && typeof b === "number" ? a - b : a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * res: {cols, rows}; pick: {x, ys, by} nomor kolom; opts: {add(metricIndex), slots, max}.
@@ -159,6 +159,66 @@ export function paint(series, slots = new Map()) {
 
 // Bagian bersama
 
+/** Warna yang dilunakkan untuk latar batang dan sambungan, tetap satu keluarga dengan warna datanya. */
+export const tint = (c, p = 17) => `color-mix(in srgb, ${c} ${p}%, var(--under))`;
+export const grew = (p) => num(Math.abs(p) * 100, { max: Math.abs(p) < 0.01 ? 2 : 1 }) + "%";
+/** "Orders" jadi "orders" di tengah kalimat, tapi "SKU" dibiarkan. */
+export const small = (s) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
+
+/** Perubahan sebagai label kecil. good: good, bad, atau flat. */
+export const Pill = ({ diff, good, children }) => html`<span class=${cls("pill", good)}>${diff ? html`<${Icon} n=${diff > 0 ? "arrowUp" : "arrowDown"} size=${12} />` : null}${children}</span>`;
+export const verdict = (diff, up) => (!diff ? "flat" : (diff > 0) === ((up || "up") === "up") ? "good" : "bad");
+
+/** Kalimat utama di atas grafik. of: {big, full, pc, note}. */
+export function Headline({ of, good }) {
+  if (!of) return null;
+  return html`<div class="headline"><b title=${of.full}>${of.big}</b>${of.pc !== undefined && of.pc !== null && html`<${Pill} diff=${of.pc} good=${verdict(of.pc, good)}>${grew(of.pc)}<//>`}<span>${of.note}</span></div>`;
+}
+
+// Berapa satuan yang dijumlahkan, dan berapa jauh pembandingnya.
+const STRIDE = { day: [30, 30], week: [13, 13], month: [12, 12], quarter: [4, 4] };
+/**
+ * Dua rentang yang adil dibandingkan. Satuan paling awal tidak dipakai karena datanya bisa baru mulai di tengah jalan.
+ * Bulan dan triwulan yang belum genap dua tahun dibandingkan dengan bulan yang sama setahun sebelumnya.
+ */
+function rivals(keys, n, unit) {
+  const [most, lag] = STRIDE[unit] || [], yearly = unit === "month" || unit === "quarter", p = Math.min(most, n - 1 - lag);
+  if (!(p >= (yearly ? most / 4 : most))) return null;
+  const a = keys[n - p], b = keys[n - 1], from = date(a, unit), to = date(b, unit);
+  return { p, lag, note: p === most ? `last ${p} ${unit}s, against the ${p} before` : `${from.slice(-4) === to.slice(-4) ? from.slice(0, -5) : from} to ${to}, against the same ${unit}s a year before` };
+}
+/**
+ * Angka yang paling layak dibaca dulu dari sebuah grafik. adds: ukurannya boleh dijumlahkan.
+ * Satuan waktu yang masih berjalan tidak ikut dihitung supaya pembandingnya adil.
+ */
+export function headline(model, opts, adds) {
+  const { keys, col } = model.x, all = model.series, s = all[0];
+  if (!s || col.bin_width) return null;
+  const c = opts.cols[s.ci], f = opts.formats?.[c.name] || {}, unit = col.bucket && !col.bucket.includes("_of_") ? col.bucket : null;
+  if (unit) {
+    if (all.length > 1 && (!adds || all.some((o) => o.ci !== s.ci))) return null;
+    const end = keys.findIndex((k) => k === null || running(k, unit)), n = end < 0 ? keys.length : end;
+    if (n < 2) return null;
+    if (adds) {
+      const sum = (a, b) => all.reduce((t, o) => t + o.values.slice(a, b).reduce((x, v) => x + (v || 0), 0), 0);
+      const two = rivals(keys, n, unit);
+      if (two) {
+        const now = sum(n - two.p, n), old = sum(n - two.p - two.lag, n - two.lag);
+        return { big: brief(now, c, f, 2), full: show(now, c, f), pc: old ? (now - old) / Math.abs(old) : null, note: two.note };
+      }
+      return { big: brief(sum(0, n), c, f, 2), full: show(sum(0, n), c, f), note: `in total, ${date(keys[0], unit)} to ${date(keys[n - 1], unit)}` };
+    }
+    const now = s.values[n - 1], old = s.values[n - 2];
+    if (now === null) return null;
+    return { big: show(now, c, f), pc: old ? (now - old) / Math.abs(old) : null, note: `for ${date(keys[n - 1], unit)}${old === null ? "" : `, against ${date(keys[n - 2], unit)}`}` };
+  }
+  if (all.length > 1 || isTime(col.ty) || keys.length < 2) return null;
+  const i = peak(s.values);
+  return i < 0 ? null : { big: keys[i] === null ? "(empty)" : show(keys[i], col, opts.formats?.[col.name]), note: `${show(s.values[i], c, f)} ${small(c.label)}, the highest` };
+}
+/** Letak nilai tertinggi yang positif, atau -1. */
+export const peak = (vs) => vs.reduce((m, v, i) => (v !== null && v > 0 && (m < 0 || v > vs[m]) ? i : m), -1);
+
 export function Tip({ at, title, rows, foot }) {
   const ref = useRef(null);
   const [p, set] = useState(null);
@@ -182,7 +242,7 @@ export function Legend({ series, off, onToggle, mark = "box" }) {
   return html`<div class="legend">${series.map((s) => html`<button type="button" key=${s.key} class=${cls(off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${onToggle ? "Click to hide or show" : undefined} onClick=${() => onToggle?.(s.key)}>
     <i class=${typeof mark === "function" ? mark(s) : mark} style=${{ background: color(s.slot) }}></i>${s.name}</button>`)}</div>`;
 }
-const useOff = (series) => {
+export const useOff = (series) => {
   const [off, set] = useState(() => new Set());
   const toggle = (k) => set((o) => {
     const n = new Set(o);
@@ -307,7 +367,8 @@ export function Cartesian({ model, opts, onPick, mini }) {
   useEffect(() => { opts.pad?.set(ownL, ownR); }, [ownL, ownR]);
   const iw = Math.max(10, w - left - right);
   const band = iw / n;
-  const capRoom = bars && opts.labels !== "none" ? 16 : 8;
+  const spot = type === "bar" && model.series.length === 1 && series.length === 1 && !x.col.bin_width && !opts.plain && opts.spot !== false && n > 2;
+  const capRoom = spot ? 38 : bars && opts.labels !== "none" ? 16 : 8;
 
   // Label sumbu X
   const xt = useMemo(() => {
@@ -425,6 +486,12 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const spots = goal ? [{ y: goalY - 6, t: goal.name }, { y: goalY + 7, t: goal.value, soft: true }] : [];
   if (ends.length) series.forEach((s, k) => { if (ends[k]) { const y = Y(s.values[n - 1]); if (!spots.some((o) => Math.abs(o.y - y) < 14)) spots.push({ y, t: ends[k] }); } });
   const showCaps = bars && !lineS.length && !mini && stack !== "full" && (stacked || series.length === 1) && opts.labels !== "none" && (opts.labels === "all" ? band >= 16 : n <= 8);
+  // Satu batang disorot: yang ditunjuk, atau yang tertinggi. Nilainya ditulis di atasnya.
+  const lit = spot ? act?.i ?? peak(series[0].values) : -1, glow = main.slot === 1 ? "var(--c1)" : "var(--spot)";
+  const said = lit >= 0 && series[0].values[lit] !== null && !showCaps && opts.labels !== "all" ? (() => {
+    const v = series[0].values[lit], a = title(lit) + (lit === part_ ? ", so far" : ""), t = show(v, col(main), f(main)), wide = Math.max(textWidth(a), textWidth(t, "700 12px 'Hanken Grotesk'"));
+    return { a, t, wide, x: Math.max(left + wide / 2, Math.min(w - right - wide / 2, X(lit))), y: Math.max(26, Y(Math.max(v, 0)) - 8) };
+  })() : null;
   const capV = (i) => (stacked ? total(i) || null : series[0]?.values[i]) ?? null;
   const capW = (t) => textWidth(t, "600 11px 'Hanken Grotesk'");
   // Kalau tidak muat dengan "Rp"-nya, tulis angkanya saja. Yang masih bertabrakan dengan tetangganya dilewati.
@@ -448,7 +515,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
         <g class="grid">${scale.ticks.map((t, i) => html`<g key=${i}><line x1=${left} x2=${w - right} y1=${Math.round(Y(t)) + 0.5} y2=${Math.round(Y(t)) + 0.5} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${yLabels[i]}</text></g>`)}</g>
         ${bars && act && html`<rect class="hoverband" x=${left + act.i * band} y=${capRoom} width=${band} height=${ih} />`}
         ${bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
-        ${bars && geo.map((g, k) => html`<g key=${barS[k].key} fill=${color(barS[k].slot)}>${g.map((b, i) => b && html`<path key=${i} d=${barPath(b.x, b.y, b.w, b.h, 4, b.end)} class=${cls("batang", i === part_ && "part", act && act.i === i && (act.s < 0 || series[act.s] === barS[k]) && "on")} />`)}</g>`)}
+        ${bars && geo.map((g, k) => html`<g key=${barS[k].key} fill=${color(barS[k].slot)}>${g.map((b, i) => b && html`<path key=${i} d=${barPath(b.x, b.y, b.w, b.h, 4, b.end)} fill=${i === lit ? glow : undefined} class=${cls("batang", i === part_ && "part", act && act.i === i && (act.s < 0 || series[act.s] === barS[k]) && "on")} />`)}</g>`)}
         ${lines.map((l) => html`<g key=${l.s.key}>${l.area && html`<path d=${l.area} fill=${color(l.s.slot)} class=${stacked && series.length > 1 ? "area thick" : "area"} />`}</g>`)}
         ${!bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
         ${!bars && act && html`<line class="cross" x1=${X(act.i)} x2=${X(act.i)} y1=${capRoom} y2=${capRoom + ih} />`}
@@ -458,10 +525,11 @@ export function Cartesian({ model, opts, onPick, mini }) {
           ${act && l.pts[act.i] && html`<circle cx=${l.pts[act.i][0]} cy=${l.pts[act.i][1]} r="5" fill=${color(l.s.slot)} class="dot" />`}</g>`)}
         ${spots.map((s) => html`<text class=${cls("cap", s.soft && "soft")} x=${w - right + 9} y=${s.y + 4}>${s.t}</text>`)}
         ${caps.map((c, i) => c && html`<text key=${i} class="cap halo" x=${c.x} y=${c.y} text-anchor="middle">${c.t}</text>`)}
+        ${said && html`<g class="said"><rect x=${said.x - said.wide / 2 - 4} y=${said.y - 26} width=${said.wide + 8} height="31" rx="4" /><text x=${said.x} y=${said.y - 14} text-anchor="middle">${said.a}</text><text x=${said.x} y=${said.y} text-anchor="middle" class="cap">${said.t}</text></g>`}
         <g class="xaxis">${xt.items.map((l, i) => l && html`<g key=${i} transform=${`translate(${xt.edge ? left + i * band : X(i)} ${capRoom + ih + 15})`}>${xt.tilt ? html`<text transform="rotate(-38)" text-anchor="end" x="2" y="0">${l[0]}</text>` : html`<text text-anchor="middle">${l[0]}</text>${l[1] && html`<text text-anchor="middle" y="14" class="sub">${l[1]}</text>`}`}</g>`)}</g>
       </svg>`}
     </div>
-    ${own && series.length > 0 && html`<${Tip} at=${own} title=${title(own.i)} foot=${act.i === part_ ? "Still in progress, so this number is not final" : null}
+    ${own && series.length > 0 && !said && html`<${Tip} at=${own} title=${title(own.i)} foot=${act.i === part_ ? "Still in progress, so this number is not final" : null}
       rows=${[...series.map((s, k) => ({ color: color(s.slot), name: s.name, on: act.s === k && series.length > 1, value: s.values[act.i] === null ? "\u2013" : show(s.values[act.i], col(s), f(s)) + (stack === "full" ? ` (${num((Math.abs(s.values[act.i]) / (series.reduce((a, o) => a + Math.abs(o.values[act.i] || 0), 0) || 1)) * 100, { max: 1 })}%)` : "") })),
         ...(opts.also?.(own.i, series.map((s) => s.key)) || []),
         ...(stacked && stack !== "full" && series.length > 1 && series.every((s) => s.add) ? [{ name: "Total", value: show(total(act.i), col(main), f(main)) }] : [])]} />`}
@@ -573,24 +641,6 @@ export function Pie({ model, opts, onPick }) {
   </div>`;
 }
 
-/** Corong: urutan tahap dengan persentase terhadap tahap pertama dan sebelumnya. */
-export function Funnel({ model, opts, onPick }) {
-  const [act, setAct] = useState(null);
-  const s = model.series[0], c = opts.cols[s.ci], f = opts.formats?.[c.name] || {};
-  const steps = model.x.keys.map((k, i) => ({ k, i, v: s.values[i] || 0 }));
-  const top = Math.max(...steps.map((p) => p.v), 1e-12), first = steps[0]?.v || 0;
-  const pc = (a, b) => (b ? num((a / b) * 100, { max: 1 }) + "%" : "\u2013");
-  const name = (p) => (p.k === null ? "(empty)" : show(p.k, model.x.col));
-  const shade = (i) => `var(--r${Math.min(4, 1 + Math.round((i * 3) / Math.max(1, steps.length - 1)))})`;
-  return html`<div class="funnel">${steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} class=${act?.i === i ? "on" : ""} onPointerMove=${(e) => setAct({ i, x: e.clientX, y: e.clientY })} onPointerLeave=${() => setAct(null)} onClick=${(e) => onPick?.({ i: p.i, s, x: e.clientX, y: e.clientY })}>
-      <span class="funnel-n"><b>${name(p)}</b>${i > 0 && html`<small>${pc(p.v, steps[i - 1].v)} of previous step</small>`}</span>
-      <span class="funnel-t"><i style=${{ width: `${(p.v / top) * 100}%`, background: shade(i) }}></i></span>
-      <span class="funnel-v"><b>${show(p.v, c, f)}</b><small>${pc(p.v, first)}</small></span>
-    </button>`)}
-    ${act && html`<${Tip} at=${act} title=${name(steps[act.i])} rows=${[{ color: shade(act.i), name: s.name, value: show(steps[act.i].v, c, f) }, { name: "of first step", value: pc(steps[act.i].v, first) }]} />`}
-  </div>`;
-}
-
 /** Sebaran titik. Warna paling banyak tiga kelompok supaya tetap terbedakan. */
 export function Scatter({ res, pick, opts, onPick }) {
   const [box, { w, h }] = useSize();
@@ -649,48 +699,59 @@ function fitted(full, short, size, w) {
   return { text, size: w && wide(text) > w - 4 ? Math.max(15, (size * (w - 4)) / wide(text)) : size };
 }
 
-export function BigNumber({ value, col, f = {}, label, mini }) {
+/** Kerangka kartu angka di dashboard: ikon, judul, garis kecil, lalu isinya. head dibuat oleh kartunya. */
+const Kpi = ({ head, icon, side, children, box }) => html`<div class="kpi" ref=${box}>${head(html`<span class="kpi-i"><${Icon} n=${icon} size=${17} /></span>`, side)}${children}</div>`;
+export const glyph = (type, c, icon) => icon || { money: "money", percent: "percent", score: "star" }[c?.semantic] || type;
+
+export function BigNumber({ value, col, f = {}, label, mini, head, opts = {} }) {
   const [box, { w, h }] = useSize();
   const full = value === null || value === undefined ? "\u2013" : show(value, col, f);
-  const big = fitted(full, () => (isNum(col?.ty) ? brief(value, col, f) : full), Math.max(22, Math.min(mini ? 44 : 72, h ? h * (label ? 0.42 : 0.6) : 40)), w);
-  return html`<div class="big" ref=${box} title=${full}><span class="big-n" style=${{ fontSize: `${big.size}px` }}>${big.text}</span>${label && html`<span class="big-l">${label}</span>`}</div>`;
+  const big = fitted(full, () => (isNum(col?.ty) ? brief(value, col, f) : full), head ? 28 : Math.max(22, Math.min(mini ? 44 : 72, h ? h * (label ? 0.42 : 0.6) : 40)), w);
+  const text = html`<span class="big-n" title=${full} style=${{ fontSize: `${big.size}px` }}>${big.text}</span>`;
+  if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("number", col, opts.icon)}><div class="kpi-n">${text}</div><//>`;
+  return html`<div class="big" ref=${box}>${text}${label && html`<span class="big-l">${label}</span>`}</div>`;
 }
 
 /** Nilai terakhir dibanding sebelumnya, dengan garis kecil kalau datanya cukup. */
-export function Trend({ res, pick, opts, mini }) {
+export function Trend({ res, pick, opts, mini, head }) {
   const { cols, rows } = res, xc = cols[pick.x], yc = cols[pick.ys[0]], f = opts.formats?.[yc.name] || {};
   const [box, { w, h }] = useSize();
   const pts = rows.filter((r) => r[pick.x] !== null).map((r) => ({ k: r[pick.x], v: r[pick.ys[0]] === null ? null : Number(r[pick.ys[0]]) })).sort((a, b) => byValue(a.k, b.k));
   const now = pts[pts.length - 1], old = pts[pts.length - 2];
-  if (!now) return html`<${BigNumber} value=${null} col=${yc} />`;
+  if (!now) return html`<${BigNumber} value=${null} col=${yc} head=${head} opts=${opts} />`;
   const diff = old && old.v !== null && now.v !== null ? now.v - old.v : null;
   const pc = diff !== null && old.v ? diff / Math.abs(old.v) : null;
-  const dir = !diff ? "flat" : diff > 0 ? "up" : "down";
-  const partial = running(now.k, xc.bucket);
-  const good = !diff || partial ? "flat" : (diff > 0) === ((opts.good || "up") === "up") ? "good" : "bad";
+  const partial = running(now.k, xc.bucket), good = partial ? "flat" : verdict(diff, opts.good), hue = color(opts.slots?.get("m:" + yc.name) ?? 0);
   const u = xc.bucket, when = (k) => (u ? (u.includes("_of_") ? part(k, u) : date(k, u)) : show(k, xc));
-  const full = show(now.v, yc, f), big = fitted(full, () => brief(now.v, yc, f), Math.max(20, Math.min(mini ? 34 : 64, h * 0.34 || 30)), w);
-  const spark = pts.length > 2 && h > 130;
-  const sv = pts.map((p) => p.v).filter((v) => v !== null), lo = Math.min(...sv), hi = Math.max(...sv), sh = Math.min(64, h * 0.25);
-  const P = (p, i) => `${i ? "L" : "M"}${(4 + (i / (pts.length - 1)) * (w - 12)).toFixed(1)} ${(4 + (1 - ((p.v ?? lo) - lo) / (hi - lo || 1)) * (sh - 8)).toFixed(1)}`;
-  return html`<div class="trend" ref=${box}>
-    <span class="trend-w">${when(now.k)}${partial ? ", in progress" : ""}</span>
-    <span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>
-    ${old && html`<span class=${cls("delta", good)}>${dir !== "flat" && html`<${Icon} n=${dir === "up" ? "arrowUp" : "arrowDown"} size=${13} />`}<b>${pc !== null ? num(Math.abs(pc) * 100, { max: 1 }) + "%" : diff ? show(Math.abs(diff), yc, f) : "Same"}</b>
-      <span>${dir === "flat" ? "as" : "vs"} ${when(old.k)}: ${brief(old.v, yc, f) || "\u2013"}</span></span>`}
-    ${spark && html`<svg width=${w} height=${sh} aria-hidden="true" class="spark"><path d=${pts.map(P).join("")} /><circle cx=${w - 8} cy=${4 + (1 - ((now.v ?? lo) - lo) / (hi - lo || 1)) * (sh - 8)} r="4" /></svg>`}
+  const full = show(now.v, yc, f), big = fitted(full, () => brief(now.v, yc, f), head ? 28 : Math.max(20, Math.min(mini ? 34 : 64, h * 0.34 || 30)), w);
+  const sv = pts.map((p) => p.v).filter((v) => v !== null), lo = Math.min(...sv), hi = Math.max(...sv);
+  /** Garis kecil selebar W setinggi H. Titik akhirnya ditandai karena itulah angka yang sedang dibaca. */
+  const spark = (W, H, r) => {
+    const at = (p, i) => [r + 1 + (i / (pts.length - 1)) * (W - r * 2 - 2), r + 1 + (1 - (p.v - lo) / (hi - lo || 1)) * (H - r * 2 - 2)];
+    const dots = pts.map((p, i) => (p.v === null ? null : at(p, i))).filter(Boolean), end = dots[dots.length - 1];
+    return html`<path d=${dots.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join("")} stroke=${hue} /><circle cx=${end[0]} cy=${end[1]} r=${r} fill=${hue} />`;
+  };
+  const pill = old && html`<${Pill} diff=${diff} good=${good}>${pc !== null ? grew(pc) : diff ? show(Math.abs(diff), yc, f) : "Same"}<//>`;
+  const text = html`<span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>`;
+  const than = html`<span class="than">${when(now.k)}${partial ? ", so far" : ""}${old && old.v !== null ? `, was ${show(old.v, yc, f).length > 12 ? brief(old.v, yc, f) : show(old.v, yc, f)} ${{ month: "in", quarter: "in", year: "in", day: "on" }[u] || "for"} ${when(old.k)}` : ""}</span>`;
+  if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("trend", yc, opts.icon)} side=${sv.length > 2 && html`<svg width="93" height="32" viewBox="0 0 93 32" preserveAspectRatio="xMaxYMid slice" role="img" aria-label=${`From ${when(pts[0].k)} to ${when(now.k)}`} class="spark side">${spark(93, 32, 3.5)}</svg>`}>
+    <div class="kpi-n">${text}${pill}</div>${than}<//>`;
+  const sh = Math.min(120, h * 0.32);
+  return html`<div class="trend" ref=${box}><div class="kpi-n">${text}${pill}</div>${than}
+    ${sv.length > 2 && h > 130 && html`<svg width=${w} height=${sh} aria-hidden="true" class="spark">${spark(w, sh, 4)}</svg>`}
   </div>`;
 }
 
 /** Satu nilai terhadap batas atasnya. */
-export function Meter({ value, col, f = {}, opts, mini }) {
+export function Meter({ value, col, f = {}, opts, mini, head }) {
   const lo = Number(opts.min ?? 0), hi = Number(opts.max ?? 100), v = value === null || value === undefined ? null : Number(value);
   const p = v === null ? 0 : Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1)));
   const [box, { w, h }] = useSize();
-  const full = v === null ? "\u2013" : show(value, col, f), big = fitted(full, () => brief(value, col, f), Math.max(20, Math.min(mini ? 34 : 64, h * 0.36 || 30)), w);
-  return html`<div class="meter" ref=${box}>
-    <span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>
-    <div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label}><i style=${{ width: `${p * 100}%` }}></i></div>
-    <div class="meter-l"><span>${show(lo, col, f)}</span><span>${opts.label || ""}</span><span>${show(hi, col, f)}</span></div>
-  </div>`;
+  const full = v === null ? "\u2013" : show(value, col, f), big = fitted(full, () => brief(value, col, f), head ? 28 : Math.max(20, Math.min(mini ? 34 : 64, h * 0.36 || 30)), w);
+  const hue = color(opts.slots?.get("m:" + col?.name) ?? 0), text = html`<span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>`;
+  const bar = html`
+    <div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label} style=${{ background: tint(hue, 20) }}><i style=${{ width: `${p * 100}%`, background: hue }}></i></div>
+    <div class="meter-l"><span>${show(lo, col, f)}</span><span>${opts.label || ""}</span><span>${show(hi, col, f)}</span></div>`;
+  if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("gauge", col, opts.icon)}><div class="kpi-n">${text}</div>${bar}<//>`;
+  return html`<div class="meter" ref=${box}>${text}${bar}</div>`;
 }

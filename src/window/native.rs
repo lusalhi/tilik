@@ -44,7 +44,7 @@ fn webview(win: &Rc<Window>, ctx: &mut WebContext, plan: Rc<Plan>) -> Result<Web
     WebViewBuilder::new_with_web_context(ctx)
         .with_url(plan.start())
         // Warna dasar halaman, supaya jendela tidak berkedip putih.
-        .with_background_color(if dark { (20, 22, 24, 255) } else { (243, 245, 246, 255) })
+        .with_background_color(if dark { (20, 22, 24, 255) } else { (255, 255, 255, 255) })
         .with_devtools(cfg!(debug_assertions))
         .with_clipboard(true)
         .with_hotkeys_zoom(false)
