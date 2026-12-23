@@ -7,9 +7,9 @@
 
 <br>
 
-**Look at your data on your own computer.**
+**Local data analytics, built in Rust.**
 
-An open source analytics app. Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard.
+Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik is open source and runs on your own computer.
 
 [![License: MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-4355c9)](#license)
 ![Windows, macOS and Linux](https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-17191c)
