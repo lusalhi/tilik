@@ -737,7 +737,8 @@ fn all<T>(c: &Connection, sql: &str, f: impl Fn(&mut Row) -> Result<T, Error>) -
 /// Syarat untuk tabel yang bukan bawaan Oracle.
 ///
 /// Penandanya baru ada sejak versi 12. Di versi 11 pemilik bawaannya disebut satu per satu, dan tabel bawaan di akun
-/// SYSTEM dikenali dari namanya, karena akun itu juga dipakai orang untuk menyimpan tabelnya sendiri.
+/// SYSTEM dikenali dari namanya, karena akun itu juga dipakai orang untuk menyimpan tabelnya sendiri. Namanya dicocokkan
+/// seketat mungkin, supaya tabel orang seperti SALES$ atau MVIEW_SALES tetap tampil.
 fn not_built_in(major: usize) -> &'static str {
     if major >= 12 {
         return "o.oracle_maintained = 'N'";
@@ -745,7 +746,7 @@ fn not_built_in(major: usize) -> &'static str {
     "o.owner NOT IN ('ANONYMOUS', 'APEX_PUBLIC_USER', 'APPQOSSYS', 'CTXSYS', 'DBSNMP', 'DIP', 'DMSYS', 'DVF', 'DVSYS', 'EXFSYS', 'LBACSYS', 'MDDATA', 'MDSYS', 'MGMT_VIEW', 'OLAPSYS',
              'ORACLE_OCM', 'ORDDATA', 'ORDPLUGINS', 'ORDSYS', 'OUTLN', 'OWBSYS', 'OWBSYS_AUDIT', 'SI_INFORMTN_SCHEMA', 'SPATIAL_CSW_ADMIN_USR', 'SPATIAL_WFS_ADMIN_USR', 'SYS', 'SYSMAN',
              'TSMSYS', 'WKPROXY', 'WKSYS', 'WK_TEST', 'WMSYS', 'XDB', 'XS$NULL')
-           AND NOT (o.owner = 'SYSTEM' AND (o.object_name LIKE '%$%' OR o.object_name LIKE 'LOGMNR%' OR o.object_name LIKE 'MVIEW\\_%' ESCAPE '\\' OR o.object_name IN ('HELP', 'PRODUCT_PRIVS', 'SQLPLUS_PRODUCT_PROFILE')))"
+           AND NOT (o.owner = 'SYSTEM' AND REGEXP_LIKE(o.object_name, '^(AQ\\$|DEF\\$_|LOGMNR|LOGSTDBY\\$|MVIEW\\$_|REPCAT\\$_)|^(HELP|OL\\$(HINTS|NODES)?|PRODUCT_PRIVS|SQLPLUS_PRODUCT_PROFILE|MVIEW_(EVALUATIONS|EXCEPTIONS|FILTER|FILTERINSTANCE|LOG|RECOMMENDATIONS|WORKLOAD))$', 'c'))"
 }
 
 fn catalog(c: &Connection) -> Res<Vec<RawTable>> {
