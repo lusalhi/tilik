@@ -33,12 +33,16 @@ export function Editor({ value, dialect, schema, onChange, onRun, handle, readOn
   return html`<div class="editor" ref=${box}></div>`;
 }
 
+// Kata yang tidak boleh dipakai sebagai nama di Oracle kecuali di dalam tanda kutip.
+const TAKEN = new Set("access add all alter and any as asc audit between by char check cluster column comment compress connect create current date decimal default delete desc distinct drop else exclusive exists file float for from grant group having identified immediate in increment index initial insert integer intersect into is level like lock long maxextents minus mlslabel mode modify noaudit nocompress not nowait null number of offline on online option or order pctfree prior public raw rename resource revoke row rowid rownum rows select session set share size smallint start successful synonym sysdate table then to trigger uid union unique update user validate values varchar varchar2 view whenever where with".split(" "));
+// Oracle membaca nama tanpa tanda kutip sebagai huruf besar, jadi `ORDERS` bisa ditulis `orders`.
+const plain = (engine, n) => (engine === "oracle" ? /^[A-Z][A-Z0-9_$#]*$/.test(n) && !TAKEN.has(n.toLowerCase()) : /^[a-z_][a-z0-9_]*$/.test(n) || (engine !== "postgres" && /^\w+$/.test(n)));
+const quote = (engine, n) => (plain(engine, n) ? (engine === "oracle" ? n.toLowerCase() : n) : engine === "mysql" ? "`" + n.replace(/`/g, "``") + "`" : '"' + n.replace(/"/g, '""') + '"');
 export const dialectSchema = (S) => {
-  const out = {};
-  for (const t of S?.tables || []) (t.schema && t.schema !== "public" ? (out[t.schema] ||= {}) : out)[t.name] = t.fields.map((f) => ({ label: f.name, detail: f.db_type.toLowerCase(), type: "property" }));
+  const out = {}, e = S?.source.engine, key = (n) => (e === "oracle" && plain(e, n) ? n.toLowerCase() : n);
+  for (const t of S?.tables || []) (t.schema && t.schema !== "public" ? (out[key(t.schema)] ||= {}) : out)[key(t.name)] = t.fields.map((f) => ({ label: key(f.name), detail: f.db_type.toLowerCase(), type: "property", apply: quote(e, f.name) }));
   return out;
 };
-const quote = (engine, n) => (/^[a-z_][a-z0-9_]*$/.test(n) || (engine !== "postgres" && /^\w+$/.test(n)) ? n : engine === "mysql" ? "`" + n.replace(/`/g, "``") + "`" : '"' + n.replace(/"/g, '""') + '"');
 
 /** Daftar tabel dan kolom yang bisa diklik untuk disisipkan. */
 export function SchemaTree({ S, insert }) {

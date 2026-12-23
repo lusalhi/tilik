@@ -1,6 +1,6 @@
 //! Baca struktur database, kenali isi kolomnya, dan simpan sebagai metadata.
-use crate::drivers::{Engine, Job, RawTable, collect, refine};
-use crate::query::sql::Dialect;
+use crate::drivers::{Engine, Job, RawTable, collect, oracle, refine};
+use crate::query::sql::{Dialect, Sql, Use};
 use crate::store::Store;
 use crate::types::{Fail, Res, Stats, Table, Ty};
 use rusqlite::{OptionalExtension, params};
@@ -48,6 +48,11 @@ pub fn humanize(name: &str) -> String {
         })
         .collect();
     if out.is_empty() { name.to_string() } else { out.join(" ") }
+}
+
+/// Nama di Oracle biasanya huruf besar semua. `ORDER_ITEMS` menjadi "Order Items".
+fn calm(name: &str) -> String {
+    if name.chars().any(char::is_lowercase) { humanize(name) } else { humanize(&name.to_lowercase()) }
 }
 
 /// Tebak arti kolom dari nama dan isinya, dalam bahasa Inggris maupun Indonesia.
@@ -156,7 +161,8 @@ pub fn measure(vals: &[&Value], ty: Ty) -> Stats {
 }
 
 /// Gabungkan struktur terbaru ke metadata tanpa menimpa suntingan pengguna.
-fn merge(store: &Store, source: i64, raw: &[RawTable]) -> Res<()> {
+fn merge(store: &Store, source: i64, d: Dialect, raw: &[RawTable]) -> Res<()> {
+    let label_of = if d == Dialect::Oracle { calm } else { humanize };
     {
         let mut c = store.conn();
         let t = c.transaction()?;
@@ -172,7 +178,7 @@ fn merge(store: &Store, source: i64, raw: &[RawTable]) -> Res<()> {
             let old: Option<(i64, String)> = t
                 .query_row("SELECT id, edited FROM tbl WHERE source_id = ?1 AND COALESCE(schema, '') = ?2 AND name = ?3", params![source, sch, r.name], |x| Ok((x.get(0)?, x.get(1)?)))
                 .optional()?;
-            let label = if single || matches!(sch.as_str(), "" | "public") { humanize(&r.name) } else { format!("{} ({sch})", humanize(&r.name)) };
+            let label = if single || matches!(sch.as_str(), "" | "public") { label_of(&r.name) } else { format!("{} ({sch})", label_of(&r.name)) };
             let tid = match old {
                 Some((id, ed)) => {
                     t.execute("UPDATE tbl SET gone = 0, kind = ?2, row_count = COALESCE(?3, row_count) WHERE id = ?1", params![id, r.kind, r.rows])?;
@@ -210,7 +216,7 @@ fn merge(store: &Store, source: i64, raw: &[RawTable]) -> Res<()> {
                     None => {
                         t.execute(
                             "INSERT INTO field(table_id, name, label, description, ty, db_type, semantic, pos) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                            params![tid, f.name, humanize(&f.name), f.description, ty.as_str(), f.db_type, sem, pos as i64],
+                            params![tid, f.name, label_of(&f.name), f.description, ty.as_str(), f.db_type, sem, pos as i64],
                         )?;
                         t.last_insert_rowid()
                     }
@@ -296,8 +302,9 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
     if wanted.is_empty() {
         return Ok(());
     }
-    let list: Vec<String> = wanted.iter().map(|f| d.ident(&f.name)).collect();
-    let got = collect(e.clone(), job(format!("SELECT {} FROM {from} LIMIT {SAMPLE}", list.join(", ")), SAMPLE, 30)).await?;
+    let col = |name: &str, db_type: &str, how: Use| d.shape(&Sql::raw(d.ident(name)), db_type, how).inline(d);
+    let list: Vec<String> = wanted.iter().map(|f| col(&f.name, &f.db_type, Use::Show)).collect();
+    let got = collect(e.clone(), job(format!("SELECT {} FROM {from} {}", list.join(", "), d.first_rows(SAMPLE as u64)), SAMPLE, 30)).await?;
 
     let whole = got.rows.len() < SAMPLE;
     let mut count = whole.then_some(got.rows.len() as i64);
@@ -308,6 +315,7 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
     struct Plan {
         id: i64,
         name: String,
+        db_type: String,
         ty: Ty,
         coerce: Option<String>,
         stats: Stats,
@@ -333,11 +341,18 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
                 ty = real;
             }
         }
+        if d == Dialect::Oracle {
+            ty = match f.db_type.as_str() {
+                "NUMBER" => oracle::settle(Ty::Float, vals.iter().copied()),
+                "DATE" => oracle::settle(Ty::Datetime, vals.iter().copied()),
+                _ => ty,
+            };
+        }
         if ty == Ty::Unknown {
             ty = Ty::Text;
         }
         let texts = vals.iter().filter_map(|v| v.as_str()).filter(|s| !s.is_empty()).take(200).map(String::from).collect();
-        plan.push(Plan { id: f.id, name: f.name.clone(), ty, coerce, stats: measure(&vals, ty), texts });
+        plan.push(Plan { id: f.id, name: f.name.clone(), db_type: f.db_type.clone(), ty, coerce, stats: measure(&vals, ty), texts });
     }
 
     // Rentang pasti dari seluruh tabel, kalau sampelnya belum mencakup semuanya.
@@ -347,7 +362,7 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
             let cols: Vec<String> = span
                 .iter()
                 .map(|i| {
-                    let c = d.ident(&plan[*i].name);
+                    let c = col(&plan[*i].name, &plan[*i].db_type, Use::Key);
                     format!("MIN({c}), MAX({c})")
                 })
                 .collect();
@@ -365,7 +380,7 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
     let mut c = store.conn();
     let tx = c.transaction()?;
     tx.execute("UPDATE tbl SET row_count = COALESCE(?2, row_count) WHERE id = ?1", params![t.id, count])?;
-    for Plan { id, name, ty, coerce, stats: st, texts } in plan {
+    for Plan { id, name, ty, coerce, stats: st, texts, .. } in plan {
         let (ed, sem): (String, Option<String>) = tx.query_row("SELECT edited, semantic FROM field WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let kept = |k: &str| ed.split(',').any(|e| e == k);
         if !kept("ty") {
@@ -396,10 +411,10 @@ pub async fn run(store: &Store, e: Arc<Engine>, source: i64, tz: chrono_tz::Tz) 
         store.source_version(source, &e.ping().await?)?;
         let raw = e.describe().await?;
         if raw.is_empty() && src.kind == "user" {
-            merge(store, source, &raw)?;
+            merge(store, source, src.engine, &raw)?;
             return Err(Fail::new("Connected, but this account can't read any tables."));
         }
-        merge(store, source, &raw)?;
+        merge(store, source, src.engine, &raw)?;
         let meta = store.meta();
         let mut tables: Vec<Arc<Table>> = meta.tables.values().filter(|t| t.db_id == source).cloned().collect();
         tables.sort_by_key(|t| t.id);
@@ -433,6 +448,8 @@ mod tests {
         assert_eq!(humanize("id"), "ID");
         assert_eq!(humanize("__"), "__");
         assert_eq!(humanize("harga beli (Rp)"), "Harga beli (Rp)");
+        assert_eq!(calm("ORDER_ITEMS"), "Order Items");
+        assert_eq!(calm("orderItems"), "Order Items");
     }
 
     #[test]

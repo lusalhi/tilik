@@ -309,6 +309,24 @@ pub struct Env<'a> {
     pub col: &'a mut dyn FnMut(&str) -> Res<(Sql, Ty)>,
 }
 
+/// Terjemahkan rumus yang hasilnya dipakai sebagai nilai.
+fn value(e: &E, env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
+    let (s, t) = compile(e, env, agg)?;
+    Ok((env.d.value(s), t))
+}
+
+/// Terjemahkan rumus yang hasilnya dipakai sebagai syarat.
+fn check(e: &E, env: &mut Env, agg: bool) -> Res<Sql> {
+    let s = compile(e, env, agg)?.0;
+    Ok(env.d.check(s))
+}
+
+/// Tandai SQL sebagai syarat.
+fn test(mut s: Sql) -> (Sql, Ty) {
+    s.test = true;
+    (s, Ty::Bool)
+}
+
 /// Terjemahkan rumus menjadi SQL. `agg` menandakan rumus hitungan, yang kolomnya
 /// wajib berada di dalam fungsi seperti sum() atau count().
 pub fn compile(e: &E, env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
@@ -330,21 +348,27 @@ pub fn compile(e: &E, env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
             (o, t)
         }
         E::Not(x) => {
-            let (s, _) = compile(x, env, agg)?;
             let mut o = Sql::raw("NOT (");
-            o.sql(&s).add(")");
-            (o, Ty::Bool)
+            o.sql(&check(x, env, agg)?).add(")");
+            test(o)
         }
         E::Bin(op, a, b) => {
             // Perbandingan dengan null memakai IS NULL, seperti yang diharapkan orang.
-            if matches!(*op, "=" | "<>") && (**b == E::Null || **a == E::Null) {
-                let x = if **b == E::Null { a } else { b };
+            // Di Oracle teks kosong sama dengan null.
+            let blank = |e: &E| *e == E::Null || (env.d == Dialect::Oracle && matches!(e, E::Str(s) if s.is_empty()));
+            if matches!(*op, "=" | "<>") && (blank(b) || blank(a)) {
+                let x = if blank(b) { a } else { b };
                 let mut o = Sql::raw("(");
-                o.sql(&compile(x, env, agg)?.0).add(if *op == "=" { " IS NULL)" } else { " IS NOT NULL)" });
-                return Ok((o, Ty::Bool));
+                o.sql(&value(x, env, agg)?.0).add(if *op == "=" { " IS NULL)" } else { " IS NOT NULL)" });
+                return Ok(test(o));
             }
-            let (sa, ta) = compile(a, env, agg)?;
-            let (sb, tb) = compile(b, env, agg)?;
+            if matches!(*op, "AND" | "OR") {
+                let mut o = Sql::raw("(");
+                o.sql(&check(a, env, agg)?).add(&format!(" {op} ")).sql(&check(b, env, agg)?).add(")");
+                return Ok(test(o));
+            }
+            let (sa, ta) = value(a, env, agg)?;
+            let (sb, tb) = value(b, env, agg)?;
             let mut o = Sql::raw("(");
             let ty = match *op {
                 "/" => {
@@ -354,6 +378,8 @@ pub fn compile(e: &E, env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
                 "%" => {
                     if env.d == Dialect::Postgres {
                         o.add("MOD(CAST(").sql(&sa).add(" AS NUMERIC), NULLIF(CAST(").sql(&sb).add(" AS NUMERIC), 0))");
+                    } else if env.d == Dialect::Oracle {
+                        o.add("MOD(").sql(&sa).add(", NULLIF(").sql(&sb).add(", 0))");
                     } else {
                         o.sql(&sa).add(" % NULLIF(").sql(&sb).add(", 0)");
                     }
@@ -370,11 +396,12 @@ pub fn compile(e: &E, env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
                     if ta == Ty::Int && tb == Ty::Int { Ty::Int } else { Ty::Float }
                 }
                 _ => {
-                    o.sql(&sa).add(&format!(" {op} ")).sql(&sb);
+                    o.sql(&env.d.short(&sa, ta)).add(&format!(" {op} ")).sql(&env.d.short(&sb, tb));
                     Ty::Bool
                 }
             };
             o.add(")");
+            o.test = ty == Ty::Bool;
             (o, ty)
         }
         E::Call(name, args) => return call(name, args, env, agg),
@@ -430,7 +457,7 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
             return Err(Fail::new(format!("{name}() can only be used in Summarize, not on single rows.")));
         }
         let mut o = Sql::new();
-        let mut inner = |i: usize| compile(&args[i], env, false);
+        let mut inner = |i: usize| value(&args[i], env, false);
         let ty = match name {
             "count" => {
                 want(0, 1)?;
@@ -443,18 +470,18 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
             }
             "countif" => {
                 want(1, 1)?;
-                o.add("COUNT(CASE WHEN ").sql(&inner(0)?.0).add(" THEN 1 END)");
+                o.add("COUNT(CASE WHEN ").sql(&check(&args[0], env, false)?).add(" THEN 1 END)");
                 Ty::Int
             }
             "sumif" => {
                 want(2, 2)?;
                 let (x, t) = inner(0)?;
-                o.add("SUM(CASE WHEN ").sql(&inner(1)?.0).add(" THEN ").sql(&x).add(" END)");
+                o.add("SUM(CASE WHEN ").sql(&check(&args[1], env, false)?).add(" THEN ").sql(&x).add(" END)");
                 t
             }
             "share" => {
                 want(1, 1)?;
-                o.add("AVG(CASE WHEN ").sql(&inner(0)?.0).add(" THEN 1.0 ELSE 0.0 END)");
+                o.add("AVG(CASE WHEN ").sql(&check(&args[0], env, false)?).add(" THEN 1.0 ELSE 0.0 END)");
                 Ty::Float
             }
             _ => {
@@ -472,14 +499,22 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
         if lazy_units && i + 1 == n && matches!(x, E::Str(_)) && i > 0 {
             break;
         }
-        a.push(compile(x, env, agg)?);
+        // Syarat di if() dan case() ada di urutan ganjil, kecuali nilai terakhir.
+        let is_check = matches!(name, "if" | "case") && i % 2 == 0 && i + 1 < n;
+        a.push(if is_check { (check(x, env, agg)?, Ty::Bool) } else { value(x, env, agg)? });
     }
     let f1 = |f: &str, x: &Sql| {
         let mut o = Sql::raw(format!("{f}("));
         o.sql(x).add(")");
         o
     };
-    let text = |x: &Sql| if d.strict() { d.to_text(x) } else { x.clone() };
+    let key = |x: &(Sql, Ty)| d.short(&x.0, x.1);
+    // CLOB tidak bisa dicampur dengan teks biasa dalam satu pilihan, jadi semuanya disamakan.
+    let alike = |x: &[&(Sql, Ty)]| -> Vec<Sql> {
+        let long = x.iter().any(|x| x.0.long && x.1 == Ty::Text);
+        x.iter().map(|x| if long && x.1 == Ty::Text { f1("TO_CLOB", &x.0) } else { x.0.clone() }).collect()
+    };
+    let text = |x: &(Sql, Ty)| if d.strict() { d.to_text(&x.0, x.1) } else { x.0.clone() };
 
     Ok(match name {
         "abs" => {
@@ -509,6 +544,11 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
         "sqrt" | "exp" | "ln" | "log" => {
             want(1, 1)?;
             let f = match (name, d) {
+                ("log", Dialect::Oracle) => {
+                    let mut o = Sql::raw("LOG(10, ");
+                    o.sql(&a[0].0).add(")");
+                    return Ok((o, Ty::Float));
+                }
                 ("log", Dialect::Postgres) => "LOG",
                 ("log", _) => "LOG10",
                 ("ln", _) => "LN",
@@ -537,33 +577,34 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
         }
         "concat" => {
             want(1, 50)?;
-            let mut o = Sql::new();
-            if d == Dialect::Sqlite {
-                o.add("(");
-            } else {
-                o.add("CONCAT(");
-            }
-            for (i, (x, _)) in a.iter().enumerate() {
+            // CONCAT di Oracle hanya menerima dua teks. Null di sana sudah dianggap teks kosong.
+            let pipes = matches!(d, Dialect::Sqlite | Dialect::Oracle);
+            let mut o = Sql::raw(if pipes { "(" } else { "CONCAT(" });
+            for (i, (x, t)) in a.iter().enumerate() {
                 if i > 0 {
-                    o.add(if d == Dialect::Sqlite { " || " } else { ", " });
+                    o.add(if pipes { " || " } else { ", " });
                 }
-                o.add("COALESCE(").sql(&d.to_text(x)).add(", '')");
+                if d == Dialect::Oracle {
+                    o.sql(&d.to_text(x, *t));
+                } else {
+                    o.add("COALESCE(").sql(&d.to_text(x, *t)).add(", '')");
+                }
             }
             o.add(")");
             (o, Ty::Text)
         }
         "upper" | "lower" | "trim" | "ltrim" | "rtrim" => {
             want(1, 1)?;
-            (f1(&name.to_uppercase(), &text(&a[0].0)), Ty::Text)
+            (f1(&name.to_uppercase(), &text(&a[0])), Ty::Text)
         }
         "length" => {
             want(1, 1)?;
-            (f1(if d == Dialect::Mysql { "CHAR_LENGTH" } else { "LENGTH" }, &text(&a[0].0)), Ty::Int)
+            (f1(if d == Dialect::Mysql { "CHAR_LENGTH" } else { "LENGTH" }, &text(&a[0])), Ty::Int)
         }
         "substring" => {
             want(2, 3)?;
             let mut o = Sql::raw("SUBSTR(");
-            o.sql(&text(&a[0].0)).add(", ").sql(&a[1].0);
+            o.sql(&text(&a[0])).add(", ").sql(&a[1].0);
             if n == 3 {
                 o.add(", ").sql(&a[2].0);
             }
@@ -574,11 +615,13 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
             want(2, 2)?;
             let mut o = Sql::new();
             match (d, name) {
-                (Dialect::Sqlite, "left") => o.add("SUBSTR(").sql(&a[0].0).add(", 1, ").sql(&a[1].0).add(")"),
+                (Dialect::Sqlite | Dialect::Oracle, "left") => o.add("SUBSTR(").sql(&a[0].0).add(", 1, ").sql(&a[1].0).add(")"),
                 (Dialect::Sqlite, _) => o.add("SUBSTR(").sql(&a[0].0).add(", -(").sql(&a[1].0).add("))"),
+                // Posisi negatif yang melebihi panjang teks menghasilkan null di Oracle.
+                (Dialect::Oracle, _) => o.add("SUBSTR(").sql(&a[0].0).add(", GREATEST(LENGTH(").sql(&a[0].0).add(") - ").sql(&a[1].0).add(" + 1, 1))"),
                 _ => {
                     let f = name.to_uppercase();
-                    o.add(&format!("{f}(")).sql(&text(&a[0].0)).add(", ").sql(&a[1].0).add(")")
+                    o.add(&format!("{f}(")).sql(&text(&a[0])).add(", ").sql(&a[1].0).add(")")
                 }
             };
             (o, Ty::Text)
@@ -586,7 +629,7 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
         "replace" => {
             want(3, 3)?;
             let mut o = Sql::raw("REPLACE(");
-            o.sql(&text(&a[0].0)).add(", ").sql(&text(&a[1].0)).add(", ").sql(&text(&a[2].0)).add(")");
+            o.sql(&text(&a[0])).add(", ").sql(&text(&a[1])).add(", ").sql(&text(&a[2])).add(")");
             (o, Ty::Text)
         }
         "contains" | "startswith" | "endswith" => {
@@ -601,62 +644,58 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
                 _ => format!("%{k}"),
             };
             let mut o = Sql::raw("(");
-            o.sql(&d.like(&text(&a[0].0), &p, false)).add(")");
-            (o, Ty::Bool)
+            o.sql(&d.like(&text(&a[0]), &p, false)).add(")");
+            test(o)
         }
         "isnull" | "notnull" => {
             want(1, 1)?;
             let mut o = Sql::raw("(");
             o.sql(&a[0].0).add(if name == "isnull" { " IS NULL)" } else { " IS NOT NULL)" });
-            (o, Ty::Bool)
+            test(o)
         }
         "isempty" | "notempty" => {
             want(1, 1)?;
-            let x = text(&a[0].0);
+            let x = text(&a[0]);
             let mut o = Sql::raw("(");
-            if name == "isempty" {
-                o.sql(&a[0].0).add(" IS NULL OR ").sql(&x).add(" = '')");
-            } else {
-                o.sql(&a[0].0).add(" IS NOT NULL AND ").sql(&x).add(" <> '')");
-            }
-            (o, Ty::Bool)
+            o.sql(&d.blank(&a[0].0, &x, name == "isempty")).add(")");
+            test(o)
         }
         "between" => {
             want(3, 3)?;
             let mut o = Sql::raw("(");
-            o.sql(&a[0].0).add(" BETWEEN ").sql(&a[1].0).add(" AND ").sql(&a[2].0).add(")");
-            (o, Ty::Bool)
+            o.sql(&key(&a[0])).add(" BETWEEN ").sql(&key(&a[1])).add(" AND ").sql(&key(&a[2])).add(")");
+            test(o)
         }
         "in" => {
             want(2, 200)?;
             let mut o = Sql::raw("(");
-            o.sql(&a[0].0)
+            o.sql(&key(&a[0]))
                 .add(" IN (")
-                .sql(&Sql::join(&a[1..].iter().map(|x| x.0.clone()).collect::<Vec<_>>(), ", "))
+                .sql(&Sql::join(&a[1..].iter().map(key).collect::<Vec<_>>(), ", "))
                 .add("))");
-            (o, Ty::Bool)
+            test(o)
         }
         "coalesce" => {
             want(1, 50)?;
             let mut o = Sql::raw("COALESCE(");
-            o.sql(&Sql::join(&a.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), ", ")).add(")");
+            o.sql(&Sql::join(&alike(&a.iter().collect::<Vec<_>>()), ", ")).add(")");
             (o, a.iter().map(|x| x.1).find(|t| *t != Ty::Unknown).unwrap_or(Ty::Unknown))
         }
         "if" | "case" => {
             want(2, 200)?;
             let mut o = Sql::raw("CASE");
-            let mut i = 0;
-            while i + 1 < n {
-                o.add(" WHEN ").sql(&a[i].0).add(" THEN ").sql(&a[i + 1].0);
-                i += 2;
-            }
-            if i < n {
-                o.add(" ELSE ").sql(&a[i].0);
+            let at: Vec<usize> = (0..n).filter(|i| i % 2 == 1 || *i + 1 == n).collect();
+            let vals = alike(&at.iter().map(|i| &a[*i]).collect::<Vec<_>>());
+            for (i, v) in at.iter().zip(&vals) {
+                if i % 2 == 1 {
+                    o.add(" WHEN ").sql(&a[i - 1].0).add(" THEN ").sql(v);
+                } else {
+                    o.add(" ELSE ").sql(v);
+                }
             }
             o.add(" END");
-            let results = (0..n).filter(|i| i % 2 == 1 || *i + 1 == n).map(|i| a[i].1);
             let mut ty = Ty::Unknown;
-            for t in results {
+            for t in at.iter().map(|i| a[*i].1) {
                 ty = match (ty, t) {
                     (Ty::Unknown, t) => t,
                     (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => Ty::Float,
@@ -707,7 +746,9 @@ fn call(name: &str, args: &[E], env: &mut Env, agg: bool) -> Res<(Sql, Ty)> {
 }
 
 fn cast_moment(d: Dialect, v: &str, pg: &str) -> Sql {
-    if d.strict() {
+    if d == Dialect::Oracle {
+        d.moment(v)
+    } else if d.strict() {
         let mut o = Sql::raw("CAST(");
         o.val(v).add(&format!(" AS {pg})"));
         o
@@ -717,6 +758,7 @@ fn cast_moment(d: Dialect, v: &str, pg: &str) -> Sql {
 }
 
 pub fn aggregate(d: Dialect, name: &str, x: &Sql, t: Ty) -> Res<(Sql, Ty)> {
+    let x = &d.short(x, t);
     let wrap = |f: &str| {
         let mut o = Sql::raw(format!("{f}("));
         o.sql(x).add(")");
@@ -751,6 +793,7 @@ pub fn aggregate(d: Dialect, name: &str, x: &Sql, t: Ty) -> Res<(Sql, Ty)> {
                     o.sql(x).add(")");
                     (o, Ty::Float)
                 }
+                Dialect::Oracle => (wrap("MEDIAN"), Ty::Float),
                 Dialect::Mysql => return Err(Fail::new("MySQL doesn't have a median function yet.")),
             }
         }
@@ -788,6 +831,18 @@ fn date_add(d: Dialect, x: &Sql, t: Ty, n: &Sql, unit: &str) -> (Sql, Ty) {
         Dialect::Mysql => {
             o.add("DATE_ADD(").sql(x).add(", INTERVAL (").sql(&k).add(&format!(") {})", base.to_uppercase()));
         }
+        Dialect::Oracle => match base {
+            "month" | "year" => {
+                // ADD_MONTHS menggeser akhir bulan ke akhir bulan, misalnya 28 Februari menjadi 31 Maret.
+                // Database lain tetap di tanggal 28, jadi hasil yang lebih awal yang dipakai.
+                let months = if base == "year" { " * 12" } else { "" };
+                o.add("LEAST(ADD_MONTHS(").sql(x).add(", ").sql(&k).add(&format!("{months}), ADD_MONTHS(TRUNC(")).sql(x).add(", 'MM'), ").sql(&k);
+                o.add(&format!("{months}) + (")).sql(x).add(" - TRUNC(").sql(x).add(", 'MM')))");
+            }
+            _ => {
+                o.add("(").sql(x).add(" + NUMTODSINTERVAL(").sql(&k).add(&format!(", '{}'))", base.to_uppercase()));
+            }
+        },
     }
     (o, if keep_date { Ty::Date } else { Ty::Datetime })
 }
@@ -820,9 +875,12 @@ fn date_diff(d: Dialect, a: &Sql, b: &Sql, unit: &str) -> Sql {
                 Dialect::Mysql => {
                     days.add("DATEDIFF(").sql(b).add(", ").sql(a).add(")");
                 }
+                Dialect::Oracle => {
+                    days.add("(TRUNC(").sql(b).add(") - TRUNC(").sql(a).add("))");
+                }
             }
             if unit == "week" {
-                o.add("(").sql(&days).add(match d {
+                o.add(if d == Dialect::Oracle { "TRUNC(" } else { "(" }).sql(&days).add(match d {
                     Dialect::Mysql => " DIV 7)",
                     // Di DuckDB garis miring tunggal selalu menghasilkan pecahan.
                     Dialect::Duckdb => " // 7)",
@@ -846,6 +904,9 @@ fn date_diff(d: Dialect, a: &Sql, b: &Sql, unit: &str) -> Sql {
                 }
                 Dialect::Mysql => {
                     o.add(&format!("TIMESTAMPDIFF({}, ", unit.to_uppercase())).sql(a).add(", ").sql(b).add(")");
+                }
+                Dialect::Oracle => {
+                    o.add("TRUNC(ROUND((CAST(").sql(b).add(" AS DATE) - CAST(").sql(a).add(&format!(" AS DATE)) * 86400) / {secs})"));
                 }
             }
         }
@@ -907,6 +968,19 @@ mod tests {
             sql("[Total] > 5 dan tidak ([Nama] = \"x\" atau [Nama] = null)", Dialect::Sqlite, false).unwrap(),
             "((\"total\" > 5) AND NOT (((\"nama\" = 'x') OR (\"nama\" IS NULL))))"
         );
+    }
+
+    #[test]
+    fn oracle_keeps_conditions_and_values_apart() {
+        let d = Dialect::Oracle;
+        let say = |s: &str| sql(s, d, false).unwrap();
+        // Versi sebelum 23ai tidak punya tipe BOOLEAN, jadi syarat yang dipakai sebagai nilai dijadikan angka.
+        assert_eq!(say("[Total] > 5"), "(\"total\" > 5)");
+        let v = say("coalesce([Total] > 5, [Jumlah] > 1)");
+        assert!(v.contains("CASE WHEN"), "{v}");
+        assert!(!say("[Total] % 7").contains('%'));
+        assert!(!say("concat([Nama], [Total])").to_uppercase().contains("CONCAT("));
+        assert!(!say("dateadd([Waktu], 1, \"month\")").contains("INTERVAL"));
     }
 
     #[test]

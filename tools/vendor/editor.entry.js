@@ -3,10 +3,12 @@ import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLi
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput } from "@codemirror/language";
-import { sql, PostgreSQL, MySQL, SQLite } from "@codemirror/lang-sql";
+import { sql, SQLDialect, PostgreSQL, MySQL, SQLite, PLSQL } from "@codemirror/lang-sql";
 import { tags as t } from "@lezer/highlight";
 
-const DIALECT = { sqlite: SQLite, postgres: PostgreSQL, mysql: MySQL };
+// Tanda kutip ganda di Oracle menandai nama kolom, bukan teks.
+const Oracle = SQLDialect.define({ ...PLSQL.spec, doubleQuotedStrings: false });
+const DIALECT = { sqlite: SQLite, postgres: PostgreSQL, mysql: MySQL, oracle: Oracle };
 
 // Warna diambil dari variabel CSS supaya ikut tema terang dan gelap.
 const colors = HighlightStyle.define([

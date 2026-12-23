@@ -7,12 +7,16 @@ import { ColumnPicker } from "./filters.js";
 import { typeIcon, TYPE_NAME, SEMANTIC, askUrl, newQuery } from "./model.js";
 import { go } from "./router.js";
 
-export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB" };
+export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB", oracle: "Oracle" };
 /** Database yang berupa satu berkas di komputer ini. */
 const FILE = { sqlite: { ext: ".db or .sqlite", name: "store.db" }, duckdb: { ext: ".duckdb or .db", name: "store.duckdb" } };
 const kindName = (s) => (s.kind === "sample" ? "Sample data" : s.kind === "uploads" ? "Uploaded files" : ENGINE[s.engine]);
 const srcIcon = (s) => (s.kind.endsWith("uploads") ? "sheet" : "database");
-const where = (s) => (s.kind !== "user" ? null : s.spec.path || `${s.spec.host || "localhost"}/${s.spec.database || ""}`);
+// Oracle juga menerima alamat lengkap `(DESCRIPTION=...)` di kolom host. Yang ditampilkan cukup nama komputernya.
+const isFull = (h) => /^\s*\(/.test(h || "");
+const where = (s) => (s.kind !== "user" ? null : s.spec.path || (isFull(s.spec.host) ? /HOST\s*=\s*([^()\s]+)/i.exec(s.spec.host)?.[1] || null : `${s.spec.host || "localhost"}/${s.spec.database || ""}`));
+/** Isian contoh untuk tiap database yang berjalan di server. */
+const SERVER = { postgres: { port: "5432", user: "postgres" }, mysql: { port: "3306", user: "root" }, oracle: { port: "1521", user: "system" } };
 const browse = (t) => askUrl({ query: newQuery(t.db_id, { table: t.id }) }, {});
 
 /** Sumber yang sedang dibaca dicek berkala sampai selesai. */
@@ -62,14 +66,17 @@ export function SourceForm({ s, onClose }) {
   const [state, setState] = useState(null);
   const [busy, setBusy] = useState(null);
   const up = (k) => (v) => { setSpec({ ...spec, [k]: v }); setState(null); };
-  const lite = FILE[engine];
+  const lite = FILE[engine], ora = engine === "oracle", full = ora && isFull(spec.host);
+  // Oracle tidak bisa mencoba enkripsi lalu mundur sendiri, jadi pilihannya hanya dua.
+  const ssl = ora ? (spec.ssl === "verify" ? "verify" : "off") : spec.ssl || "auto";
   const body = () => {
-    const x = lite ? { path: (spec.path || "").trim() } : { host: (spec.host || "").trim(), port: spec.port ? Number(spec.port) : null, user: spec.user || "", password: spec.password || (s?.spec.has_password ? undefined : ""), database: (spec.database || "").trim(), ssl: spec.ssl || "auto", ca_path: spec.ca_path || null };
+    const x = lite ? { path: (spec.path || "").trim() } : { host: (spec.host || "").trim(), port: spec.port ? Number(spec.port) : null, user: spec.user || "", password: spec.password || (s?.has_password ? undefined : ""), database: (spec.database || "").trim(), ssl, ca_path: spec.ca_path || null };
+    if (full) { delete x.port; delete x.database; }
     for (const k of Object.keys(x)) if (x[k] === undefined || x[k] === null) delete x[k];
     const base = (lite ? x.path.split(/[\\/]/).pop().replace(/\.\w+$/, "") : x.database) || ENGINE[engine];
     return { name: name.trim() || base, engine, spec: x, id: s?.id };
   };
-  const ready = lite ? spec.path?.trim() : spec.host?.trim() && spec.database?.trim();
+  const ready = lite ? spec.path?.trim() : spec.host?.trim() && (full || spec.database?.trim());
   const test = async () => {
     setBusy("test");
     try { setState({ ok: (await post("/api/sources/test", body())).version }); } catch (e) { setState({ bad: e }); }
@@ -90,11 +97,12 @@ export function SourceForm({ s, onClose }) {
       ${!s && html`<${Seg} label="Database type" value=${engine} options=${Object.entries(ENGINE).map(([value, label]) => ({ value, label }))} onChange=${(e) => { setEngine(e); setState(null); }} />`}
       <${Field} label="Name" hint="How it appears in Tilik. Optional."><${Input} value=${name} onInput=${setName} placeholder=${lite ? "e.g. Store data" : "e.g. Production"} /><//>
       ${lite ? html`<${Field} label="File location" hint=${`Full path of a ${lite.ext} file on this computer.`}><${Input} class="input mono" autofocus value=${spec.path} onInput=${up("path")} placeholder=${(/Win/.test(navigator.platform) ? "C:\\data\\" : /Mac/.test(navigator.platform) ? "/Users/me/" : "/home/me/") + lite.name} /><//>`
-        : html`<div class="two wide-l"><${Field} label="Host"><${Input} autofocus value=${spec.host} onInput=${up("host")} placeholder="localhost" /><//><${Field} label="Port"><${Input} type="number" value=${spec.port} onInput=${up("port")} placeholder=${engine === "mysql" ? "3306" : "5432"} /><//></div>
-        <${Field} label="Database name"><${Input} value=${spec.database} onInput=${up("database")} /><//>
-        <div class="two"><${Field} label="User"><${Input} value=${spec.user} onInput=${up("user")} placeholder=${engine === "mysql" ? "root" : "postgres"} /><//><${Field} label="Password"><${Input} type="password" value=${spec.password} onInput=${up("password")} placeholder=${s?.spec.has_password ? "Unchanged" : ""} autocomplete="new-password" /><//></div>
-        <${Field} label="Encryption (TLS)"><${Select} value=${spec.ssl || "auto"} options=${[{ value: "auto", label: "Use if the server supports it" }, { value: "verify", label: "Require, and verify the certificate" }, { value: "off", label: "Don't use" }]} onChange=${up("ssl")} /><//>
-        ${spec.ssl === "verify" && html`<${Field} label="CA certificate file" hint="Leave empty if the server has a publicly trusted certificate."><${Input} class="input mono" value=${spec.ca_path} onInput=${up("ca_path")} placeholder="/path/to/ca.pem" /><//>`}
+        : html`<div class=${full ? "" : "two wide-l"}><${Field} label="Host" hint=${ora && "Or paste a full (DESCRIPTION=...) address."}><${Input} autofocus value=${spec.host} onInput=${up("host")} placeholder="localhost" /><//>${!full && html`<${Field} label="Port"><${Input} type="number" value=${spec.port} onInput=${up("port")} placeholder=${ora && ssl === "verify" ? "2484" : SERVER[engine].port} /><//>`}</div>
+        ${!full && html`<${Field} label=${ora ? "Service name" : "Database name"} hint=${ora && "A SID works too."}><${Input} value=${spec.database} onInput=${up("database")} placeholder=${ora ? "ORCLPDB1" : ""} /><//>`}
+        <div class="two"><${Field} label="User"><${Input} value=${spec.user} onInput=${up("user")} placeholder=${SERVER[engine].user} /><//><${Field} label="Password"><${Input} type="password" value=${spec.password} onInput=${up("password")} placeholder=${s?.has_password ? "Unchanged" : ""} autocomplete="new-password" /><//></div>
+        ${!full && html`<${Field} label="Encryption (TLS)"><${Select} value=${ssl} options=${[!ora && { value: "auto", label: "Use if the server supports it" }, { value: "verify", label: "Require, and verify the certificate" }, { value: "off", label: "Don't use" }].filter(Boolean)} onChange=${up("ssl")} /><//>`}
+        ${ora && (full || ssl === "verify") && html`<${Field} label="Wallet folder" hint="The folder that contains ewallet.pem. Leave empty if you don't need one."><${Input} class="input mono" value=${spec.ca_path} onInput=${up("ca_path")} placeholder="/path/to/wallet" /><//>`}
+        ${!ora && ssl === "verify" && html`<${Field} label="CA certificate file" hint="Leave empty if the server has a publicly trusted certificate."><${Input} class="input mono" value=${spec.ca_path} onInput=${up("ca_path")} placeholder="/path/to/ca.pem" /><//>`}
         <${Note} icon="lock">The password stays on this computer. It's safest to use a database account that can only read.<//>`}
       ${state?.ok && html`<${Note} icon="ok" kind="good">Connected to ${state.ok}.<//>`}${state?.bad && html`<${Problem} error=${state.bad} />`}
     </div><//>`;

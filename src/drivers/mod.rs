@@ -2,6 +2,7 @@
 //! hasilnya dialirkan sedikit demi sedikit lewat saluran.
 pub mod duck;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
 pub mod sqlite;
 
@@ -95,6 +96,7 @@ pub enum Engine {
     Duckdb(duck::Db),
     Postgres(postgres::Db),
     Mysql(mysql::Db),
+    Oracle(oracle::Db),
 }
 
 impl Engine {
@@ -104,6 +106,7 @@ impl Engine {
             Dialect::Duckdb => Engine::Duckdb(duck::Db::new(spec)),
             Dialect::Postgres => Engine::Postgres(postgres::Db::new(spec)),
             Dialect::Mysql => Engine::Mysql(mysql::Db::new(spec)),
+            Dialect::Oracle => Engine::Oracle(oracle::Db::new(spec)),
         }
     }
     async fn run(&self, job: Job, tx: Tx) -> Res<bool> {
@@ -112,6 +115,7 @@ impl Engine {
             Engine::Duckdb(d) => d.run(job, tx).await,
             Engine::Postgres(d) => d.run(job, tx).await,
             Engine::Mysql(d) => d.run(job, tx).await,
+            Engine::Oracle(d) => d.run(job, tx).await,
         }
     }
     pub async fn ping(&self) -> Res<String> {
@@ -122,6 +126,7 @@ impl Engine {
                 Engine::Duckdb(d) => d.ping().await,
                 Engine::Postgres(d) => d.ping().await,
                 Engine::Mysql(d) => d.ping().await,
+                Engine::Oracle(d) => d.ping().await,
             }
         };
         tokio::time::timeout(limit, f).await.unwrap_or_else(|_| Err(Fail::new("The database did not respond within 20 seconds. Check the address and your network.")))
@@ -132,6 +137,7 @@ impl Engine {
             Engine::Duckdb(d) => d.describe().await,
             Engine::Postgres(d) => d.describe().await,
             Engine::Mysql(d) => d.describe().await,
+            Engine::Oracle(d) => d.describe().await,
         }
     }
 }
@@ -145,7 +151,8 @@ pub fn stream(e: Arc<Engine>, job: Job) -> (Receiver<Msg>, tokio::task::JoinHand
 }
 
 pub async fn collect(e: Arc<Engine>, job: Job) -> Res<Rows> {
-    let loose = matches!(*e, Engine::Sqlite(_)) && job.hints.is_none();
+    let native = job.hints.is_none();
+    let (loose, oracle) = (native && matches!(*e, Engine::Sqlite(_)), native && matches!(*e, Engine::Oracle(_)));
     let (mut rx, h) = stream(e, job);
     let mut cols = Vec::new();
     let mut rows = Vec::new();
@@ -156,9 +163,13 @@ pub async fn collect(e: Arc<Engine>, job: Job) -> Res<Rows> {
         }
     }
     let truncated = h.await.map_err(|e| Fail::with("The query stopped unexpectedly.", e))??;
-    if loose {
+    if loose || oracle {
         for (i, c) in cols.iter_mut().enumerate() {
-            c.ty = refine(c.ty, rows.iter().map(|r: &Vec<Value>| &r[i]));
+            let vals = rows.iter().map(|r: &Vec<Value>| &r[i]);
+            c.ty = if oracle { oracle::settle(c.ty, vals) } else { refine(c.ty, vals) };
+        }
+        if oracle {
+            oracle::even(&cols, &mut rows);
         }
     }
     Ok(Rows { cols, rows, truncated })

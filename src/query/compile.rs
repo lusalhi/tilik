@@ -1,7 +1,7 @@
 //! Penyusun SQL dari kueri visual.
 use super::expr::{self, Env};
 use super::native;
-use super::sql::{Dialect, Sql, WeekStart, like_escape};
+use super::sql::{Dialect, Sql, Use, WeekStart, like_escape};
 use super::{Ask, Bin, CardDef, ColRef, Filter, Group, Query, Source, dates};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
 use chrono::NaiveDateTime;
@@ -32,6 +32,15 @@ pub struct ColX {
     pub name: String,
     pub field: Option<Field>,
     pub semantic: Option<String>,
+    /// Tipe asli kolomnya di database. Kosong kalau bukan kolom tabel langsung.
+    pub db_type: String,
+}
+
+impl ColX {
+    fn shape(&self, d: Dialect, how: Use) -> Sql {
+        let s = d.shape(&self.sql, &self.db_type, how);
+        if how == Use::Key { d.short(&s, self.ty) } else { s }
+    }
 }
 
 enum Rel {
@@ -248,9 +257,11 @@ impl<'a> Builder<'a> {
         let d = self.d();
         let mut sql = Sql::raw(format!("{}.{}", d.ident(alias), d.ident(&f.name)));
         let mut ty = f.ty;
+        let mut db_type = f.db_type.clone();
         if let Some(c) = f.coerce.as_deref().and_then(|how| d.coerce(how, &sql)) {
             sql = c;
             ty = Ty::Datetime;
+            db_type.clear();
         }
         ColX {
             sql,
@@ -262,6 +273,7 @@ impl<'a> Builder<'a> {
             name: f.name.clone(),
             field: Some(f.clone()),
             semantic: f.semantic.clone(),
+            db_type,
         }
     }
 
@@ -282,6 +294,7 @@ impl<'a> Builder<'a> {
             name: c.name.clone(),
             field: None,
             semantic: c.semantic.clone().filter(|s| !matches!(s.as_str(), "pk" | "fk")),
+            db_type: String::new(),
         })
     }
 
@@ -338,13 +351,13 @@ impl<'a> Builder<'a> {
         let out = self.expression(&c.expr, false);
         self.stack.pop();
         let (sql, ty) = out.map_err(|e| Fail { message: format!("Custom column \"{}\": {}", c.name, e.message), ..e })?;
-        Ok(ColX { sql, ty, label: c.name.clone(), name: c.name, field: None, semantic: None })
+        Ok(ColX { sql: self.d().value(sql), ty, label: c.name.clone(), name: c.name, field: None, semantic: None, db_type: String::new() })
     }
 
     fn expression(&mut self, src: &str, agg: bool) -> Res<(Sql, Ty)> {
         let e = expr::parse(src)?;
         let (d, week, now) = (self.ctx.d, self.ctx.week, self.ctx.now);
-        let mut col = |n: &str| self.by_name(n).map(|c| (c.sql, c.ty));
+        let mut col = |n: &str| self.by_name(n).map(|c| (c.shape(d, Use::Formula), c.ty));
         expr::compile(&e, &mut Env { d, week, now, col: &mut col }, agg)
     }
 
@@ -407,7 +420,7 @@ impl<'a> Builder<'a> {
             if t != Ty::Bool && t != Ty::Unknown {
                 return Err(Fail::new("A filter formula must return true or false, for example [Total] > 100."));
             }
-            return Ok(s);
+            return Ok(self.d().check(s));
         }
         let c = self.col(f.col.as_ref().ok_or_else(|| Fail::new("The filter has no column yet."))?)?;
         condition(self.ctx, &c, &f.op, &f.args)
@@ -415,6 +428,7 @@ impl<'a> Builder<'a> {
 
     fn group(&mut self, g: &Group) -> Res<(Sql, OutCol)> {
         let c = self.col(&g.col)?;
+        let key = c.shape(self.d(), Use::Key);
         let mut out = OutCol {
             name: c.name.clone(),
             label: c.label.clone(),
@@ -432,10 +446,10 @@ impl<'a> Builder<'a> {
             }
             let sql = if is_extract(b) {
                 out.ty = Ty::Int;
-                self.d().extract(b, &c.sql)
+                self.d().extract(b, &key)
             } else {
                 out.ty = if matches!(b, "minute" | "hour") { Ty::Datetime } else { Ty::Date };
-                self.d().trunc(b, &c.sql, self.ctx.week)
+                self.d().trunc(b, &key, self.ctx.week)
             }
             .ok_or_else(|| Fail::new("Unknown time grouping."))?;
             out.label = format!("{}: {}", c.label, bucket_label(b));
@@ -446,12 +460,12 @@ impl<'a> Builder<'a> {
         if let Some(bin) = &g.bin {
             let w = bin_width(bin, &c)?;
             let mut s = Sql::raw("(FLOOR(");
-            s.sql(&c.sql).add(&format!(" / {w:?}) * {w:?})"));
+            s.sql(&key).add(&format!(" / {w:?}) * {w:?})"));
             out.bin_width = Some(w);
             out.ty = Ty::Float;
             return Ok((s, out));
         }
-        Ok((c.sql, out))
+        Ok((key, out))
     }
 
     fn build(&mut self, cap: Option<u64>) -> Res<Compiled> {
@@ -497,7 +511,7 @@ impl<'a> Builder<'a> {
                     bin_width: None,
                     r: Some(ref_json(&r)),
                 };
-                select.push((c.sql, out));
+                select.push((c.shape(self.d(), Use::Show), out));
             }
         }
         if select.is_empty() {
@@ -515,7 +529,7 @@ impl<'a> Builder<'a> {
                 return Err(Fail::new("Running totals can't be filtered."));
             }
             let (s, c) = self.agg(a, &running)?;
-            let x = ColX { sql: s, ty: c.ty, label: c.label, name: c.name, field: None, semantic: None };
+            let x = ColX { sql: s, ty: c.ty, label: c.label, name: c.name, field: None, semantic: None, db_type: String::new() };
             havings.push(condition(self.ctx, &x, &h.op, &h.args)?);
         }
 
@@ -533,7 +547,7 @@ impl<'a> Builder<'a> {
                 if aggregated {
                     return Err(Fail::new("Sort by a calculation or group that is in the result."));
                 }
-                self.col(r)?.sql
+                self.col(r)?.shape(d, Use::Key)
             } else {
                 continue;
             };
@@ -554,20 +568,22 @@ impl<'a> Builder<'a> {
             })
             .collect();
         s.sql(&Sql::join(&items, ",\n  ")).add("\nFROM ");
+        // Oracle menolak kata AS di depan nama lain sebuah tabel.
+        let named = |alias: &str| format!("{}{}", if d == Dialect::Oracle { " " } else { " AS " }, d.ident(alias));
         let put = |s: &mut Sql, rel: &Rel, alias: &str| match rel {
             Rel::Table(t) => {
                 s.add(&table_sql(d, t));
                 if t.schema.as_deref().is_some_and(|x| !x.is_empty()) || alias != t.name {
-                    s.add(&format!(" AS {}", d.ident(alias)));
+                    s.add(&named(alias));
                 }
             }
             Rel::Sub { sql, .. } => {
-                s.add("(\n").sql(sql).add(&format!("\n) AS {}", d.ident(alias)));
+                s.add("(\n").sql(sql).add("\n)").add(&named(alias));
             }
         };
         put(&mut s, &self.rel, &self.alias);
         let implied = |s: &mut Sql, x: &Implied| {
-            s.add(&format!("\nLEFT JOIN {} AS {} ON ", table_sql(d, &x.table), d.ident(&x.alias))).sql(&x.on);
+            s.add(&format!("\nLEFT JOIN {}{} ON ", table_sql(d, &x.table), named(&x.alias))).sql(&x.on);
         };
         for x in self.implied.iter().filter(|x| x.join.is_none()) {
             implied(&mut s, x);
@@ -589,7 +605,7 @@ impl<'a> Builder<'a> {
             let keys: Vec<Sql> = group_sql
                 .iter()
                 .enumerate()
-                .map(|(i, g)| if g.has_binds() { Sql::raw((i + 1).to_string()) } else { g.clone() })
+                .map(|(i, g)| if g.has_binds() && d != Dialect::Oracle { Sql::raw((i + 1).to_string()) } else { g.clone() })
                 .collect();
             s.add("\nGROUP BY ").sql(&Sql::join(&keys, ", "));
         }
@@ -604,7 +620,7 @@ impl<'a> Builder<'a> {
             (l, c) => l.or(c),
         };
         if let Some(l) = limit {
-            s.add(&format!("\nLIMIT {l}"));
+            s.add("\n").add(&d.first_rows(l));
         }
         Ok(Compiled { sql: s, cols: select.into_iter().map(|x| x.1).collect() })
     }
@@ -646,7 +662,7 @@ impl<'a> Builder<'a> {
                 let src = a.expr.as_deref().unwrap_or_default();
                 let (s, t) = self.expression(src, true)?;
                 let n = a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Hitungan khusus".into());
-                (s, t, n.clone(), n)
+                (self.d().value(s), t, n.clone(), n)
             }
             "count" if a.col.is_none() => (Sql::raw("COUNT(*)"), Ty::Int, "count".into(), "Number of rows".to_string()),
             f @ ("cum_sum" | "cum_count") => {
@@ -658,7 +674,7 @@ impl<'a> Builder<'a> {
                 } else {
                     let c = self.col(a.col.as_ref().ok_or_else(|| Fail::new("Pick a column to add up."))?)?;
                     semantic = c.semantic.clone();
-                    let (s, t) = expr::aggregate(self.d(), "sum", &c.sql, c.ty)?;
+                    let (s, t) = expr::aggregate(self.d(), "sum", &c.shape(self.d(), Use::Key), c.ty)?;
                     (s, t, format!("Running total of {}", c.label))
                 };
                 let mut s = Sql::raw("SUM(");
@@ -671,7 +687,7 @@ impl<'a> Builder<'a> {
             }
             f => {
                 let c = self.col(a.col.as_ref().ok_or_else(|| Fail::new("Pick a column to calculate."))?)?;
-                let (s, t) = expr::aggregate(self.d(), f, &c.sql, c.ty)?;
+                let (s, t) = expr::aggregate(self.d(), f, &c.shape(self.d(), Use::Key), c.ty)?;
                 if !matches!(f, "count" | "distinct") {
                     semantic = c.semantic.clone().filter(|s| !matches!(s.as_str(), "pk" | "fk"));
                 }
@@ -747,12 +763,13 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
             return Ok(o);
         }
         "is_empty" | "not_empty" => {
-            let t = if c.ty == Ty::Text { x.clone() } else { d.to_text(x) };
-            if op == "is_empty" {
-                o.add("(").sql(x).add(" IS NULL OR ").sql(&t).add(" = '')");
-            } else {
-                o.add("(").sql(x).add(" IS NOT NULL AND ").sql(&t).add(" <> '')");
+            // Selain teks, isi kosong di Oracle selalu null. Tidak semua tipenya punya bentuk teks.
+            if d == Dialect::Oracle && c.ty != Ty::Text {
+                o.sql(x).add(if op == "is_empty" { " IS NULL" } else { " IS NOT NULL" });
+                return Ok(o);
             }
+            let t = if c.ty == Ty::Text { x.clone() } else { d.to_text(x, c.ty) };
+            o.add("(").sql(&d.blank(x, &t, op == "is_empty")).add(")");
             return Ok(o);
         }
         _ => {}
@@ -761,7 +778,7 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
     if c.ty.is_temporal() {
         if op == "part" {
             let part = args.first().and_then(Value::as_str).unwrap_or_default();
-            let e = d.extract(part, x).ok_or_else(|| Fail::new("Unknown part of time."))?;
+            let e = d.extract(part, &c.shape(d, Use::Key)).ok_or_else(|| Fail::new("Unknown part of time."))?;
             let vals = args.get(1).and_then(Value::as_array).cloned().unwrap_or_default();
             if vals.is_empty() {
                 return Err(Fail::new("Pick at least one value."));
@@ -789,12 +806,12 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
         let mut parts = Vec::new();
         if let Some(t) = r.from {
             let mut p = y.clone();
-            p.add(" >= ").val(dates::fmt(t));
+            p.add(" >= ").sql(&d.moment(&dates::fmt(t)));
             parts.push(p);
         }
         if let Some(t) = r.to {
             let mut p = y.clone();
-            p.add(" < ").val(dates::fmt(t));
+            p.add(" < ").sql(&d.moment(&dates::fmt(t)));
             parts.push(p);
         }
         return Ok(if parts.len() > 1 {
@@ -805,6 +822,8 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
         });
     }
 
+    // Kolom yang isinya sangat panjang tidak selalu bisa dibandingkan utuh.
+    let key = c.shape(d, Use::Key);
     let lit = |v: &Value| -> Res<Sql> {
         if c.ty.is_number() {
             return Ok(Sql::raw(number(v)?));
@@ -836,11 +855,11 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
             let neg = op == "!=";
             let mut parts = Vec::new();
             if vals.len() == 1 {
-                let mut p = x.clone();
+                let mut p = key.clone();
                 p.add(if neg { " <> " } else { " = " }).sql(&vals[0]);
                 parts.push(p);
             } else if !vals.is_empty() {
-                let mut p = x.clone();
+                let mut p = key.clone();
                 p.add(if neg { " NOT IN (" } else { " IN (" }).sql(&Sql::join(&vals, ", ")).add(")");
                 parts.push(p);
             }
@@ -862,15 +881,15 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
         }
         ">" | ">=" | "<" | "<=" => {
             let v = args.first().filter(|v| !v.is_null()).ok_or_else(|| Fail::new(format!("Enter a filter value for {}.", c.label)))?;
-            o.sql(x).add(&format!(" {op} ")).sql(&lit(v)?);
+            o.sql(&key).add(&format!(" {op} ")).sql(&lit(v)?);
         }
         "between" => {
             let a = args.first().filter(|v| !v.is_null());
             let b = args.get(1).filter(|v| !v.is_null());
             match (a, b) {
-                (Some(a), Some(b)) => o.sql(x).add(" BETWEEN ").sql(&lit(a)?).add(" AND ").sql(&lit(b)?),
-                (Some(a), None) => o.sql(x).add(" >= ").sql(&lit(a)?),
-                (None, Some(b)) => o.sql(x).add(" <= ").sql(&lit(b)?),
+                (Some(a), Some(b)) => o.sql(&key).add(" BETWEEN ").sql(&lit(a)?).add(" AND ").sql(&lit(b)?),
+                (Some(a), None) => o.sql(&key).add(" >= ").sql(&lit(a)?),
+                (None, Some(b)) => o.sql(&key).add(" <= ").sql(&lit(b)?),
                 _ => return Err(Fail::new(format!("Enter a range for {}.", c.label))),
             };
         }
@@ -884,7 +903,8 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
             if vals.is_empty() {
                 return Err(Fail::new(format!("Enter the text to find in {}.", c.label)));
             }
-            let t = if c.ty == Ty::Text { x.clone() } else { d.to_text(x) };
+            let x = c.shape(d, Use::Formula);
+            let t = if c.ty == Ty::Text { x } else { d.to_text(&x, c.ty) };
             let neg = op == "not_contains";
             let parts: Vec<Sql> = vals
                 .iter()
@@ -899,7 +919,7 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
                 })
                 .collect();
             if neg {
-                o.add("((").sql(&Sql::join(&parts, " AND ")).add(") OR ").sql(x).add(" IS NULL)");
+                o.add("((").sql(&Sql::join(&parts, " AND ")).add(") OR ").sql(&c.sql).add(" IS NULL)");
             } else if parts.len() > 1 {
                 o.add("(").sql(&Sql::join(&parts, " OR ")).add(")");
             } else {
@@ -915,17 +935,24 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
 pub fn field_condition(ctx: &Ctx, field: i64, alias: Option<&str>, op: &str, args: &[Value]) -> Res<Sql> {
     let (t, f) = ctx.meta.field(field).ok_or_else(|| Fail::not_found("The filter column"))?;
     let d = ctx.d;
+    let part = |p: &str| {
+        let bare = p.trim_matches(|c| c == '"' || c == '`');
+        // Nama yang ditulis tanpa tanda kutip dibaca Oracle sebagai huruf besar.
+        if d == Dialect::Oracle && bare == p { d.ident(&p.to_uppercase()) } else { d.ident(bare) }
+    };
     let base = match alias.filter(|a| !a.trim().is_empty()) {
-        Some(a) => a.trim().split('.').map(|p| d.ident(p.trim_matches(|c| c == '"' || c == '`'))).collect::<Vec<_>>().join("."),
+        Some(a) => a.trim().split('.').map(part).collect::<Vec<_>>().join("."),
         None => table_sql(d, t),
     };
     let mut sql = Sql::raw(format!("{base}.{}", d.ident(&f.name)));
     let mut ty = f.ty;
+    let mut db_type = f.db_type.clone();
     if let Some(c) = f.coerce.as_deref().and_then(|how| d.coerce(how, &sql)) {
         sql = c;
         ty = Ty::Datetime;
+        db_type.clear();
     }
-    condition(ctx, &ColX { sql, ty, label: f.label.clone(), name: f.name.clone(), field: None, semantic: None }, op, args)
+    condition(ctx, &ColX { sql, ty, label: f.label.clone(), name: f.name.clone(), field: None, semantic: None, db_type }, op, args)
 }
 
 /// Filter dashboard ditambahkan ke kueri tanpa mengubah aslinya.

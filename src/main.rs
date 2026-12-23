@@ -258,6 +258,9 @@ async fn serve(l: TcpListener, app: Arc<app::App>, port: u16) -> Res<()> {
 
 fn main() {
     desk::join_terminal();
+    // Driver databasenya membawa pustaka enkripsi yang berbeda, jadi yang dipakai harus ditentukan sekali di sini.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let out = args().map_err(Fail::new).and_then(start);
     if let Err(e) = out {
         eprintln!("\n  Tilik can't start: {e}\n");
