@@ -56,6 +56,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # Salinan yang mencari WebView2Loader.dll saat berjalan. Lihat catatan di dalamnya.
 [patch.crates-io]
 webview2-com-sys = { path = "vendor/webview2-com-sys" }
+oracledb = { path = "vendor/oracledb" }
 
 [build-dependencies]
 winresource = "0.1"
