@@ -125,6 +125,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
     }
     return v;
   });
+  const [arrived] = useState(values);
   const dbs = [...new Set(b.tiles.filter((t) => t.card).map((t) => cardDb(t.card)))].sort().join();
   const srcs = b.tiles.map((t) => t.card?.ask.query?.source.card || "").join();
   useEffect(() => {
@@ -198,7 +199,12 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const cancel = async () => {
     if (changed && !looking && !(await confirm({ title: "Discard changes?", text: "Your recent layout and settings changes will be lost.", yes: "Discard changes", danger: true }))) return;
     if (fresh) { unsaved.check = null; return go("/", { force: true }); }
-    if (old) return onTurn({ first: board, query });
+    if (old) {
+      // Filter yang diubah selama melihat versi lama ikut dibawa kembali. Yang lain tetap seperti sebelumnya.
+      const q = new URLSearchParams(query);
+      for (const p of b.params) if (!same(values[p.id], arrived[p.id])) q.set(p.id, JSON.stringify(values[p.id] ?? null));
+      return onTurn({ first: board, query: q });
+    }
     setDraft(null);
   };
   const star = !!library.use()?.some((x) => x.kind === "board" && x.id === board.id && x.starred);
