@@ -1,5 +1,5 @@
 // Halaman dashboard: melihat, menyaring, dan menyusun.
-import { html, memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
+import { html, memo, useSize, useState, useEffect, useLayoutEffect, useMemo, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
 import { get, post, put, schema, withCards, loadLibrary, library, tag } from "./api.js";
 import { download } from "./window.js";
 import { copyImage, picked } from "./picture.js";
@@ -265,6 +265,8 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const page = useRef(null);
   const shot = () => copyImage({ from: page.current.querySelector(":scope > .grid"), title: tab ? `${b.name} \u00b7 ${tab.text}` : b.name, note: picked(page.current), page: true });
 
+  const panel = tab && { id: "tab-page", role: "tabpanel", "aria-labelledby": `tab-${tab.id}` };
+
   if (bad) return html`<main class="page"><${Problem} error=${bad} /></main>`;
   if (!schemas) return html`<main class="page"><${Loading} /></main>`;
   const paramCol = (p) => { if (p.type === "number") return { ty: "float", ref: {}, field: null }; const x = p.field && [...schemas.values()].map((s) => s.fields.get(p.field)).find(Boolean); return x ? { ty: x.f.coerce ? "datetime" : x.f.ty, semantic: x.f.semantic, field: x.f, ref: {} } : undefined; };
@@ -297,8 +299,8 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       <${Btn} small icon="heading" onClick=${() => add({ kind: "heading", opts: { text: "Section heading" } }, 24, 1)}>Heading<//><${Btn} small icon="text" onClick=${() => add({ kind: "text", opts: { text: "" } }, 8, 4)}>Text<//>
       <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//><${Btn} small icon="tabs" onClick=${addTab}>Tab<//>
       <span class="muted">Drag a card's title to move it, or its corner to resize it.</span></div>`}
-    ${!here.length ? html`<${Empty} icon="board" title=${tab ? "This tab is empty" : "This dashboard is empty"}>${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//>`
-      : html`<${Grid} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
+    ${!here.length ? html`<div ...${panel}><${Empty} icon="board" title=${tab ? "This tab is empty" : "This dashboard is empty"}>${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//></div>`
+      : html`<${Grid} panel=${panel} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
           onDrop=${() => setDraft((d) => without(d, t.k))} onChange=${(f) => setTile(t.k, f)} />`} />`}
     ${dlg === "save" && html`<${SaveDialog} title="Save dashboard" what="dashboard" name=${b.name} description=${insight ? "" : b.description} onClose=${() => setDlg(null)} onSave=${(m) => save(m)} />`}
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
@@ -313,7 +315,17 @@ const strip = (b) => ({ name: b.name, description: b.description || null, folder
 
 /** Deretan tab di bawah judul. Saat menyusun, tab yang terbuka punya menu untuk mengubahnya. */
 function Tabs({ tabs, at, edit, naming, onOpen, onNaming, onName, onShift, onDrop }) {
-  const box = useRef(null);
+  const [box, { w }] = useSize();
+  // Sisi yang masih menyembunyikan tab dibuat memudar, supaya terlihat bahwa deretannya bisa digeser.
+  const [more, setMore] = useState("");
+  const look = () => { const e = box.current, x = e.scrollLeft; setMore(cls(x > 1 && "more-l", x < e.scrollWidth - e.clientWidth - 1 && "more-r")); };
+  useLayoutEffect(look, [w, tabs, at, edit, naming]);
+  const wheel = (e) => {
+    const from = box.current.scrollLeft;
+    if (!e.deltaY || e.shiftKey || e.ctrlKey) return;
+    box.current.scrollLeft += e.deltaY;
+    if (box.current.scrollLeft !== from) e.preventDefault();
+  };
   useEffect(() => { box.current.querySelector("[aria-selected=true], input")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [at, tabs.length]);
   const keys = (e) => {
     const i = tabs.findIndex((x) => x.id === at), to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
@@ -323,9 +335,9 @@ function Tabs({ tabs, at, edit, naming, onOpen, onNaming, onName, onShift, onDro
     onOpen(tabs[n].id);
     box.current.querySelectorAll(".tab")[n].querySelector("[role=tab]")?.focus();
   };
-  return html`<div class="tabs" role="tablist" aria-label="Tabs" ref=${box} onKeyDown=${keys}>${tabs.map((x, i) => html`<span key=${x.id} class=${cls("tab", x.id === at && "on")} role="presentation">
+  return html`<div class=${cls("tabs", more)} role="tablist" aria-label="Tabs" ref=${box} onKeyDown=${keys} onScroll=${look} onWheel=${wheel}>${tabs.map((x, i) => html`<span key=${x.id} class=${cls("tab", x.id === at && "on")} role="presentation">
     ${edit && naming === x.id ? html`<${TabName} value=${x.text} onSave=${(text) => { onNaming(null); if (text) onName(x.id, text); }} />`
-      : html`<button type="button" role="tab" aria-selected=${x.id === at} tabindex=${x.id === at ? 0 : -1} onClick=${() => onOpen(x.id)} onDblClick=${() => edit && onNaming(x.id)}>${x.text}</button>`}
+      : html`<button type="button" role="tab" id=${`tab-${x.id}`} aria-controls=${x.id === at ? "tab-page" : undefined} aria-selected=${x.id === at} tabindex=${x.id === at ? 0 : -1} onClick=${() => onOpen(x.id)} onDblClick=${() => edit && onNaming(x.id)}>${x.text}</button>`}
     ${edit && x.id === at && naming !== x.id && html`<${Menu} class="btn bare small square" icon="chevDown" label="Tab options" align="start" items=${[
       { label: "Rename", icon: "pencil", on: () => onNaming(x.id) }, { label: "Move left", icon: "chevLeft", disabled: !i, on: () => onShift(x, -1) }, { label: "Move right", icon: "chevRight", disabled: i === tabs.length - 1, on: () => onShift(x, 1) }, "-",
       { label: "Delete tab", icon: "trash", danger: true, on: () => onDrop(x) },

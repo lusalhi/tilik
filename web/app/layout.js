@@ -30,7 +30,8 @@ export function settle(tiles, hold) {
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const least = (t) => (t.kind === "heading" ? [4, 1] : t.kind === "text" ? [3, 2] : ["number", "trend", "gauge"].includes(t.card?.viz?.type) ? [4, 3] : [5, 4]);
 
-export function Grid({ tiles, edit, onLayout, render }) {
+/** `panel`: atribut tambahan untuk wadahnya. */
+export function Grid({ tiles, edit, onLayout, render, panel }) {
   const [box, { w }] = useSize();
   const [drag, setDrag] = useState(null);
   const stop = useRef(null);
@@ -96,9 +97,9 @@ export function Grid({ tiles, edit, onLayout, render }) {
   const tall = show.reduce((m, t) => Math.max(m, t.y + t.h), 0) * ROW - GAP + (edit ? ROW * 2 : 0);
   if (narrow) {
     const list = [...tiles].sort((a, b) => a.y - b.y || a.x - b.x);
-    return html`<div ref=${box} class="grid narrow">${list.map((t) => html`<div key=${t.k} class=${cls("tile", t.kind, t.w > 8 && "full")} style=${{ height: t.kind === "text" ? "auto" : (t.kind === "heading" ? 1 : Math.max(t.h, least(t)[1])) * ROW - GAP + "px" }}>${render(t, {})}</div>`)}</div>`;
+    return html`<div ref=${box} class="grid narrow" ...${panel}>${list.map((t) => html`<div key=${t.k} class=${cls("tile", t.kind, t.w > 8 && "full")} style=${{ height: t.kind === "text" ? "auto" : (t.kind === "heading" ? 1 : Math.max(t.h, least(t)[1])) * ROW - GAP + "px" }}>${render(t, {})}</div>`)}</div>`;
   }
-  return html`<div ref=${box} class=${cls("grid", edit && "edit")} style=${{ height: Math.max(0, tall) + "px", "--cw": cw + "px" }}>
+  return html`<div ref=${box} class=${cls("grid", edit && "edit")} style=${{ height: Math.max(0, tall) + "px", "--cw": cw + "px" }} ...${panel}>
     ${w > 0 && drag && (() => { const p = show.find((t) => t.k === drag.k); return html`<div class="ghost" style=${{ left: Math.round(p.x * cw) + "px", top: p.y * ROW + "px", width: wide(p) + "px", height: p.h * ROW - GAP + "px" }}></div>`; })()}
     ${w > 0 && show.map((t) => {
       const me = drag?.k === t.k, o = me && tiles.find((x) => x.k === t.k);
