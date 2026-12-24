@@ -31,6 +31,7 @@ const PORT: u16 = 7373;
 /// Cara Tilik ditampilkan.
 #[derive(Clone, Copy, PartialEq)]
 enum View {
+    #[cfg_attr(all(feature = "nsh", target_os = "linux"), allow(dead_code))]
     Window,
     #[cfg(feature = "nsh")]
     Native,
@@ -38,6 +39,12 @@ enum View {
     Nothing,
 }
 impl View {
+    /// Di Linux, mesin web memakai GTK 3 dan jendela baru memakai GTK 4. Keduanya tidak bisa hidup dalam satu program,
+    /// jadi yang memuat keduanya selalu membuka jendela baru.
+    #[cfg(all(feature = "nsh", target_os = "linux"))]
+    const FIRST: View = View::Native;
+    #[cfg(not(all(feature = "nsh", target_os = "linux")))]
+    const FIRST: View = View::Window;
     /// Tilik punya jendelanya sendiri, jadi menutupnya berarti menutup Tilik.
     fn own(self) -> bool {
         !matches!(self, View::Browser | View::Nothing)
@@ -68,7 +75,7 @@ Double-click to open it, or from a terminal:
 ";
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::Window, sample: true, detach: false };
+    let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::FIRST, sample: true, detach: false };
     let mut behind = false;
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {

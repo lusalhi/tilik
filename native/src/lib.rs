@@ -5,6 +5,7 @@ mod cells;
 mod data;
 mod drill;
 mod find;
+mod folder;
 mod format;
 mod home;
 mod kpi;

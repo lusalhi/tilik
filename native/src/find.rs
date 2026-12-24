@@ -52,7 +52,7 @@ fn library(sh: Shell) -> Vec<Found> {
             goal: match kind {
                 "board" => Goal::Here(Page::Board(x.id, Rc::default())),
                 "card" => Goal::Web(format!("/ask/{}", x.id)),
-                _ => Goal::Web(format!("/collection/{}", x.id)),
+                _ => Goal::Here(Page::Folder(Some(x.id))),
             },
         }).collect::<Vec<_>>()
     };
@@ -75,7 +75,11 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         tables.set(Rc::new(out));
     });
     let shown = computed(move || {
-        let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: Goal::Web(path.into()) });
+        let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: match path {
+            "/collection" => Goal::Here(Page::Folder(None)),
+            "/trash" => Goal::Here(Page::Trash),
+            _ => Goal::Web(path.into()),
+        } });
         let all = [library(sh), tables.get().to_vec(), pages.to_vec()].concat();
         Rc::new(q.with(|q| pick(&all, q)))
     });

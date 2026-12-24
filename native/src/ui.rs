@@ -3,7 +3,7 @@ use crate::format::grew_mark;
 use crate::look::*;
 use crate::model::Mood;
 use crate::plot::Tip;
-use nsh_core::element::ImageSrc;
+use nsh_core::element::{ImageSrc, Input, input};
 use nsh_core::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -71,14 +71,35 @@ pub fn tool(name: &'static str, size: f64, inside: impl IntoElement) -> View {
 pub enum Kind {
     Main,
     Soft,
+    Bare,
+    Danger,
 }
 pub fn button(kind: Kind, sign: &str, name: &'static str) -> View {
     let b = press(name, 34.0).px(p(13.0)).gap(p(7.0)).border(p(1.0));
     let b = match kind {
         Kind::Main => b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).hover(|s| s.bg(ACTION2).border_color(ACTION2)),
         Kind::Soft => b.bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)),
+        Kind::Bare => b.border_color(fade(CARD, 0.0, 0.0)).text_color(INK2).hover(|s| s.bg(WASH).text_color(INK)),
+        Kind::Danger => b.bg(DANGER).border_color(DANGER).text_color(ON_DANGER).hover(|s| s.opacity(0.92)),
     };
     b.when(!sign.is_empty(), |b| b.child(icon(sign, 16.0))).child(say(name, 600, 13.5, 20.0))
+}
+/// Tombol kecil di dalam daftar.
+pub fn small(sign: &str, name: &'static str) -> View {
+    press(name, 28.0).px(p(9.0)).gap(p(5.0)).border(p(1.0)).bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)).child(icon(sign, 14.0)).child(say(name, 600, 12.5, 18.75))
+}
+/// Kotak isian satu baris. Bingkainya sama dengan yang di web.
+pub fn typed(text: Signal<String>, hold: &'static str, first: bool, done: impl Fn() + 'static) -> View {
+    row().h(p(36.0)).px(p(11.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS)).child(line(text, hold, first).on_submit(move |_: &str| done()))
+}
+/// Isian tanpa bingkai.
+pub fn line(text: Signal<String>, hold: &'static str, first: bool) -> Input {
+    input().flex_1().h(p(34.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).text_color(INK).placeholder(hold).placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).auto_focus(first).auto_correct(false)
+        .default_value(untracked(|| text.get())).on_change(move |t: &str| text.set(t.to_string()))
+}
+/// Satu isian beserta namanya.
+pub fn field(name: &'static str, inside: impl IntoElement) -> View {
+    view().gap(p(5.0)).child(say(name, 600, 12.5, 18.75).text_color(INK2)).child(inside)
 }
 pub fn spinner(size: f64) -> View {
     view().w(p(size)).h(p(size)).flex_none().animate_spin().child(svg(ImageSrc::svg_markup(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M12 2.5A9.5 9.5 0 1 1 2.5 12"/></svg>"#)).w(p(size)).h(p(size)))

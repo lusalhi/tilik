@@ -10,7 +10,7 @@ Dengan --foto, layar Windows dipotret sebelum Tilik ditutup, termasuk kalau ujin
 --native menguji jendela yang digambar sendiri, tanpa mesin web. Isinya hanya bisa dilihat lewat fotonya.
 Di Windows, memori yang dipakai jendelanya ikut dicatat. --foto butuh salah satu jendela, --devtools butuh --jendela.
 """
-import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
 NYALA, SIAP, TUTUP = 60, 240, 20  # batas tunggu dalam detik
@@ -59,21 +59,63 @@ def potret(foto):
 
 
 def memori(induk):
-    """Memori yang hanya dipakai Tilik dan anak prosesnya, seperti kolom Memory di Task Manager."""
+    """Memori yang hanya dipakai Tilik dan anak prosesnya: seperti kolom Memory di Task Manager, lalu yang dipesan.
+
+    Windows bisa memangkas angka pertama saat programnya diam. Angka kedua tidak berubah karena itu.
+    """
     baca = lambda t: json.loads(powershell(t + " | ConvertTo-Json -Compress"))
-    pakai = {p["IDProcess"]: p["WorkingSetPrivate"] for p in baca("Get-CimInstance Win32_PerfRawData_PerfProc_Process | select IDProcess, WorkingSetPrivate")}
+    pakai = {p["IDProcess"]: (p["WorkingSetPrivate"], p["PrivateBytes"]) for p in baca("Get-CimInstance Win32_PerfRawData_PerfProc_Process | select IDProcess, WorkingSetPrivate, PrivateBytes")}
     semua = baca("Get-CimInstance Win32_Process | select ProcessId, ParentProcessId, Name")
     pohon, antre = {}, [induk]
     while antre:
         i = antre.pop()
         p = next((p for p in semua if p["ProcessId"] == i), None)
         if p and i not in pohon:
-            pohon[i] = (p["Name"], pakai.get(i, 0) / 2**20)
+            pohon[i] = (p["Name"], [x / 2**20 for x in pakai.get(i, (0, 0))])
             antre += [p["ProcessId"] for p in semua if p["ParentProcessId"] == i]
     nama = {}
     for n, mb in pohon.values():
         nama.setdefault(n, []).append(mb)
-    return f"memori: {sum(mb for _, mb in pohon.values()):.0f} MB (" + ", ".join(f"{n} {len(v)} proses {sum(v):.0f} MB" for n, v in nama.items()) + ")"
+    jumlah = lambda daftar: " / ".join(f"{sum(x[k] for x in daftar):.0f}" for k in (0, 1)) + " MB"
+    return f"memori terpakai / dipesan: {jumlah([mb for _, mb in pohon.values()])} (" + ", ".join(f"{n} {len(v)} proses {jumlah(v)}" for n, v in nama.items()) + ")"
+
+
+def titik(foto):
+    """Berapa titik di foto yang warnanya persis sama dengan tiga warna logo Tilik, di tema terang atau gelap."""
+    isi = Path(foto).read_bytes()
+    letak, data = 8, b""
+    while letak < len(isi):
+        panjang, jenis = int.from_bytes(isi[letak:letak + 4], "big"), isi[letak + 4:letak + 8]
+        badan = isi[letak + 8:letak + 8 + panjang]
+        if jenis == b"IHDR":
+            lebar, tinggi, dalam, warna = int.from_bytes(badan[:4], "big"), int.from_bytes(badan[4:8], "big"), badan[8], badan[9]
+        data += badan if jenis == b"IDAT" else b""
+        letak += 12 + panjang
+    assert dalam == 8 and warna in (2, 6), f"jenis PNG-nya lain: {dalam} bit, warna {warna}"
+    n, mentah = {2: 3, 6: 4}[warna], zlib.decompress(data)
+    logo = {bytes.fromhex(x): k for k, x in enumerate(("4355c9", "d99a12", "d2512e", "637af0", "e2a730", "e4653f"))}
+    jumlah, atas, baris = [0] * 6, bytearray(lebar * n), lebar * n + 1
+    for y in range(tinggi):
+        saring, b = mentah[y * baris], bytearray(mentah[y * baris + 1:(y + 1) * baris])
+        for i in range(len(b)):
+            kiri, naik = b[i - n] if i >= n else 0, atas[i]
+            if saring == 1:
+                b[i] = (b[i] + kiri) & 255
+            elif saring == 2:
+                b[i] = (b[i] + naik) & 255
+            elif saring == 3:
+                b[i] = (b[i] + (kiri + naik) // 2) & 255
+            elif saring == 4:
+                miring = atas[i - n] if i >= n else 0
+                t = kiri + naik - miring
+                a, c, d = abs(t - kiri), abs(t - naik), abs(t - miring)
+                b[i] = (b[i] + (kiri if a <= c and a <= d else naik if c <= d else miring)) & 255
+        for i in range(0, len(b), n):
+            k = logo.get(bytes(b[i:i + 3]))
+            if k is not None:
+                jumlah[k] += 1
+        atas = b
+    return max(jumlah[:3], jumlah[3:], key=min)
 
 
 def keadaan():
@@ -169,6 +211,9 @@ def periksa(proses, folder, jendela, pintu, foto):
         if foto:
             gagal = potret(foto)
             assert not gagal, gagal
+            ada = titik(foto)
+            assert min(ada) >= 20, f"logo Tilik tidak terlihat di layar, titik warnanya hanya {ada}"
+            print(f"logo Tilik terlihat di layar, titik warnanya {ada}")
         if sys.platform == "win32":
             print(memori(proses.pid))
 

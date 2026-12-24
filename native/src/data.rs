@@ -83,6 +83,9 @@ pub async fn post<T: DeserializeOwned + Send + 'static>(path: impl Into<String>,
 pub async fn put(path: impl Into<String>, body: Value) -> Result<Value, Fail> {
     call("PUT", path.into(), Some(body)).await
 }
+pub async fn del(path: impl Into<String>) -> Result<Value, Fail> {
+    call("DELETE", path.into(), None).await
+}
 /// Alamat satu halaman antarmuka web.
 pub fn address(path: &str) -> String {
     format!("http://localhost:{}{path}", PORT.load(Ordering::Relaxed))
@@ -105,6 +108,8 @@ pub struct Item {
     pub name: String,
     pub description: Option<String>,
     pub shape: Option<String>,
+    pub folder_id: Option<i64>,
+    pub updated_at: Option<String>,
     pub trashed_at: Option<String>,
     pub starred: bool,
     pub seen_at: Option<String>,

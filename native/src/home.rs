@@ -18,7 +18,7 @@ pub fn sign(x: &Item) -> &'static str {
         (_, s) => ["table", "number", "trend", "gauge", "line", "area", "bar", "combo", "row", "pie", "waterfall", "scatter", "funnel", "flow", "heat", "pivot"].into_iter().find(|k| *k == s).unwrap_or("table"),
     }
 }
-fn kind(x: &Item) -> &'static str {
+pub fn kind(x: &Item) -> &'static str {
     match x.kind.as_str() {
         "board" => "Dashboard",
         "folder" => "Folder",
@@ -63,12 +63,8 @@ pub fn home(sh: Shell) -> View {
         spawn(async move { ideas.set(Rc::new(suggested().await)) });
     });
     let open = move |x: &Item| {
-        let (kind, id) = (x.kind.clone(), x.id);
-        move || match kind.as_str() {
-            "board" => sh.go(Page::Board(id, Rc::default())),
-            "folder" => sh.web(&format!("/collection/{id}")),
-            _ => sh.web(&format!("/ask/{id}")),
-        }
+        let x = x.clone();
+        move || sh.open(&x)
     };
     let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/data")];
     view().flex_1().child(scroll().flex_1().child(dynamic(move || {

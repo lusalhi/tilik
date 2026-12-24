@@ -28,16 +28,30 @@ pub enum Row {
 pub fn item(icon: &str, name: impl Into<String>, go: impl Fn() + 'static) -> Row {
     Row::Item(Item { icon: icon.into(), name: name.into(), tick: None, danger: false, go: Rc::new(go) })
 }
+/// Yang menghapus atau membuang.
+pub fn risky(icon: &str, name: impl Into<String>, go: impl Fn() + 'static) -> Row {
+    Row::Item(Item { icon: icon.into(), name: name.into(), tick: None, danger: true, go: Rc::new(go) })
+}
 /// Pilihan yang sedang dipakai diberi centang.
 pub fn choice(name: impl Into<String>, on: bool, go: impl Fn() + 'static) -> Row {
     Row::Item(Item { icon: String::new(), name: name.into(), tick: Some(on), danger: false, go: Rc::new(go) })
 }
 
+/// Menu yang sedang terbuka: titik sudut atasnya, apakah titik itu tepi kanannya, dan lebar terkecilnya.
 #[derive(Clone)]
-pub enum Over {
-    /// Titik sudut atas, dan apakah titik itu tepi kanan menunya.
-    Menu { x: f64, y: f64, end: bool, rows: Rc<Vec<Row>> },
-    Code { title: String, text: String },
+pub struct Menu {
+    x: f64,
+    y: f64,
+    end: bool,
+    least: f64,
+    rows: Rc<Vec<Row>>,
+}
+/// Dialog yang sedang terbuka. Isi dan tombolnya dibuat saat dialognya tampil, jadi keadaannya ikut hilang saat ditutup.
+#[derive(Clone)]
+pub struct Dialog {
+    title: String,
+    w: f64,
+    make: Rc<dyn Fn() -> (View, Vec<View>)>,
 }
 #[derive(Clone)]
 pub struct Toast {
@@ -54,9 +68,41 @@ impl Shell {
         let (x, y) = ((at.x.0 - on.x.0) as f64, (at.y.0 - on.y.0) as f64);
         self.pop(if end { x + w } else { x }, y + h + 6.0, end, rows);
     }
+    pub fn dialog(&self, title: impl Into<String>, w: f64, make: impl Fn() -> (View, Vec<View>) + 'static) {
+        self.hint.set(None);
+        self.over.set(None);
+        self.dialog.set(Some(Dialog { title: title.into(), w, make: Rc::new(make) }));
+    }
+    /// Tanya dulu sebelum mengerjakan yang tidak bisa dibatalkan.
+    pub fn confirm(&self, title: impl Into<String>, text: &'static str, yes: &'static str, go: impl Fn() + 'static) {
+        let (me, go) = (*self, Rc::new(go) as Go);
+        self.dialog(title, 420.0, move || {
+            let (go, enter) = (go.clone(), go.clone());
+            let shut = move || me.dialog.set(None);
+            on_key_with("enter", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
+                shut();
+                away(&enter);
+            });
+            (view().child(say(text, 450, 14.0, 21.0)), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Danger, "", yes).on_press(move || {
+                shut();
+                away(&go);
+            })])
+        });
+    }
+    pub fn sql(&self, title: &'static str, text: String) {
+        let me = *self;
+        self.dialog(title, 720.0, move || {
+            let copy = text.clone();
+            let body = view().bg(WASH).rounded(p(8.0)).px(p(16.0)).py(p(14.0)).child(say(text.clone(), 500, 12.8, 21.12).font_family(MONO).selectable(true));
+            (body, vec![button(Kind::Soft, "copy", "Copy").on_press(move || {
+                drop(set_clipboard_text(copy.clone()));
+                me.toast("SQL copied.", false, None);
+            })])
+        });
+    }
     pub fn pop(&self, x: f64, y: f64, end: bool, rows: Vec<Row>) {
         self.hint.set(None);
-        self.over.set(Some(Over::Menu { x, y, end, rows: Rc::new(rows) }));
+        self.over.set(Some(Menu { x, y, end, least: 190.0, rows: Rc::new(rows) }));
     }
     pub fn toast(&self, text: impl Into<String>, bad: bool, act: Option<(&'static str, Go)>) {
         let (toast, n) = (self.toast, untracked(|| self.toast.with(|t| t.as_ref().map_or(0, |t| t.n))) + 1);
@@ -73,7 +119,7 @@ impl Shell {
 }
 
 /// Yang dikerjakan setelah menunya ditutup tidak boleh ikut berhenti bersama menunya.
-fn away(go: &Go) {
+pub fn away(go: &Go) {
     Owner::detached().run(|| go());
 }
 
@@ -83,20 +129,38 @@ const HEAD_H: f64 = 52.0;
 const ITEM_H: f64 = 33.0;
 
 pub fn overlay(sh: Shell) -> AnyElement {
-    dynamic(move || Some(match sh.over.get()? {
-        Over::Menu { x, y, end, rows } => menu(sh, x, y, end, rows),
-        Over::Code { title, text } => code(sh, title, text),
-    }))
+    view().absolute().left(p(0.0)).top(p(0.0)).size_full().pointer_events(PointerEvents::BoxNone)
+        .child(dynamic(move || Some(frame(sh, sh.dialog.get()?))))
+        .child(dynamic(move || Some(menu(sh, sh.over.get()?))))
+        .into_element()
 }
 
-fn menu(sh: Shell, x: f64, y: f64, end: bool, rows: Rc<Vec<Row>>) -> View {
+/// Pilihan yang isinya terbuka sebagai menu. w: lebar kotaknya.
+pub fn select<T: Clone + PartialEq + 'static>(sh: Shell, name: &'static str, w: f64, now: Signal<T>, all: Rc<Vec<(T, String)>>) -> View {
+    let shown = all.clone();
+    row().w(p(w)).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name)
+        .child(say(move || SharedString::from(now.with(|n| shown.iter().find(|(v, _)| v == n).map_or(String::new(), |(_, t)| t.trim_start().to_string()))), 550, 14.0, 21.0).truncate().flex_1())
+        .child(icon("chevDown", 14.0).text_color(INK3))
+        .on_press(move |e: &PressEvent| {
+            let rows = all.iter().map(|(v, t)| {
+                let (on, v) = (untracked(|| now.with(|n| n == v)), v.clone());
+                choice(t.clone(), on, move || now.set(v.clone()))
+            }).collect();
+            let (at, own) = (e.page_position, e.position);
+            sh.hint.set(None);
+            sh.over.set(Some(Menu { x: (at.x.0 - own.x.0) as f64, y: (at.y.0 - own.y.0) as f64 + 42.0, end: false, least: w, rows: Rc::new(rows) }));
+        })
+}
+
+fn menu(sh: Shell, m: Menu) -> View {
+    let Menu { x, y, end, least, rows } = m;
     let wide_of = |r: &Row| match r {
         Row::Line => 0.0,
         Row::Title(t) => wide(t, 650, 12.0) + 20.0,
         Row::Head(a, b) => wide(a, 650, 13.5).max(wide(b, 450, 12.5)) + 20.0,
         Row::Item(i) => wide(&i.name, 550, 13.5) + 20.0 + if i.icon.is_empty() { 0.0 } else { 26.0 } + if i.tick.is_some() { 26.0 } else { 0.0 },
     };
-    let w = (rows.iter().map(wide_of).fold(0.0, f64::max) + 13.0).ceil().clamp(190.0, 360.0);
+    let w = (rows.iter().map(wide_of).fold(0.0, f64::max) + 13.0).ceil().clamp(least, least.max(360.0));
     let tall: f64 = rows.iter().map(|r| match r {
         Row::Line => LINE_H,
         Row::Title(_) => TITLE_H,
@@ -154,20 +218,22 @@ fn menu(sh: Shell, x: f64, y: f64, end: bool, rows: Rc<Vec<Row>>) -> View {
             .child(scroll().flex_1().child(view().p(p(5.0)).children(rows.iter().enumerate().map(draw)))))
 }
 
-fn code(sh: Shell, title: String, words: String) -> View {
-    let shut = move || sh.over.set(None);
-    on_key_with("escape", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| shut());
-    let copy = words.clone();
-    let foot = row().h(p(61.0)).flex_none().px(p(22.0)).justify_end().border_t(p(1.0)).border_t_color(LINE2).child(button(Kind::Soft, "copy", "Copy").on_press(move || {
-        drop(set_clipboard_text(copy.clone()));
-        sh.toast("SQL copied.", false, None);
-    }));
+fn frame(sh: Shell, d: Dialog) -> View {
+    let shut = move || sh.dialog.set(None);
+    on_key_with("escape", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
+        // Menu yang terbuka di atas dialog ditutup lebih dulu.
+        if untracked(|| sh.over.with(|o| o.is_none())) {
+            shut();
+        }
+    });
+    let (body, foot) = (d.make)();
+    let w = d.w;
     view().absolute().left(p(0.0)).top(p(0.0)).size_full().items_center().justify_center()
         .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().bg(rgba(0x09141275)).on_press(shut))
-        .child(view().w(move || p((window().width.0 as f64 - 24.0).min(720.0))).max_h(move || p(window().height.0 as f64 - 40.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden()
-            .child(row().flex_none().pl(p(22.0)).pr(p(14.0)).pt(p(17.0)).pb(p(10.0)).child(say(title, 700, 18.0, 27.0).flex_1()).child(tool("Close", 34.0, icon("x", 16.0)).on_press(shut)))
-            .child(scroll().max_h(move || p(window().height.0 as f64 - 170.0)).child(view().px(p(22.0)).pt(p(4.0)).pb(p(20.0)).child(view().bg(WASH).rounded(p(8.0)).px(p(16.0)).py(p(14.0)).child(say(words, 500, 12.8, 21.12).font_family(MONO).selectable(true)))))
-            .child(foot))
+        .child(view().w(move || p((window().width.0 as f64 - 24.0).min(w))).max_h(move || p(window().height.0 as f64 - 40.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Dialog).label(d.title.clone())
+            .child(view().flex_row().items_start().gap(p(12.0)).flex_none().pl(p(22.0)).pr(p(14.0)).pt(p(17.0)).pb(p(10.0)).child(say(d.title, 700, 18.0, 27.0).pt(p(3.0)).flex_1()).child(tool("Close", 34.0, icon("x", 16.0)).on_press(shut)))
+            .child(scroll().max_h(move || p(window().height.0 as f64 - 170.0)).child(view().px(p(22.0)).pt(p(4.0)).pb(p(20.0)).child(body)))
+            .when(!foot.is_empty(), |v| v.child(row().h(p(61.0)).flex_none().px(p(22.0)).gap(p(8.0)).justify_end().border_t(p(1.0)).border_t_color(LINE2).children(foot))))
 }
 
 /// Pemberitahuan singkat di bawah tengah jendela.

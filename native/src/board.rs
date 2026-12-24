@@ -5,7 +5,7 @@ use crate::drill::{ask_url, fills, leap, merged, pack, ways};
 use crate::format::{ago, count, date};
 use crate::look::*;
 use crate::model::{Chart, blocked, chart, is_kpi};
-use crate::over::{Over, Row, choice, item};
+use crate::over::{Row, choice, item};
 use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
 use crate::table::{pivot, table};
 use crate::tabs::{Tab, split};
@@ -522,7 +522,7 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
                     let ask = ask.clone();
                     spawn(async move {
                         match post::<Value>("/api/sql", json!({ "ask": ask })).await {
-                            Ok(v) => sh.over.set(Some(Over::Code { title: "SQL that runs".into(), text: v["sql"].as_str().unwrap_or_default().into() })),
+                            Ok(v) => sh.sql("SQL that runs", v["sql"].as_str().unwrap_or_default().into()),
                             Err(e) => sh.failed(&e),
                         }
                     });
