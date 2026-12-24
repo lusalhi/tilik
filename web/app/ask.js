@@ -150,7 +150,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
   const save = useLatest(() => { if (!S || (native && !ask.native.sql.trim())) return; if (!card) setDlg("save"); else if (changed) store(old ? { name: old.name, description: old.description } : {}, card.id).catch(failed); });
   const openVersion = async (v) => {
     // Versi yang database atau pertanyaan asalnya sudah tidak ada akan gagal di sini, sebelum halamannya diganti.
-    await withCards(await schema((v.ask.native || v.ask.query).db), v.ask);
+    try { await withCards(await schema((v.ask.native || v.ask.query).db), v.ask); } catch (e) { throw e.status === 404 ? new Error("This version can't be opened because the data it uses was deleted.") : e; }
     onTurn({ card, start: { ask: v.ask, viz: v.viz || {} }, version: v, back: back && old ? back : { ask, viz, vars, changed } });
   };
   const leaveVersion = () => onTurn({ card, start: back });
@@ -180,10 +180,10 @@ function AskView({ card: first, start, version, back, onTurn }) {
   const shot = () => copyImage({ from: result.current, title, note: q ? (q.filters || []).map((f) => filterText(f, columnsOf(q, S, types))).join("  \u00b7  ") : picked(result.current.parentElement) });
   const params = native ? Object.entries(ask.native.vars || {}).map(([k, v]) => ({ ...varParam(k, v, S), value: vars[k] ?? v.default })) : [];
 
-  return html`<div class=${cls("ask", side && "with-side", panel && "with-panel")}>
+  return html`<div class=${cls("ask", side && "with-side", panel && "with-panel", old && "with-old")}>
     <div class="ask-head">
       <${Btn} kind="bare" icon="panel" aria-label=${side ? "Hide left panel" : "Show left panel"} aria-pressed=${side} onClick=${() => { mem.set("side", !side); setSide(!side); }} />
-      <div class="grow ask-title">${old ? html`<h1>${old.name}</h1>` : card ? html`<${Rename} value=${card.name} onSave=${(name) => meta({ name })} />` : html`<h1>${title}</h1>`}${old ? html`<span class="tag">Old version</span>` : card && changed && html`<span class="tag">Edited</span>`}${(old || card)?.description && html`<p class="muted">${(old || card).description}</p>`}</div>
+      <div class="grow ask-title">${old ? html`<h1>${old.name}</h1>` : card ? html`<${Rename} value=${card.name} onSave=${(name) => meta({ name })} />` : html`<h1>${title}</h1>`}${card && !old && changed && html`<span class="tag">Edited</span>`}${(old || card)?.description && html`<p class="muted">${(old || card).description}</p>`}</div>
       ${past.current.length > 0 && html`<${Btn} kind="bare" icon="undo" aria-label="Undo" title="Undo (Ctrl+Z)" onClick=${undo} />`}
       ${card && html`<${Btn} kind="bare" class=${isStar(card.id) && "starred"} aria-label="Star" aria-pressed=${isStar(card.id)} onClick=${() => tag("card", card.id, { starred: !isStar(card.id) }).then(() => setCard({ ...card }), failed)}><${Icon} n="star" fill=${isStar(card.id)} /><//>`}
       <${Menu} items=${[
