@@ -2,7 +2,7 @@
 import { html, useState, useMemo, useSize, cls } from "./kit.js";
 import { Icon } from "./ui.js";
 import { num, show, brief, date, MONTHS } from "./format.js";
-import { color, textWidth, clip, niceScale, fillKeys, running, keyOf, byValue, shape, paint, tint, grew, small, peak, since, shift, Tip, Headline } from "./charts.js";
+import { color, textWidth, clip, clipAll, rowSize, niceScale, fillKeys, running, keyOf, byValue, shape, paint, tint, grew, small, peak, since, shift, Tip, Headline } from "./charts.js";
 
 const BOLD = "600 13px 'Hanken Grotesk'", SMALL = "500 12px 'Hanken Grotesk'";
 const pct = (a, b) => (b ? num((a / b) * 100, { max: a / b < 0.1 ? 1 : 0 }) + "%" : "\u2013");
@@ -37,6 +37,7 @@ export function ranked(res, pick, adds, slots) {
 
 /** Batang tipis di belakang nama, angka di kolomnya sendiri supaya tidak saling menutupi. */
 export function Ranking({ model, opts, onPick }) {
+  const [box, { w, h }] = useSize();
   const [act, setAct] = useState(null);
   const { x, past } = model, s = model.series[0], moves = model.moves || (past && { title: `vs ${past.lean}`, of: x.keys.map((_, i) => shift(s.values[i], past.values[i])) }), c = opts.cols[s.ci], f = opts.formats?.[c.name] || {}, hue = color(s.slot);
   const top = Math.max(...s.values.map((v) => v || 0), 1e-12), bare = opts.labels === "none";
@@ -45,17 +46,24 @@ export function Ranking({ model, opts, onPick }) {
   const wide = Math.min(150, Math.ceil(Math.max(textWidth(c.label, SMALL), ...s.values.map((v) => textWidth(text(v), "600 13.5px 'Hanken Grotesk'")))) + 4);
   const side = moves ? Math.ceil(Math.max(textWidth(moves.title, SMALL), 54)) + 2 : 0;
   const at = (e, i) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ i, x: e.clientX || r.left + 120, y: e.clientY || r.top }); };
-  return html`<div class="rank" style=${{ "--cols": `minmax(0, 1fr)${bare ? "" : ` ${wide}px`}${moves ? ` ${side}px` : ""}` }}>
-    <div class="rank-h"><span>${x.col.label.replace(/ \u2192 Name$/, "")}</span>${!bare && html`<span>${c.label}</span>`}${moves && html`<span>${moves.title}</span>`}</div>
-    <div class="rank-l">${x.keys.map((k, i) => {
+  // Baris yang tinggi ikut membesar tulisannya. Kalau sempit, perubahannya pindah ke bawah angkanya, atau tinggal di keterangan titiknya.
+  // Yang paling sempit (stack) menulis angkanya di bawah nama, supaya namanya tetap terbaca.
+  const n = x.keys.length, tall = h / Math.max(1, n), names = x.keys.map(name), long = Math.max(...names.map((t) => textWidth(t, BOLD))), stack = !bare && w > 0 && w - 34 - wide - 12 < Math.min(80, long);
+  const z = Math.max(1, Math.min(1.45, tall / 40, stack ? (w - 32) / long : 9)), val = bare || stack ? 0 : wide * z + 12, row = stack ? rowSize(h, n, 38, 42) : rowSize(h, n, 20, 29), gap = row < 26 ? 2 : 4;
+  const room = w ? w - 34 - val : 400, narrow = !!moves && !stack && room - side * z - 12 < Math.min(96 * z, long * z), under = narrow && !bare && tall >= 44;
+  const beside = moves && !narrow && !stack, tags = clipAll(names, (room - (beside ? side * z + 12 : 0)) / z, BOLD);
+  return html`<div class=${cls("rank", stack && "stack")} style=${{ "--z": z.toFixed(2), "--row": `${(row - gap).toFixed(1)}px`, "--gap": `${gap}px`, "--cols": `minmax(0, 1fr)${bare || stack ? "" : ` ${Math.ceil(wide * z)}px`}${beside ? ` ${Math.ceil(side * z)}px` : ""}` }}>
+    ${!stack && html`<div class="rank-h"><span>${x.col.label.replace(/ \u2192 Name$/, "")}</span>${!bare && !stack && html`<span>${c.label}</span>`}${beside && html`<span>${moves.title}</span>`}</div>`}
+    <div class="rank-l" ref=${box}>${x.keys.map((k, i) => {
       const v = s.values[i], d = moves?.of[i];
+      const move = moves && (empty(d) ? html`<em>${past && s.add && v > 0 ? "New" : "\u2013"}</em>` : html`<em class=${d ? ((d > 0) === (opts.good !== "down") ? "good" : "bad") : ""}>${d !== 0 && html`<${Icon} n=${d > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${grew(d)}</em>`);
       return html`<button type="button" key=${keyOf(k)} class=${cls("rank-r", act?.i === i && "on")} disabled=${!onPick} onPointerMove=${(e) => at(e, i)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)} onClick=${(e) => onPick?.({ i, s, x: e.clientX, y: e.clientY })}>
-        <span class="rank-n"><i style=${{ width: `${((v || 0) / top) * 100}%`, background: tint(hue), borderColor: hue }}></i><span title=${name(k)}>${name(k)}</span></span>
-        ${!bare && html`<b>${text(v)}</b>`}
-        ${moves && (empty(d) ? html`<em>${past && s.add && v > 0 ? "New" : "\u2013"}</em>` : html`<em class=${d ? ((d > 0) === (opts.good !== "down") ? "good" : "bad") : ""}>${d !== 0 && html`<${Icon} n=${d > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${grew(d)}</em>`)}
+        <span class="rank-n"><i style=${{ width: `${((v || 0) / top) * 100}%`, background: tint(hue), borderColor: hue }}></i><span title=${names[i]}>${tags[i]}</span>${stack && html`<b>${text(v)}${move}</b>`}</span>
+        ${!bare && !stack && html`<b>${text(v)}${under && move}</b>`}
+        ${beside && move}
       </button>`;
     })}</div>
-    ${act && html`<${Tip} at=${act} title=${name(x.keys[act.i])} rows=${[{ color: hue, name: s.name, value: empty(s.values[act.i]) ? "\u2013" : show(s.values[act.i], c, f) }, ...(past && !model.moves ? since(past, act.i, s.values[act.i], c, f, opts.good) : [])]} />`}
+    ${act && html`<${Tip} at=${act} title=${name(x.keys[act.i])} rows=${[{ color: hue, name: s.name, value: empty(s.values[act.i]) ? "\u2013" : show(s.values[act.i], c, f) }, ...(past && !model.moves ? since(past, act.i, s.values[act.i], c, f, opts.good) : model.moves && narrow && !empty(moves.of[act.i]) ? [{ name: moves.title, value: (moves.of[act.i] < 0 ? "\u2212" : "+") + grew(moves.of[act.i]) }] : [])]} />`}
   </div>`;
 }
 
@@ -72,20 +80,31 @@ export function Funnel({ model, opts, onPick }) {
   const name = (p) => (p.k === null ? "(empty)" : show(p.k, model.x.col));
   const pick = (p) => (e) => onPick?.({ i: p.i, s, x: e.clientX, y: e.clientY });
   const over = (i) => (e) => setAct({ i, x: e.clientX, y: e.clientY });
+  /** Nama tahap di grafik tegak. Yang terakhir rata kanan kalau batangnya lebih sempit daripada namanya. */
+  const under = (p, i, u) => {
+    if (i < n - 1) return [i * 5 * u, clip(name(p), 5 * u - 8, BOLD), "start"];
+    if (textWidth(name(p), BOLD) <= 3 * u) return [i * 5 * u, name(p), "start"];
+    return [w, clip(name(p), w - (i - 1) * 5 * u - Math.min(textWidth(name(steps[i - 1]), BOLD), 5 * u - 8) - 10, BOLD), "end"];
+  };
   const tip = act && html`<${Tip} at=${act} title=${name(steps[act.i])} rows=${[{ color: hue, name: s.name, value: show(steps[act.i].v, c, f) }, { name: "of first step", value: pc(steps[act.i].v, first) }, ...(act.i ? [{ name: "of previous step", value: pc(steps[act.i].v, steps[act.i - 1].v) }] : [])]} />`;
   const head = opts.head && n > 1 && first > 0 && steps[n - 1].v <= first && html`<${Headline} of=${{ big: pc(steps[n - 1].v, first), note: `made it from ${name(steps[0])} to ${name(steps[n - 1])}` }} />`;
   const u = w / (5 * n - 2), tall = n > 1 && n <= 8 && u * 5 >= 74 && h >= 150;
+  // Tempat yang sempit atau pendek: batangnya di belakang tulisan, jadi semua tahap tetap terlihat.
+  const each = (h - (n - 1) * 3) / Math.max(1, n), small = !tall && (w < 340 || each < 46), two = small && each >= 40 && w < 230, thin = small && each < 22;
+  const tags = small ? clipAll(steps.map(name), two ? w - 20 : w - 24 - (w >= 230 ? 112 : 52), BOLD) : [];
   const H = h - 40, Y = (v) => 24 + (1 - v / top) * (H - 24);
-  return html`${head}<div class=${cls("funnel", tall && "tall")} ref=${box}>
+  return html`${head}<div class=${cls("funnel", tall && "tall", small && "small")} ref=${box}>
     ${!w ? null : tall ? html`<svg width=${w} height=${h} role="img" aria-label=${steps.map((p) => `${name(p)} ${show(p.v, c, f)}, ${pc(p.v, first)}`).join("; ")}>
       ${steps.map((p, i) => i < n - 1 && html`<path key=${"s" + i} d=${`M${(i * 5 + 3) * u} ${Y(p.v)}L${(i * 5 + 5) * u} ${Y(steps[i + 1].v)}V${H}H${(i * 5 + 3) * u}Z`} style=${{ fill: tint(hue) }} />`)}
-      ${steps.map((p, i) => { const x = i * 5 * u, y = Y(p.v), r = Math.min(4, H - y); return html`<g key=${i} class=${cls(onPick && "pick", act?.i === i && "on")} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
+      ${steps.map((p, i) => { const x = i * 5 * u, y = Y(p.v), r = Math.min(4, H - y), [tx, t, side] = under(p, i, u); return html`<g key=${i} class=${cls(onPick && "pick", act?.i === i && "on")} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
         <rect x=${x} y="0" width=${5 * u} height=${h} fill="transparent" />
         ${H - y > 0.01 && html`<path class="batang" d=${`M${x} ${H}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + 3 * u - r}Q${x + 3 * u} ${y} ${x + 3 * u} ${y + r}V${H}Z`} fill=${hue} />`}
         <text x=${x} y=${y - 7} class="step-v">${brief(p.v, c, f)}</text>
-        <text x=${x} y=${H + 18} class="step-n">${clip(name(p), i < n - 1 ? 5 * u - 8 : 3 * u + 1, BOLD)}</text><text x=${x} y=${H + 35}>${i ? pc(p.v, first) : "100%"}</text></g>`; })}
+        <text x=${tx} y=${H + 18} text-anchor=${side} class="step-n">${t}</text><text x=${tx} y=${H + 35} text-anchor=${side}>${i ? pc(p.v, first) : "100%"}</text></g>`; })}
       <line x1="0" x2=${w} y1=${H + 0.5} y2=${H + 0.5} class="base" />
-    </svg>` : steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} class=${act?.i === i ? "on" : ""} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
+    </svg>` : small ? steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} title=${`${name(p)}: ${show(p.v, c, f)}`} class=${cls("slim", two && "two", thin && "thin", act?.i === i && "on")} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
+      <i style=${{ width: `${(p.v / top) * 100}%`, background: tint(hue), borderColor: hue }}></i><b>${tags[i]}</b><span>${(two || w >= 230) && brief(p.v, c, f)}<small>${pc(p.v, first)}</small></span>
+    </button>`) : steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} class=${act?.i === i ? "on" : ""} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
       <span class="funnel-n"><b>${name(p)}</b>${i > 0 && html`<small>${pc(p.v, steps[i - 1].v)} of previous step</small>`}</span>
       <span class="funnel-t"><i style=${{ width: `${(p.v / top) * 100}%`, background: hue }}></i></span>
       <span class="funnel-v"><b>${show(p.v, c, f)}</b><small>${pc(p.v, first)}</small></span>
@@ -103,7 +122,9 @@ const MANY = { rows: 60, cols: 62 };
 const shade = (at) => { const i = Math.floor(at), rest = Math.round((at - i) * 100); return rest ? `color-mix(in srgb, ${RAMP[i + 1]} ${rest}%, ${RAMP[i]})` : RAMP[i]; };
 /** Dua kelompok sebagai kisi kotak: makin tua warnanya, makin besar nilainya. pick: {row, col, val}. */
 export function Heat({ res, pick, opts, onPick }) {
+  const [all, { h: room }] = useSize();
   const [box, { w, h }] = useSize();
+  const [slid, setSlid] = useState(0);
   const [act, setAct] = useState(null);
   const { cols, rows } = res, rc = cols[pick.row], cc = cols[pick.col], vc = cols[pick.val], f = opts.formats?.[vc.name] || {};
   const m = useMemo(() => {
@@ -123,9 +144,10 @@ export function Heat({ res, pick, opts, onPick }) {
   const name = (k, c) => (empty(k) ? "(empty)" : show(k, c, opts.formats?.[c.name]));
   const tag = (k, c) => (empty(k) ? "\u2013" : c.bucket === "day_of_week" || c.bucket === "month_of_year" ? name(k, c).slice(0, 3) : c.bucket === "hour_of_day" ? String(k).padStart(2, "0") : c.bucket && !c.bucket.includes("_of_") ? date(k, c.bucket, true) : name(k, c));
   const rowT = ys.map((k) => clip(tag(k, rc), Math.max(40, w * 0.3), SMALL)), left = Math.ceil(Math.max(0, ...rowT.map((t) => textWidth(t, SMALL)))) + 10;
-  const colT = xs.map((k) => clip(tag(k, cc), 90, SMALL)), W = Math.max(w, left + xs.length * 13), H = Math.max(h, ys.length * 15 + 20);
-  const cw = (W - left) / xs.length, ch = Math.min(38, (H - 20) / ys.length), need = Math.max(1, Math.ceil((Math.max(0, ...colT.map((t) => textWidth(t, SMALL))) + 6) / cw));
-  const lit = act ? cells[act.k] : cells[m.best];
+  const colT = xs.map((k) => clip(tag(k, cc), 90, SMALL)), W = Math.max(w, left + xs.length * 13), H = Math.max(h, ys.length * 5);
+  // Baris boleh setipis 5px. Namanya ditulis selang-seling kalau terlalu rapat, dan nama kolomnya selalu terlihat di bawah kisinya.
+  const cw = (W - left) / xs.length, ch = Math.min(58, H / Math.max(1, ys.length)), skip = Math.ceil(13 / ch), need = Math.max(1, Math.ceil((Math.max(0, ...colT.map((t) => textWidth(t, SMALL))) + 6) / cw));
+  const space = Math.min(cw, ch) < 13 ? 1.5 : 3, lit = act ? cells[act.k] : cells[m.best];
   const find = (e) => { const r = e.currentTarget.getBoundingClientRect(), j = Math.floor((e.clientX - r.left - left) / cw), i = Math.floor((e.clientY - r.top) / ch), k = cells.findIndex((o) => o.i === i && o.j === j); return k < 0 ? null : { k, x: e.clientX, y: e.clientY }; };
   const choose = (a) => { const o = a && cells[a.k]; if (o && onPick) onPick({ dims: [{ col: rc, value: ys[o.i] }, { col: cc, value: xs[o.j] }], metric: vc, value: o.v, x: a.x, y: a.y }); };
   const keys = (e) => {
@@ -141,17 +163,19 @@ export function Heat({ res, pick, opts, onPick }) {
   };
   const say = (v) => brief(v, vc, f), one = m.whole && !f.style ? 1 : 0;
   const steps = cuts.length ? [`Under ${say(cuts[0])}`, ...cuts.slice(1).map((t, i) => `${say(cuts[i])} to ${say(t - (Math.abs(t) < 1000 ? one : 0))}`), `${say(cuts[cuts.length - 1])} and more`] : [];
+  // Kalau tidak muat sebaris, keterangannya tinggal deretan warna dengan batas di kedua ujungnya.
+  const key = steps.reduce((a, t) => a + textWidth(t, SMALL) + 30, textWidth(vc.label, SMALL)) <= w;
   const full = (o) => `${name(ys[o.i], rc)}, ${name(xs[o.j], cc)}`;
   return html`${opts.head && m.best >= 0 && html`<${Headline} of=${{ big: full(cells[m.best]), note: `${show(cells[m.best].v, vc, f)} ${small(vc.label)}, the highest` }} />`}
-  <div class="heat">
-    <div class="heat-in" ref=${box} style=${{ maxHeight: `${ys.length * 38 + 20}px` }}>${w > 40 && h > 30 && html`<svg width=${W} height=${Math.min(H, ch * ys.length + 20)} role="img" tabindex="0" class=${cls("plot", onPick && "pickable")} aria-label=${`${vc.label} by ${rc.label} and ${cc.label}. Use the arrow keys to read the values.`}
+  <div class="heat" ref=${all}>
+    <div class="heat-in" ref=${box} style=${{ maxHeight: `${ys.length * 58}px` }} onScroll=${(e) => setSlid(e.currentTarget.scrollLeft)}>${w > 40 && h > 10 && html`<svg width=${W} height=${ch * ys.length} role="img" tabindex="0" class=${cls("plot", onPick && "pickable")} aria-label=${`${vc.label} by ${rc.label} and ${cc.label}. Use the arrow keys to read the values.`}
         onPointerMove=${(e) => setAct(find(e))} onPointerLeave=${() => setAct(null)} onClick=${(e) => { const a = find(e); if (onPick) setAct(null); choose(a); }} onKeyDown=${keys} onBlur=${() => setAct(null)}>
-      ${rowT.map((t, i) => (ch >= 13 ? html`<text key=${"y" + i} x="0" y=${(i + 0.5) * ch + 3}>${t}</text>` : null))}
-      ${cells.map((o, k) => html`<rect key=${k} x=${left + o.j * cw} y=${o.i * ch} width=${Math.max(1, cw - 3)} height=${Math.max(1, ch - 3)} rx=${Math.min(4, cw / 4, ch / 4)} fill=${ink(level(o.v))} />`)}
-      ${lit && opts.spot !== false && html`<rect x=${left + lit.j * cw} y=${lit.i * ch} width=${Math.max(1, cw - 3)} height=${Math.max(1, ch - 3)} rx="4" class="ring" />`}
-      ${colT.map((t, j) => (j % need === 0 ? html`<text key=${"x" + j} x=${left + (j + 0.5) * cw - 1.5} y=${ch * ys.length + 13} text-anchor="middle">${t}</text>` : null))}
+      ${rowT.map((t, i) => (i % skip === 0 ? html`<text key=${"y" + i} x="0" y=${Math.max(9, Math.min(ch * ys.length - 1, (i + 0.5) * ch + 3))}>${t}</text>` : null))}
+      ${cells.map((o, k) => html`<rect key=${k} x=${left + o.j * cw} y=${o.i * ch} width=${Math.max(1, cw - space)} height=${Math.max(1, ch - space)} rx=${Math.min(4, cw / 4, ch / 4)} fill=${ink(level(o.v))} />`)}
+      ${lit && opts.spot !== false && html`<rect x=${left + lit.j * cw} y=${lit.i * ch} width=${Math.max(1, cw - space)} height=${Math.max(1, ch - space)} rx=${Math.min(4, ch / 4)} class="ring" style=${{ strokeWidth: ch < 13 ? 2 : 3 }} />`}
     </svg>`}</div>
-    ${steps.length > 0 && html`<div class="heat-k"><span>${vc.label}</span>${steps.map((t, i) => html`<span><i class="box" style=${{ background: ink(i) }}></i>${t}</span>`)}</div>`}
+    ${w > 40 && html`<svg width=${w} height="18" class="heat-x" aria-hidden="true">${colT.map((t, j) => (j % need === 0 ? html`<text key=${j} x=${Math.min(W - textWidth(t, SMALL) / 2, left + (j + 0.5) * cw - 1.5) - slid} y="13" text-anchor="middle">${t}</text>` : null))}</svg>`}
+    ${steps.length > 0 && room >= 130 && html`<div class="heat-k">${key ? html`<span>${vc.label}</span>${steps.map((t, i) => html`<span><i class="box" style=${{ background: ink(i) }}></i>${t}</span>`)}` : html`<span class="heat-r" title=${steps.join(", ")}>${`<${say(cuts[0])}`}${steps.map((t, i) => html`<i class="box" style=${{ background: ink(i) }}></i>`)}${`${say(cuts[cuts.length - 1])}+`}</span>`}</div>`}
     ${(m.ys.length > MANY.rows || m.xs.length > MANY.cols) && html`<p class="chart-note">Showing the first ${num(ys.length)} of ${num(m.ys.length)} rows and ${num(xs.length)} of ${num(m.xs.length)} columns.</p>`}
     ${act && cells[act.k] && html`<${Tip} at=${act} title=${full(cells[act.k])} rows=${[{ color: ink(level(cells[act.k].v)), name: vc.label, value: show(cells[act.k].v, vc, f) }]} />`}
   </div>`;

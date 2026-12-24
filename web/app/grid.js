@@ -64,21 +64,26 @@ export function Table({ res, formats = {}, hide = [], order, rules, good, sort, 
     const c = cols[i], f = formats[c.name] || {};
     if (widths?.[c.name]) return widths[c.name];
     const font = `${tones[i].length ? 600 : 450} 13px 'Hanken Grotesk'`;
-    let m = textWidth(c.label, "650 12.5px 'Hanken Grotesk'") + 48;
+    let m = textWidth(f.title || c.label, "650 12.5px 'Hanken Grotesk'") + (mini ? 28 : 48);
     for (let r = 0; r < Math.min(80, rows.length); r++) {
       const v = rows[r][i];
       if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), font) + (c.role === "change" ? 42 : 28));
     }
     return Math.round(Math.max(64, Math.min(320, m)));
-  }), [vis, rows, formats, widths, tones]);
-  const live = drag ? size.map((s, k) => (k === drag.k ? drag.w : s)) : size;
+  }), [vis, rows, formats, widths, tones, mini]);
   const lead = onRow ? 34 : 0;
+  // Sisa lebarnya dibagi ke kolom yang tidak diatur sendiri, sebanding dengan isinya, supaya tabel mengisi tempatnya.
+  const full = useMemo(() => {
+    const own = vis.map((i) => !!widths?.[cols[i].name]), spare = w - lead - size.reduce((a, b) => a + b, 0), auto = size.reduce((a, s, k) => a + (own[k] ? 0 : s), 0);
+    return spare > 0 && auto ? size.map((s, k) => (own[k] ? s : Math.floor(s + (spare * s) / auto))) : size;
+  }, [size, w, lead, widths]);
+  const live = drag ? full.map((s, k) => (k === drag.k ? drag.w : s)) : full;
   const total = live.reduce((a, b) => a + b, lead);
   const from = Math.max(0, Math.floor(top / ROW) - 6), to = Math.min(rows.length, Math.ceil((top + h) / ROW) + 6);
   const grid = (lead ? `${lead}px ` : "") + live.map((x) => x + "px").join(" ") + " minmax(0,1fr)";
   const start = (k) => (e) => {
     e.preventDefault(); e.stopPropagation();
-    const x0 = e.clientX, w0 = size[k];
+    const x0 = e.clientX, w0 = full[k];
     const move = (ev) => setDrag({ k, w: Math.max(48, w0 + ev.clientX - x0) });
     const up = (ev) => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); setDrag(null); onWidth?.(cols[vis[k]].name, Math.max(48, Math.round(w0 + ev.clientX - x0))); };
     addEventListener("pointermove", move);

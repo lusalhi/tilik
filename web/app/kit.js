@@ -3,11 +3,12 @@ import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "/vend
 export * from "/vendor/preact.js";
 
 /** Ukuran elemen yang selalu mengikuti tata letak. */
-export function useSize() {
+/** up: yang diukur wadah luarnya. Dipakai isi yang ukurannya sendiri bergantung pada tempat yang ada. */
+export function useSize(up) {
   const ref = useRef(null);
   const [size, set] = useState({ w: 0, h: 0 });
   useLayoutEffect(() => {
-    const el = ref.current;
+    const el = up ? ref.current?.parentElement : ref.current;
     if (!el) return;
     const read = () => set((old) => {
       const w = Math.floor(el.clientWidth), h = Math.floor(el.clientHeight);
