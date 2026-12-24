@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod api;
 mod app;
+mod copies;
 mod desk;
 mod drivers;
 mod export;
@@ -203,6 +204,8 @@ fn start(a: Args) -> Res<()> {
     for s in app.store.sources()?.iter().filter(|s| s.kind != "sample" && s.status == "new") {
         app.sync_later(s.id);
     }
+    let tidy = app.clone();
+    rt.spawn(async move { tidy.tidy_copies().await });
     let server = rt.spawn(serve(l, app.clone(), port));
 
     match a.view {

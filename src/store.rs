@@ -1,6 +1,6 @@
 //! Penyimpanan milik Tilik sendiri: sambungan, metadata, pertanyaan, dan dashboard.
 use crate::drivers::ConnSpec;
-use crate::history;
+use crate::{copies, history};
 use crate::query::sql::Dialect;
 use crate::query::{Ask, CardDef};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
@@ -236,6 +236,7 @@ impl Store {
             conn.execute("UPDATE source SET kind = 'user' WHERE kind = 'uploads'", [])?;
         }
         conn.execute_batch(history::SCHEMA)?;
+        conn.execute_batch(copies::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.
@@ -455,7 +456,12 @@ impl Store {
     }
     pub fn card_def(&self, id: i64) -> Res<CardDef> {
         let c = self.card(id)?;
-        Ok(CardDef { name: c.name, ask: c.ask, cols: c.cols })
+        let (files, copy) = self
+            .conn()
+            .query_row("SELECT s.id, c.name FROM source s LEFT JOIN copy c ON c.card_id = ?1 WHERE s.kind = 'uploads'", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_default();
+        Ok(CardDef { name: c.name, ask: c.ask, cols: c.cols, files, copy })
     }
     pub fn save_card(&self, card: &Card) -> Res<i64> {
         let mut c = self.conn();
@@ -637,11 +643,12 @@ impl Store {
     pub fn library(&self) -> Res<Vec<Value>> {
         let c = self.conn();
         let mut st = c.prepare(
-            "SELECT i.*, s.item_id IS NOT NULL AS starred, r.at AS seen_at FROM (
+            "SELECT i.*, s.item_id IS NOT NULL AS starred, r.at AS seen_at, c.at AS copied_at FROM (
                SELECT 'folder' AS kind, id, name, NULL AS description, parent_id AS folder_id, NULL AS shape, NULL AS source_id, created_at AS updated_at, trashed_at FROM folder
                UNION ALL SELECT 'board', id, name, description, folder_id, NULL, NULL, updated_at, trashed_at FROM board
                UNION ALL SELECT 'card', id, name, description, folder_id, COALESCE(json_extract(viz, '$.type'), 'table'), source_id, updated_at, trashed_at FROM card
              ) i LEFT JOIN star s ON s.kind = i.kind AND s.item_id = i.id LEFT JOIN recent r ON r.kind = i.kind AND r.item_id = i.id
+             LEFT JOIN copy c ON i.kind = 'card' AND c.card_id = i.id
              ORDER BY i.name COLLATE NOCASE",
         )?;
         let rows = st.query_map([], |r| {
@@ -651,6 +658,7 @@ impl Store {
                 "shape": r.get::<_, Option<String>>("shape")?, "source_id": r.get::<_, Option<i64>>("source_id")?,
                 "updated_at": r.get::<_, String>("updated_at")?, "trashed_at": r.get::<_, Option<String>>("trashed_at")?,
                 "starred": r.get::<_, bool>("starred")?, "seen_at": r.get::<_, Option<String>>("seen_at")?,
+                "copied_at": r.get::<_, Option<String>>("copied_at")?,
             }))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

@@ -166,7 +166,13 @@ fn filled(v: &Value) -> bool {
 fn saved(id: i64, n: &Native, ctx: &Ctx, depth: u8) -> Res<Sql> {
     let c = (ctx.card)(id).map_err(|e| if e.status == 404 { Fail::new(format!("Question #{id} no longer exists. Remove {{{{#{id}}}}} from the SQL or use another question.")) } else { e })?;
     if c.ask.db() != n.db {
-        return Err(Fail::new(format!("\"{}\" uses another database, so it can't be used in this SQL.", c.name)));
+        let here = c.files == Some(n.db);
+        if let Some(t) = c.copy.as_ref().filter(|_| here) {
+            // Skemanya ikut ditulis supaya tidak tertukar dengan nama buatan WITH.
+            return Ok(Sql::raw(format!("(\nSELECT * FROM main.{}\n)", ctx.d.ident(t))));
+        }
+        let tip = if here { " Keep a copy of it on this computer first, then it can be used here." } else { "" };
+        return Err(Fail::new(format!("\"{}\" uses another database, so it can't be used in this SQL.{tip}", c.name)));
     }
     let (sql, _) = compile::saved(&c, ctx, depth + 1).map_err(|e| Fail { message: format!("In the question \"{}\": {}", c.name, e.message), ..e })?;
     let mut out = Sql::raw("(\n");
@@ -271,13 +277,14 @@ mod tests {
 
     fn card(id: i64) -> Res<CardDef> {
         let native = |name: &str, db: i64, sql: &str, vars: Value| -> Res<CardDef> {
-            Ok(CardDef { name: name.into(), ask: Ask::Native(Native { db, sql: sql.into(), vars: serde_json::from_value(vars)? }), cols: vec![] })
+            Ok(CardDef { name: name.into(), ask: Ask::Native(Native { db, sql: sql.into(), vars: serde_json::from_value(vars)? }), cols: vec![], files: Some(1), copy: (name == "Copied").then(|| "it\"s_copied".into()) })
         };
         match id {
             1 => native("Orders", 1, "SELECT 1 AS id, 'Medan' AS city; -- selesai", json!({})),
             2 => native("One city", 1, "SELECT * FROM {{#1-orders}} o WHERE city = {{city}}", json!({ "city": { "type": "text", "default": "Medan" } })),
             3 => native("Needs a city", 1, "SELECT {{city}} AS c", json!({})),
             4 => native("Elsewhere", 2, "SELECT 1", json!({})),
+            6 => native("Copied", 2, "SELECT 1", json!({})),
             5 => native("Itself", 1, "SELECT * FROM {{#5}} x", json!({})),
             _ => Err(Fail::not_found("The question")),
         }
@@ -312,9 +319,15 @@ mod tests {
     }
 
     #[test]
+    fn a_question_from_another_database_is_read_from_its_copy() {
+        let s = run("SELECT * FROM {{#6-copied}} x", json!({})).unwrap();
+        assert_eq!(s.render(Dialect::Duckdb).0, "SELECT * FROM (\nSELECT * FROM main.\"it\"\"s_copied\"\n) x");
+    }
+
+    #[test]
     fn a_question_that_cannot_be_used_says_why() {
         assert_eq!(error("SELECT * FROM {{#3-needs-a-city}} x"), "In the question \"Needs a city\": Enter a value for \"city\" first.");
-        assert_eq!(error("SELECT * FROM {{#4}} x"), "\"Elsewhere\" uses another database, so it can't be used in this SQL.");
+        assert_eq!(error("SELECT * FROM {{#4}} x"), "\"Elsewhere\" uses another database, so it can't be used in this SQL. Keep a copy of it on this computer first, then it can be used here.");
         assert_eq!(error("SELECT * FROM {{#9-old}} x"), "Question #9 no longer exists. Remove {{#9}} from the SQL or use another question.");
         assert_eq!(error("SELECT * FROM {{#orders}} x"), "{{#orders}} is not a saved question. Write its number after the #, for example {{#12}}.");
         assert!(error("SELECT * FROM {{#5}} x").ends_with("These questions refer to each other too deeply."));

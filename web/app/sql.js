@@ -4,7 +4,8 @@ import { post, sources, library } from "./api.js";
 import { Btn, Icon, Select, Input, Field, Drop } from "./ui.js";
 import { typeIcon, columnsOf } from "./model.js";
 import { ColumnPicker } from "./filters.js";
-import { num } from "./format.js";
+import { num, ago } from "./format.js";
+import { files } from "./copies.js";
 
 let lib;
 const load = () => (lib ||= import("/vendor/editor.js"));
@@ -71,8 +72,8 @@ function nick(c, engine, sql) {
 }
 /** Teks yang disisipkan untuk satu pertanyaan, tergantung apa yang sudah tertulis di depan kursor. */
 const useCard = (c, engine, sql, before) => (!sql.trim() ? `SELECT *\nFROM ${mark(c)}${nick(c, engine, "")}` : mark(c) + (/\b(in|as|exists|any|all)\s*\(?\s*$/i.test(before) ? "" : nick(c, engine, sql.replace(/\{\{[^{}\n]*\}\}/g, ""))));
-/** Pertanyaan yang bisa dipakai di database ini. */
-const usable = (lib, db, except) => (lib || []).filter((x) => x.kind === "card" && !x.trashed_at && x.source_id === db && x.id !== except);
+/** Pertanyaan yang bisa dipakai di database ini. Di "My files", pertanyaan dari database lain dibaca lewat salinannya. */
+const usable = (lib, db, except) => (lib || []).filter((x) => x.kind === "card" && !x.trashed_at && x.id !== except && (x.source_id === db || (x.copied_at && db === files())));
 
 /** Nama yang diberikan ke tiap rujukan di dalam SQL beserta kolomnya, supaya kolomnya ikut ditawarkan saat mengetik. */
 function aliases(sql, used, engine) {
@@ -102,15 +103,17 @@ export function CardTree({ S, n, used, except, editor }) {
   const row = (c) => {
     if (c.gone) return html`<li key=${c.id}><p class="tree-bad"><${Icon} n="alert" size=${13} /><span>Question #${c.id} no longer exists.</span></p></li>`;
     const on = open === c.id, d = c.cols || c.error ? c : seen[c.id];
-    return html`<li key=${c.id}><div class="tree-t"><button type="button" class="menu-item" aria-expanded=${on} onClick=${() => toggle(c)}><${Icon} n=${on ? "chevDown" : "chevRight"} size=${13} /><span class="grow">${c.name}</span><span class="hint">#${c.id}</span></button><button type="button" class="chip-x" title="Insert into the SQL" aria-label=${`Insert ${c.name}`} onClick=${() => insert(c)}><${Icon} n="plus" size=${13} /></button></div>
+    return html`<li key=${c.id}><div class="tree-t"><button type="button" class="menu-item" aria-expanded=${on} onClick=${() => toggle(c)}><${Icon} n=${on ? "chevDown" : "chevRight"} size=${13} /><span class="grow">${c.name}${c.copied_at && html`<small>Copied ${ago(c.copied_at)}</small>`}</span><span class="hint">#${c.id}</span></button><button type="button" class="chip-x" title="Insert into the SQL" aria-label=${`Insert ${c.name}`} onClick=${() => insert(c)}><${Icon} n="plus" size=${13} /></button></div>
       ${on && html`<ul>${d?.error && html`<li><p class="tree-bad"><${Icon} n="alert" size=${13} /><span>${d.error}</span></p></li>`}${(d?.cols || []).map((k) => html`<li key=${k.name}><button type="button" class="menu-item" title=${k.label === k.name ? "Click to insert" : `${k.label}. Click to insert`} onClick=${() => editor.current?.insert(quote(e, k.name))}><${Icon} n=${typeIcon(k)} size=${13} /><span class="grow mono">${k.name}</span></button></li>`)}
         <li><a class="menu-item" href=${`/ask/${c.id}`} target="_blank"><${Icon} n="external" size=${13} /><span class="grow">Open this question</span></a></li></ul>`}</li>`;
   };
-  if (!all.length && !used.length) return html`<div class="tree-help"><p>No saved questions on this database yet.</p><p>Save a question first. Its result can then be used here like a table.</p></div>`;
+  // Pertanyaan lain yang belum punya salinan tidak tampil di sini, jadi caranya diberitahukan.
+  const more = n.db === files() && (lib || []).some((x) => x.kind === "card" && !x.trashed_at && x.source_id !== n.db && !x.copied_at) && html`<p>To use a question from another database here, open it and choose <b>Keep a copy on this computer</b> from its menu.</p>`;
+  if (!all.length && !used.length) return html`<div class="tree-help"><p>No saved questions on this database yet.</p><p>Save a question first. Its result can then be used here like a table.</p>${more}</div>`;
   const top = used.filter((c) => c.gone ? !w : hit(c));
   return html`<div class="tree"><div class="slist-q"><${Icon} n="search" /><input value=${q} placeholder="Search saved questions" aria-label="Search saved questions" onInput=${(x) => setQ(x.target.value)} /></div>
     ${top.length > 0 && html`<h4 class="tree-h">Used in this SQL</h4><ul>${top.map(row)}</ul>${rest.length > 0 && html`<h4 class="tree-h">Other questions</h4>`}`}
-    <ul>${rest.slice(0, 300).map(row)}</ul></div>`;
+    <ul>${rest.slice(0, 300).map(row)}</ul>${more && html`<div class="tree-help">${more}</div>`}</div>`;
 }
 
 const KINDS = [["text", "Text"], ["number", "Number"], ["date", "Date"], ["field", "Column filter"]];

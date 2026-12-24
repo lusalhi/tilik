@@ -19,7 +19,7 @@ export function SourcePicker({ onPick, db, except }) {
   if (!all) return html`<${Loading} />`;
   const many = all.length > 1;
   const groups = [
-    ...all.map((s) => ({ title: many || !db ? s.source.name : "Table", items: s.tables.filter((t) => !t.hidden).map((t) => ({ key: "t" + t.id, label: t.label, sub: t.schema && t.schema !== "public" ? t.schema : null, find: t.name, icon: "table", hint: t.row_count !== null ? num(t.row_count) : "", value: { db: s.source.id, source: { table: t.id } } })) })),
+    ...all.map((s) => ({ title: many || !db ? s.source.name : "Table", items: s.tables.filter((t) => !t.hidden).map((t) => ({ key: "t" + t.id, label: t.label, sub: s.copies.some((c) => c.table === t.id) ? "Copy of a question" : t.schema && t.schema !== "public" ? t.schema : null, find: t.name, icon: "table", hint: t.row_count !== null ? num(t.row_count) : "", value: { db: s.source.id, source: { table: t.id } } })) })),
     { title: "Saved questions", items: (lib || []).filter((x) => x.kind === "card" && !x.trashed_at && x.id !== except && (!db || x.source_id === db)).map((c) => ({ key: "c" + c.id, label: c.name, icon: shapeIcon(c.shape), value: { db: c.source_id, source: { card: c.id } } })) },
   ];
   return html`<${SearchList} groups=${groups} placeholder="Search tables or questions" empty="No matching tables." onPick=${(x) => onPick(x.value)} />`;
