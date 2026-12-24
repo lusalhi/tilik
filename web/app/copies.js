@@ -14,7 +14,7 @@ export function useCopy(card) {
   return card ? (list.get() ? all.find((c) => c.card === card.id) : card.copy || undefined) : undefined;
 }
 
-/** Pertanyaan yang salinannya baru saja berganti isi. Hasil yang membacanya perlu dihitung lagi. */
+/** Pertanyaan yang salinannya, atau tabel yang berkasnya, baru saja berganti isi. Hasil yang membacanya perlu dihitung lagi. */
 export const renewed = store(null);
 export const loadCopies = async () => list.set(await get("/api/copies"));
 
@@ -52,31 +52,23 @@ export async function keepCopy({ id, name }) {
   return true;
 }
 
-/** Sedang memperbarui semua salinan sekaligus. */
+/** Sedang memperbarui semua isi "My files" sekaligus. */
 export const renewing = store(false);
+export const copyList = () => list.get() || [];
 
 /** Perbarui semua salinan. Yang dari database yang sama bergantian, supaya database itu tidak dibebani sekaligus. */
-export async function updateCopies() {
-  if (renewing.get()) return;
+export async function copyAll() {
   const by = new Map(), done = [], bad = [];
-  for (const c of list.get() || []) if (!c.busy) by.set(c.source, [...(by.get(c.source) || []), c]);
+  for (const c of copyList()) if (!c.busy) by.set(c.source, [...(by.get(c.source) || []), c]);
   const busy = (id, on) => list.set((l) => (l || []).map((c) => (c.card === id ? { ...c, busy: on } : c)));
-  renewing.set(true);
-  const slow = setTimeout(() => toast("Updating copies. You can keep working."), 1500);
   await Promise.all([...by.values()].map(async (some) => {
     for (const c of some) {
       busy(c.card, true);
-      try { await post(`/api/cards/${c.card}/copy`); done.push(c); } catch (e) { if (e.message !== "Copying was stopped.") bad.push({ c, e }); }
+      try { await post(`/api/cards/${c.card}/copy`); done.push(c.card); } catch (e) { if (e.message !== "Copying was stopped.") bad.push([c.name, e.message]); }
       busy(c.card, false);
     }
   }));
-  clearTimeout(slow);
-  await changed();
-  renewing.set(false);
-  if (done.length) renewed.set({ cards: done.map((c) => c.card) });
-  const ok = done.length ? `${count(done.length, "copy", "copies")} updated.` : "";
-  if (bad.length) toast(`${ok} ${bad.map(({ c, e }) => `"${c.name}" could not be updated: ${e.message}`).join(" ")}`.trim(), { bad: true });
-  else if (ok) toast(ok);
+  return { done, bad };
 }
 const tableUrl = (c) => askUrl({ query: newQuery(files(), { table: c.table }) }, {});
 
@@ -94,7 +86,7 @@ const stopCopy = (c) => (c.at ? post(`/api/cards/${c.card}/copy/stop`) : del(`/a
 export const askCopy = async (card) => (await confirm({ title: "Keep a copy on this computer?", text: WHY, yes: "Keep a copy" })) && keepCopy(card);
 
 /** Kabar yang perlu diketahui tentang satu salinan, kalau ada. */
-const News = ({ c }) => html`${c.error && !c.busy && html`<${Note} icon="alert" kind="warn">${c.at ? "The last update failed, so the older copy is still used." : "The copy could not be made."} ${c.error}<//>`}
+export const News = ({ c }) => html`${c.error && !c.busy && html`<${Note} icon="alert" kind="warn">${c.at ? "The last update failed, so the older copy is still used." : "The copy could not be made."} ${c.error}<//>`}
   ${c.stale && !c.busy && html`<${Note}>The question has changed since this copy was made. Update it to match.<//>`}`;
 
 /** Keadaan salinan milik pertanyaan yang sedang dibuka. */
@@ -110,27 +102,17 @@ export function OwnCopy({ card, c, source }) {
 }
 
 const oldest = (used) => used.map((c) => c.at).sort()[0];
-/** Kalimat pendek tentang umur data salinan yang dibaca sebuah hasil. */
-export const ageOf = (used) => (used.length > 1 ? `${used.length} copies, oldest ${ago(oldest(used))}` : `${used[0].source || "Data"}, copied ${ago(used[0].at)}`);
+const one = (c) => (c.file ? `${c.file}, read ${ago(c.at)}` : `${c.source || "Data"}, copied ${ago(c.at)}`);
+/** Kalimat pendek tentang umur data yang dibaca sebuah hasil: salinan dari database, atau isi berkas. */
+export const ageOf = (used) => (used.length > 1 ? `${used.length} ${used.every((c) => c.file) ? "files" : used.some((c) => c.file) ? "tables" : "copies"}, oldest ${ago(oldest(used))}` : one(used[0]));
 export const isOld = (used) => !!used?.length && Date.now() - Date.parse(oldest(used).replace(" ", "T") + "Z") >= 864e5;
 
-/** Daftar salinan yang dibaca sebuah hasil, dengan tombol untuk memperbaruinya. */
-export function CopyList({ used }) {
-  const all = useCopies();
-  const rows = used.map((u) => ({ ...u, ...all.find((c) => c.card === u.card) }));
-  return html`<div class="form copy-l"><p>${used.length > 1 ? "These results use copies" : "This result uses a copy"} on this computer, not the live data.</p>
-    ${rows.map((c) => html`<div key=${c.card} class="copy-r"><div class="grow"><a class="link" href=${`/ask/${c.card}`}>${c.name}</a><small>${c.source ? `${c.source}, ` : ""}${c.at ? `copied ${ago(c.at)}` : "not copied yet"}</small></div><${Btn} small icon="refresh" busy=${c.busy} onClick=${() => keepCopy({ id: c.card, name: c.name })}>Update<//></div><${News} c=${c} />`)}</div>`;
-}
-
-/** Umur salinan di bawah hasil sebuah pertanyaan. */
-export const UsedCopies = ({ used, label = ageOf(used), class: c }) => html`<${Drop} class=${cls("copied", c)} width=${360} align="end" label=${ageOf(used)} panel=${() => html`<${CopyList} used=${used} />`}><${Icon} n="copy" size=${14} /><span>${label}</span><//>`;
-
-/** Jalankan `f` kalau salinan yang dibaca hasil ini baru saja diperbarui. */
+/** Jalankan `f` kalau salinan atau berkas yang dibaca hasil ini baru saja diperbarui. */
 export function useRenewed(used, f) {
   const now = renewed.use(), [seen] = useState({ v: now });
   useEffect(() => {
     if (now === seen.v) return;
     seen.v = now;
-    if (used?.some((c) => now.cards.includes(c.card))) f();
+    if (used?.some((c) => (c.file ? now.tables?.includes(c.table) : now.cards?.includes(c.card)))) f();
   }, [now]);
 }

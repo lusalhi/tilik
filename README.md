@@ -90,7 +90,15 @@ Build on a question you already saved: pick it from the Questions tab, or type `
 
 Tick **Keep a copy on this computer** when you save a question, and its result also becomes a table next to your uploaded files. You can then join rows from Oracle, PostgreSQL, MySQL, SQLite or DuckDB with an Excel sheet, or with each other, with or without SQL.
 
-You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it, and the "My files" page updates all of them at once. If an update fails, the older copy stays in use. Nothing is ever written to the original database.
+You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it. If an update fails, the older copy stays in use. Nothing is ever written to the original database.
+
+### Keep files up to date
+
+Tilik remembers where a file came from. When the file changes, **Update from file** reads it again with the same sheet, column names and types, and your questions keep working. If a column is gone or no longer looks the same, Tilik tells you before it replaces anything.
+
+**Import from folder** combines the files that share the same columns into one table, and adds a column with the file name. Extra columns in some of the files are ignored. Add next month's file to the folder, update, and its rows are included. When several files share another layout, you can save those as a second table. Anything else is left out and listed with the reason.
+
+**Update all** on the "My files" page updates every file and folder whose location Tilik knows, and every copy. It names the tables that still need you to choose a file. Your own files are only ever read.
 
 ### And the rest
 
@@ -116,10 +124,11 @@ You decide when to update a copy. Every result that uses one shows how old it is
 | Oracle Database | Version 11.2 or newer, tested with 11.2, 18c and 26ai. You don't need to install Oracle Client. Columns that hold object types are listed but not shown |
 | SQLite | Any database file on your computer |
 | DuckDB | Any database file up to DuckDB 2.0. Queries can only read the file itself, so views that load other files don't work |
-| CSV, TSV and text files | Up to 300 MB per upload |
-| Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per upload |
+| CSV, TSV and text files | Up to 300 MB per file |
+| Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file |
+| Folders of these files | Up to 2,000 files at a time, with or without subfolders |
 
-Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. Copies of questions are kept there too, up to 5 million rows each.
+Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. To remember a file's location, choose it with the **Choose file** button. A file that you drag in doesn't say where it is, so Tilik asks once, the first time you update it. On Linux, the window for choosing files needs `zenity` or `kdialog`. Copies of questions are kept there too, up to 5 million rows each.
 
 ## Privacy and security
 

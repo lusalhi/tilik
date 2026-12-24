@@ -6,7 +6,8 @@ import { num, count, show, date, ago, isTime, isNum } from "./format.js";
 import { ColumnPicker } from "./filters.js";
 import { typeIcon, TYPE_NAME, SEMANTIC, askUrl, newQuery } from "./model.js";
 import { go } from "./router.js";
-import { dropCopy, keepCopy, renewing, updateCopies, useCopies, useRenewed } from "./copies.js";
+import { dropCopy, keepCopy, renewing, useCopies, useRenewed } from "./copies.js";
+import { Wait, canUpdate, loadOrigins, originNews, originText, stopFile, updateAll, updateFile, useOrigins } from "./files.js";
 
 export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB", oracle: "Oracle" };
 /** Database yang berupa satu berkas di komputer ini. */
@@ -110,7 +111,7 @@ export function SourceForm({ s, onClose }) {
 }
 
 export function SourcePage({ id }) {
-  const list = useSources(), copies = useCopies(), renew = renewing.use();
+  const list = useSources(), copies = useCopies(), origins = useOrigins(), renew = renewing.use();
   const s = list?.find((x) => x.id === id);
   const [q, setQ] = useState(""), [form, setForm] = useState(false), [up, setUp] = useState(null), [hid, setHid] = useState(false);
   const { data: S, error, again } = useLoad(() => (s && s.status !== "syncing" ? schema(id) : null), [id, s?.status, s?.synced_at, s?.tables]);
@@ -125,18 +126,21 @@ export function SourcePage({ id }) {
   };
   const w = q.trim().toLowerCase();
   const copyOf = (t) => s.kind === "uploads" && copies.find((c) => c.table === t.id);
+  const originOf = (t) => s.kind === "uploads" && origins.find((o) => o.table === t.id);
+  // Keterangan yang ditulis sendiri tetap tampil. Yang dibuat Tilik waktu mengunggah sudah tercakup oleh asalnya.
+  const about = (t, o) => [/^(From the file|Combined from the folder) /.test(t.description || "") ? "" : t.description, originText(o)].filter(Boolean).join(" \u00b7 ") + (originNews(o) ? `. ${originNews(o)}` : "");
   const all = S?.tables || [], shown = all.filter((t) => (hid || !t.hidden) && (!w || `${t.label} ${t.name} ${t.schema || ""} ${t.description || ""}`.toLowerCase().includes(w)));
   const nHid = all.filter((t) => t.hidden).length;
   return html`<main class="page">
     <nav class="crumbs"><a href="/data">Data</a><${Icon} n="chevRight" size=${13} /></nav>
     <header class="page-head"><div class="grow"><h1>${s.name}</h1><p class="muted">${kindName(s)}${s.version ? ` \u00b7 ${s.version}` : ""}${where(s) ? ` \u00b7 ${where(s)}` : ""}${s.synced_at ? ` \u00b7 read ${ago(s.synced_at)}` : ""}</p></div>
-      ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//>${s.kind !== "uploads" ? html`<${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>` : copies.length > 0 && html`<${Btn} icon="refresh" busy=${renew} onClick=${updateCopies}>Update copies<//>`}
+      ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//>${s.kind !== "uploads" ? html`<${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>` : canUpdate(origins, copies) && html`<${Btn} icon="refresh" busy=${renew} onClick=${() => updateAll(all)}>Update all<//>`}
       <${Menu} items=${[s.kind === "uploads" && { label: "Reread tables", icon: "refresh", disabled: s.status === "syncing", on: sync }, s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
     ${s.status === "error" && html`<${Problem} error=${{ message: "This database can't be read yet.", detail: s.error }} retry=${sync} />`}
     ${error ? html`<${Problem} error=${error} retry=${again} />` : !S ? html`<${Loading} text=${s.status === "syncing" ? "Reading tables and their contents\u2026" : ""} />` : html`
       ${all.length > 6 && html`<div class="searchbar"><${Icon} n="search" /><input value=${q} placeholder="Search tables" aria-label="Search tables" onInput=${(e) => setQ(e.target.value)} /></div>`}
-      <ul class="tables">${shown.map((t) => html`<li key=${t.id} class=${t.hidden && "off"}><a class="grow" href=${browse(t)}><b>${t.label}</b>${t.schema && t.schema !== "public" && html`<small class="mono">${t.schema}</small>`}<span class="muted">${copyOf(t) ? `Copied from ${copyOf(t).source || "a question"} ${ago(copyOf(t).at)}${copyOf(t).busy ? ". Updating\u2026" : copyOf(t).error ? ". The last update failed." : ""}` : t.description || (t.kind === "view" ? "View" : "")}</span></a><span class="muted n">${t.row_count === null ? "" : count(t.row_count, "row")}</span>
-        <${Btn} small icon="sparkles" title="Create an automatic summary dashboard" onClick=${() => go(`/summary/${t.id}`)}>Summarize<//><a class="btn bare small square" href=${`/table/${t.id}`} title="Edit columns and descriptions" aria-label=${`Edit ${t.label}`}><${Icon} n="sliders" size=${15} /></a></li>`)}</ul>
+      <ul class="tables">${shown.map((t) => html`<li key=${t.id} class=${t.hidden && "off"}><a class="grow" href=${browse(t)}><b>${t.label}</b>${t.schema && t.schema !== "public" && html`<small class="mono">${t.schema}</small>`}<span class="muted">${copyOf(t) ? `Copied from ${copyOf(t).source || "a question"} ${ago(copyOf(t).at)}${copyOf(t).busy ? ". Updating\u2026" : copyOf(t).error ? ". The last update failed." : ""}` : originOf(t) ? about(t, originOf(t)) : t.description || (t.kind === "view" ? "View" : "")}</span></a><span class="muted n">${t.row_count === null ? "" : count(t.row_count, "row")}</span>
+        ${originOf(t)?.state === "changed" && !originOf(t).many && !renew && html`<${Btn} small icon="refresh" busy=${originOf(t).busy} onClick=${() => updateFile(t)}>Update<//>`}<${Btn} small icon="sparkles" title="Create an automatic summary dashboard" onClick=${() => go(`/summary/${t.id}`)}>Summarize<//><a class="btn bare small square" href=${`/table/${t.id}`} title="Edit columns and descriptions" aria-label=${`Edit ${t.label}`}><${Icon} n="sliders" size=${15} /></a></li>`)}</ul>
       ${!shown.length && html`<${Empty} icon="table" title=${all.length ? "No matching tables" : "No tables here yet"} />`}
       ${nHid > 0 && html`<button type="button" class="link" onClick=${() => setHid(!hid)}>${hid ? "Hide again" : `Show ${count(nHid, "hidden table")}`}</button>`}`}
     ${form && html`<${SourceForm} s=${s} onClose=${() => setForm(false)} />`}${up && html`<${Upload} onClose=${() => setUp(null)} />`}
@@ -148,7 +152,9 @@ export function TablePage({ id }) {
   const [t, setT] = useState(null), [S, setS] = useState(null), [open, setOpen] = useState(null);
   const src = useSources()?.find((s) => s.id === t?.db_id);
   const copies = useCopies(), copy = src?.kind === "uploads" && copies.find((c) => c.table === id);
-  useRenewed(copy && [copy], again);
+  const from = useOrigins(src?.kind === "uploads").find((o) => o.table === id), what = from?.folder ? "folder" : "file";
+  const file = src?.kind === "uploads" && !copy && !from?.many;
+  useRenewed(copy ? [copy] : [{ file: true, table: id }], again);
   useEffect(() => { if (data) { setT(data.table); schema(data.table.db_id).then(setS, failed); } }, [data]);
   if (error?.status === 404) return html`<${Gone} what="Table" />`;
   if (error) return html`<main class="page"><${Problem} error=${error} retry=${again} /></main>`;
@@ -164,8 +170,8 @@ export function TablePage({ id }) {
   const targets = S ? S.tables.map((x) => ({ title: x.label, items: x.fields.filter((f) => f.semantic === "pk" || f.name.toLowerCase() === "id").map((f) => ({ ref: { field: f.id }, label: f.label, ty: f.ty, semantic: f.semantic, field: f })) })).filter((g) => g.items.length) : [];
   return html`<main class="page">
     <nav class="crumbs"><a href="/data">Data</a><${Icon} n="chevRight" size=${13} /><a href=${`/data/${t.db_id}`}>${src?.name || data.source.name}</a><${Icon} n="chevRight" size=${13} /></nav>
-    <header class="page-head"><div class="grow"><h1>${t.label}</h1><p class="muted"><span class="mono">${t.schema && t.schema !== "public" ? t.schema + "." : ""}${t.name}</span>${t.row_count !== null ? ` \u00b7 ${count(t.row_count, "row")}` : ""} \u00b7 ${count(t.fields.length, "column")}</p>${copy && html`<p class="muted">Copy of <a class="link" href=${`/ask/${copy.card}`}>${copy.name}</a>${copy.source ? ` from ${copy.source}` : ""}, updated ${ago(copy.at)}</p>`}</div>
-      ${copy && html`<${Btn} icon="refresh" busy=${copy.busy} onClick=${() => keepCopy({ id: copy.card, name: copy.name })}>Update copy<//>`}<${Btn} icon="sparkles" onClick=${() => go(`/summary/${t.id}`)}>Automatic summary<//><a class="btn main" href=${browse(t)}><${Icon} n="table" /><span>View contents</span></a>${src?.kind === "uploads" && html`<${Menu} items=${[{ label: copy ? "Delete copy" : "Delete table", icon: "trash", danger: true, on: drop }]} />`}</header>
+    <header class="page-head"><div class="grow"><h1>${t.label}</h1><p class="muted"><span class="mono">${t.schema && t.schema !== "public" ? t.schema + "." : ""}${t.name}</span>${t.row_count !== null ? ` \u00b7 ${count(t.row_count, "row")}` : ""} \u00b7 ${count(t.fields.length, "column")}</p>${copy && html`<p class="muted">Copy of <a class="link" href=${`/ask/${copy.card}`}>${copy.name}</a>${copy.source ? ` from ${copy.source}` : ""}, updated ${ago(copy.at)}</p>`}${from && html`<p class="muted" title=${from.path || ""}>${originText(from)}${originNews(from) && !from.busy ? `. ${originNews(from)}` : ""}</p>`}</div>
+      ${copy && html`<${Btn} icon="refresh" busy=${copy.busy} onClick=${() => keepCopy({ id: copy.card, name: copy.name })}>Update copy<//>`}${file && html`<${Btn} icon="refresh" busy=${from?.busy} onClick=${() => updateFile(t)}>Update from ${what}<//>`}<${Btn} icon="sparkles" onClick=${() => go(`/summary/${t.id}`)}>Automatic summary<//><a class="btn main" href=${browse(t)}><${Icon} n="table" /><span>View contents</span></a>${src?.kind === "uploads" && html`<${Menu} items=${[file && from?.path && (from.busy ? { label: "Stop updating", icon: "x", on: () => stopFile(id) } : { label: `Choose another ${what}`, icon: what === "folder" ? "folder" : "sheet", on: () => updateFile(t, { pick: true }) }), { label: copy ? "Delete copy" : "Delete table", icon: "trash", danger: true, on: drop }]} />`}</header>
     <div class="meta"><${Late} label="Display name" value=${t.label} onSave=${(label) => save({ label })} /><${Late} label="Description" value=${t.description || ""} placeholder="Describe what's in this table" onSave=${(description) => save({ description })} /><${Switch} on=${t.hidden} onChange=${(hidden) => save({ hidden })} label="Hide from list" /></div>
     <h2 class="sec">Columns</h2>
     <ul class="fields">${t.fields.map((f) => { const on = open === f.id, to = f.fk_field && S?.fields.get(f.fk_field); return html`<li key=${f.id} class=${cls(f.hidden && "off", on && "open")}>
@@ -195,41 +201,54 @@ function Stats({ f }) {
   return html`<dl class="stats">${bits.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>${s.sampled < 1e9 && html`<p class="muted small">Based on ${count(s.sampled, "row")}.</p>`}`;
 }
 
-const KIND = { number: "Number (1234.5)", number_dot: "Number (1.234,5)", number_comma: "Number (1,234.5)", date: "Date", date_dmy: "Date (31/12/26)", date_mdy: "Date (12/31/26)", bool: "Yes/no", text: "Text", skip: "Skip" };
+const KIND = { number: "Number (1234.5)", number_dot: "Number (1.234,5)", number_comma: "Number (1,234.5)", number_each: "Number (as each file writes it)", date: "Date", date_dmy: "Date (31/12/26)", date_mdy: "Date (12/31/26)", bool: "Yes/no", text: "Text", skip: "Skip" };
 
-/** Unggah dua langkah: baca berkasnya dulu, periksa kolomnya, baru simpan. */
-export function Upload({ file, onClose }) {
-  const [plan, setPlan] = useState(null), [busy, setBusy] = useState(false), [bad, setBad] = useState(null), [at, setAt] = useState(0);
+/** Jendela sistem tidak bisa dibuka di komputer ini, jadi berkasnya dipilih lewat halaman. */
+let noWindow = false;
+
+/** Unggah dua langkah: baca berkas atau foldernya dulu, periksa kolomnya, baru simpan. `into` tabel yang isinya akan diganti. */
+export function Upload({ file, into, onClose }) {
+  const [plan, setPlan] = useState(null), [busy, setBusy] = useState(false), [bad, setBad] = useState(null), [at, setAt] = useState(0), [wait, setWait] = useState(null);
   const pick = useRef(null);
   const mine = sources.use()?.find((s) => s.kind === "uploads");
   const [old, setOld] = useState([]);
   useEffect(() => { if (mine) schema(mine.id).then((s) => setOld(s.tables.filter((t) => !s.copies.some((c) => c.table === t.id))), () => {}); }, [mine?.id]);
   // Isi berkas yang belum disimpan ditahan mesin Tilik di memori, jadi yang tidak jadi dipakai langsung dibuang.
   // `turn` naik tiap kali ada berkas baru atau dialognya ditutup, supaya jawaban yang terlambat tidak menimpa yang terakhir dipilih.
-  const held = useRef(null), turn = useRef(0);
+  const held = useRef(null), turn = useRef(0), stop = useRef(null);
   const release = (token) => { if (token) del(`/api/upload/${token}`).catch(() => {}); };
   const hold = (token) => {
     if (held.current !== token) release(held.current);
     held.current = token;
   };
-  useEffect(() => () => { turn.current++; hold(null); }, []);
-  const read = async (f) => {
+  useEffect(() => () => { turn.current++; stop.current?.abort(); hold(null); }, []);
+  /** Jalankan pembacaan, lalu tampilkan susunan kolomnya. */
+  const read = async (work, what) => {
     const now = ++turn.current;
-    setBusy(true); setBad(null);
-    const body = new FormData();
-    body.append("file", f, f.name);
-    try {
-      const p = await post("/api/upload", body);
-      if (now !== turn.current) return release(p.token);
-      hold(p.token);
-      setPlan({ ...p, sheets: p.sheets.map((s) => ({ ...s, on: s.rows > 0, mode: "new", want: s.name, cols: s.cols.map((c) => ({ ...c, src: c.name })) })) });
-    } catch (e) {
-      if (now !== turn.current) return;
-      setBad(e);
-    }
-    setBusy(false);
+    stop.current?.abort();
+    stop.current = new AbortController();
+    setBusy(true); setBad(null); setWait(what || null);
+    let p;
+    try { p = await work(stop.current.signal); } catch (e) { if (now === turn.current) { setBad(e); setBusy(false); setWait(null); } return null; }
+    if (now !== turn.current) { release(p.token); return null; }
+    setBusy(false); setWait(null);
+    if (!p.token) return p;
+    hold(p.token); setAt(0);
+    const first = p.sheets.findIndex((s) => s.rows > 0);
+    setPlan({ ...p, sheets: p.sheets.map((s, i) => ({ ...s, on: into || p.folder ? i === Math.max(0, first) : s.rows > 0, mode: into ? "replace" : "new", table_id: into, want: s.name, cols: s.cols.map((c) => ({ ...c, src: c.name })) })) });
+    return p;
   };
-  useEffect(() => { if (file) read(file); }, []);
+  const send = (f) => read((signal) => { const body = new FormData(); body.append("file", f, f.name); return post("/api/upload", body, signal); });
+  const ask = async (what) => {
+    if (what === "file" && noWindow) return pick.current.click();
+    const p = await read((signal) => post("/api/pick", { what }, signal), what);
+    if (!p?.unable) return;
+    if (what === "folder") return setBad(new Error(`A window for choosing a folder can't be opened on this computer: ${p.unable}.`));
+    noWindow = true;
+    pick.current.click();
+  };
+  const deep = (on) => read((signal) => post(`/api/pick/${plan.token}`, { deep: on }, signal));
+  useEffect(() => { if (file) send(file); }, []);
   const set = (i, patch) => setPlan((p) => ({ ...p, sheets: p.sheets.map((s, n) => (n === i ? { ...s, ...patch } : s)) }));
   const save = async () => {
     // Selama disimpan berkasnya tidak boleh dibuang, walau dialognya ditutup.
@@ -241,28 +260,32 @@ export function Upload({ file, onClose }) {
       const r = await post(`/api/upload/${plan.token}`, { sheets });
       dropSchema(r.source);
       // Berkasnya sudah tersimpan, jadi daftar yang gagal dimuat ulang bukan gagal simpan.
-      await loadSources().catch(() => {});
+      await Promise.all([loadSources(), loadOrigins()]).catch(() => {});
       onClose();
-      toast(sheets.length > 1 ? `${sheets.length} tables saved.` : `"${sheets[0].name}" saved as a table.`, { action: { label: "Automatic summary", on: () => go(`/summary/${r.tables[0]}`) } });
+      const name = sheets[0].mode === "new" ? sheets[0].name : old.find((t) => t.id === sheets[0].table_id)?.label || sheets[0].name;
+      toast(sheets.length > 1 ? `${sheets.length} tables saved.` : sheets[0].mode === "new" ? `"${name}" saved as a table.` : `"${name}" updated.`, { action: { label: "Automatic summary", on: () => go(`/summary/${r.tables[0]}`) } });
       go(sheets.length > 1 ? `/data/${r.source}` : browse({ db_id: r.source, id: r.tables[0] }));
     } catch (e) {
       if (now !== turn.current) return release(plan.token);
       hold(plan.token); setBad(e); setBusy(false);
     }
   };
-  const drop = (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) read(e.dataTransfer.files[0]); };
+  const drop = (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) send(e.dataTransfer.files[0]); };
+  const again = () => { turn.current++; stop.current?.abort(); hold(null); setPlan(null); setAt(0); setBusy(false); setBad(null); };
   const s = plan?.sheets[at], ok = plan?.sheets.some((x) => x.on) && plan.sheets.filter((x) => x.on).every((x) => (x.mode === "new" ? x.want.trim() : x.table_id) && x.cols.some((c) => c.kind !== "skip"));
-  return html`<${Dialog} title=${plan ? `Check ${plan.file}` : "Upload file"} width=${plan ? 860 : 520} onClose=${onClose} foot=${plan && html`<${Btn} kind="bare" disabled=${busy} onClick=${() => { hold(null); setPlan(null); setAt(0); }}>Choose another file<//><span class="grow"></span><${Btn} kind="main" busy=${busy} disabled=${!ok} onClick=${save}>Save as table<//>`}>
+  const out = [...(plan?.skipped || []), ...(plan?.aside || [])], lost = [plan?.skipped?.length && count(plan.skipped.length, "file"), plan?.aside?.length && count(plan.aside.length, "sheet")].filter(Boolean).join(" and ");
+  return html`<${Dialog} title=${plan ? `Check ${plan.file}` : "Upload file"} width=${plan ? 860 : 520} onClose=${onClose} foot=${plan && html`<${Btn} kind="bare" disabled=${busy} onClick=${again}>Choose another ${plan.folder ? "folder" : "file"}<//><span class="grow"></span><${Btn} kind="main" busy=${busy} disabled=${!ok} onClick=${save}>Save as table<//>`}>
     ${bad && html`<${Problem} error=${bad} />`}
-    ${!plan ? html`<div class="upbox" onDragOver=${(e) => e.preventDefault()} onDrop=${drop}>${busy ? html`<${Loading} text="Reading file\u2026" />` : html`<${Icon} n="sheet" size=${30} /><p>Drag a file here, or</p><${Btn} kind="main" onClick=${() => pick.current.click()}>Choose file<//><p class="muted small">CSV, TSV, Excel (.xlsx, .xls), or ODS. Contents are stored only on this computer.</p>`}
-      <input ref=${pick} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods" onChange=${(e) => e.target.files[0] && read(e.target.files[0])} /></div>`
-    : html`${plan.sheets.length > 1 && html`<div class="sheets">${plan.sheets.map((x, i) => html`<button type="button" key=${i} class=${cls("sheet-tab", i === at && "on", !x.on && "off")} onClick=${() => setAt(i)}><input type="checkbox" checked=${x.on} aria-label=${`Include ${x.name}`} onClick=${(e) => e.stopPropagation()} onChange=${(e) => set(i, { on: e.target.checked })} />${x.name}</button>`)}</div>`}
-      <div class="form"><div class="two"><${Field} label="Save as"><${Select} value=${s.mode} options=${[{ value: "new", label: "New table" }, ...(old.length ? [{ value: "append", label: "Add to an existing table" }, { value: "replace", label: "Replace an existing table's contents" }] : [])]} onChange=${(mode) => set(at, { mode })} /><//>
+    ${!plan ? html`<div class="upbox" onDragOver=${(e) => e.preventDefault()} onDrop=${drop}>${wait ? html`<${Wait} what=${wait} other=${wait === "file" && (() => { turn.current++; stop.current?.abort(); setBusy(false); setWait(null); pick.current.click(); })} />` : busy ? html`<${Loading} text="Reading file\u2026" />` : html`<${Icon} n="sheet" size=${30} /><p>Drag a file here, or</p><div class="ups"><${Btn} kind="main" onClick=${() => ask("file")}>Choose file<//>${!into && html`<${Btn} icon="folder" onClick=${() => ask("folder")}>Import from folder<//>`}</div><p class="muted small">CSV, TSV, Excel (.xlsx, .xls), or ODS. Contents are stored only on this computer.${into ? "" : " A folder's files are combined into one table."}</p>`}
+      <input ref=${pick} type="file" hidden accept=".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods" onChange=${(e) => e.target.files[0] && send(e.target.files[0])} /></div>`
+    : html`${plan.folder && html`<div class="from"><p>${!plan.files ? "No Excel or CSV files directly in this folder." : !s ? `${count(plan.files, "file")}, but none can be read.` : `${s.files === plan.files ? count(plan.files, "file") : `${s.files} of ${count(plan.files, "file")}`} combined into one table.`}${out.length ? html` ${lost} left out. <${Drop} class="link" width=${420} label="See why some were left out" panel=${() => html`<ul class="outs">${out.map((x) => html`<li key=${x.file}><b>${x.file}</b><span class="muted">${x.why}</span></li>`)}</ul>`}>See why<//>` : ""}</p>${(plan.below > 0 || plan.deep) && html`<label class="check"><input type="checkbox" checked=${plan.deep} disabled=${busy} onChange=${(e) => deep(e.target.checked)} /><span>Include subfolders${plan.below ? ` (${count(plan.below, "more file")})` : ""}</span></label>`}</div>`}
+      ${plan.sheets.length > 1 && html`<div class="sheets">${plan.sheets.map((x, i) => html`<div key=${i} class=${cls("sheet-tab", i === at && "on", !x.on && "off")}><input type="checkbox" checked=${x.on} aria-label=${`Include ${x.name}`} onChange=${(e) => set(i, { on: e.target.checked })} /><button type="button" aria-pressed=${i === at} onClick=${() => setAt(i)}>${x.name}</button></div>`)}</div>`}
+      ${s && html`<div class="form"><div class="two"><${Field} label="Save as"><${Select} value=${s.mode} options=${[{ value: "new", label: "New table" }, ...(old.length ? [!plan.folder && { value: "append", label: "Add to an existing table" }, { value: "replace", label: "Replace an existing table's contents" }].filter(Boolean) : [])]} onChange=${(mode) => set(at, { mode })} /><//>
         ${s.mode === "new" ? html`<${Field} label="Table name"><${Input} value=${s.want} onInput=${(want) => set(at, { want })} /><//>` : html`<${Field} label="Table"><${Select} value=${s.table_id ?? ""} options=${[{ value: "", label: "Pick a table" }, ...old.map((t) => ({ value: t.id, label: t.label }))]} onChange=${(table_id) => set(at, { table_id: table_id || undefined })} /><//>`}</div>
-      ${s.mode === "append" && html`<${Note}>Column names must match the target table. Columns missing from the file will be empty.<//>`}
+      ${s.mode === "append" && html`<${Note}>Column names must match the target table. Columns missing from the file will be empty. A table that combines several uploads can't be updated from a file later.<//>`}
       <p class="muted">${count(s.rows, "row")}, ${count(s.cols.length, "column")}. Check each column's type, especially numbers and dates.</p></div>
       <div class="upcols"><table><thead><tr>${s.cols.map((c, i) => html`<th key=${i} class=${c.kind === "skip" && "off"}><input class="input" value=${c.name} aria-label="Column name" onInput=${(e) => set(at, { cols: s.cols.map((x, n) => (n === i ? { ...x, name: e.target.value } : x)) })} /><${Select} value=${c.kind} aria-label="Column type" options=${c.options.map((k) => ({ value: k, label: KIND[k] || k }))} onChange=${(kind) => set(at, { cols: s.cols.map((x, n) => (n === i ? { ...x, kind } : x)) })} />${c.note && html`<small class="warnt">${c.note}</small>`}</th>`)}</tr></thead>
-        <tbody>${Array.from({ length: Math.max(0, ...s.cols.map((c) => c.samples.length)) }, (_, r) => html`<tr key=${r}>${s.cols.map((c, i) => html`<td key=${i} class=${c.kind === "skip" && "off"}>${c.samples[r] ?? ""}</td>`)}</tr>`)}</tbody></table></div>`}
+        <tbody>${Array.from({ length: Math.max(0, ...s.cols.map((c) => c.samples.length)) }, (_, r) => html`<tr key=${r}>${s.cols.map((c, i) => html`<td key=${i} class=${c.kind === "skip" && "off"}>${c.samples[r] ?? ""}</td>`)}</tr>`)}</tbody></table></div>`}`}
   <//>`;
 }
 

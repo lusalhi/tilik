@@ -3,6 +3,7 @@ use crate::copies::Busy;
 use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
 use crate::last::Last;
+use crate::origin::{Folder, Found, Watch};
 use crate::query::compile::{self, Ctx};
 use crate::query::past::Versus;
 use crate::query::sql::{Dialect, Sql, WeekStart};
@@ -29,10 +30,22 @@ const HOLD: Duration = Duration::from_secs(3600);
 /// Paling banyak sebanyak ini yang ditahan bersamaan.
 const HELD: usize = 3;
 
-pub struct Pending {
-    until: Instant,
+/// Berkas atau folder yang sudah dibaca, menunggu disimpan.
+#[derive(Default)]
+pub struct Held {
     pub file: String,
     pub sheets: Vec<Sheet>,
+    /// Waktu isinya dibaca.
+    pub at: String,
+    /// Berkasnya di komputer ini, kalau dipilih lewat jendela milik sistem.
+    pub from: Option<Found>,
+    /// Folder yang isinya akan digabung. `sheets` kosong, karena isinya baru dibaca lagi waktu disimpan.
+    pub folder: Option<Arc<Folder>>,
+}
+
+struct Pending {
+    until: Instant,
+    held: Held,
 }
 
 pub struct App {
@@ -45,6 +58,8 @@ pub struct App {
     pub uploads: tokio::sync::Mutex<()>,
     /// Pertanyaan yang salinannya sedang dibuat atau diperbarui.
     pub copying: Busy,
+    /// Tabel yang asalnya sedang dibaca ulang.
+    pub watch: Watch,
     pub quit: Notify,
     /// true selama data contoh sedang dibuat, supaya halaman depan tidak mengira datanya kosong.
     pub preparing: AtomicBool,
@@ -90,7 +105,7 @@ const ROUND: &str = "results_round";
 
 impl App {
     pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
-        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {
@@ -239,20 +254,22 @@ impl App {
     }
 
     /// Tahan isi berkas unggahan sampai disimpan, dibatalkan, atau waktunya habis.
-    pub fn hold(self: &Arc<App>, token: String, file: String, sheets: Vec<Sheet>) {
-        self.hold_for(HOLD, token, file, sheets);
+    pub fn hold(self: &Arc<App>, token: String, it: Held) {
+        self.hold_for(HOLD, token, it);
     }
 
-    fn hold_for(self: &Arc<App>, time: Duration, token: String, file: String, sheets: Vec<Sheet>) {
+    fn hold_for(self: &Arc<App>, time: Duration, token: String, it: Held) {
         let until = Instant::now() + time;
         let mut gone = vec![];
         {
             let mut held = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            // Yang memakai nomor yang sama diganti, jadi tidak perlu membuang unggahan lain.
+            gone.extend(held.remove(&token));
             while held.len() >= HELD {
                 let Some(oldest) = held.iter().min_by_key(|(_, p)| p.until).map(|(k, _)| k.clone()) else { break };
                 gone.extend(held.remove(&oldest));
             }
-            held.insert(token, Pending { until, file, sheets });
+            held.insert(token, Pending { until, held: it });
         }
         discard(gone);
         self.expire(until);
@@ -260,9 +277,9 @@ impl App {
 
     /// Kembalikan berkas yang gagal disimpan. Upload lain yang masih ditahan tidak ikut dibuang,
     /// jadi untuk sementara jumlahnya boleh lebih satu.
-    pub fn put_back(self: &Arc<App>, token: String, held: Pending) {
+    pub fn put_back(self: &Arc<App>, token: String, held: Held) {
         let until = Instant::now() + HOLD;
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, Pending { until, ..held });
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(token, Pending { until, held });
         self.expire(until);
     }
 
@@ -279,13 +296,18 @@ impl App {
     }
 
     /// Ambil berkas yang ditahan untuk disimpan.
-    pub fn take_held(&self, token: &str) -> Option<Pending> {
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(token)
+    pub fn take_held(&self, token: &str) -> Option<Held> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(token).map(|p| p.held)
+    }
+
+    /// Folder yang ditahan. Isinya tetap ditahan sampai benar-benar tersimpan.
+    pub fn held_folder(&self, token: &str) -> Option<Arc<Folder>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).get(token)?.held.folder.clone()
     }
 
     /// Unggahan ini batal disimpan.
     pub fn drop_held(&self, token: &str) {
-        discard(self.take_held(token).into_iter().collect());
+        discard(self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(token).into_iter().collect());
     }
 
     /// Database tempat berkas unggahan disimpan, dibuat saat pertama dipakai.
@@ -351,8 +373,9 @@ mod tests {
             k
         };
         let long = Duration::from_secs(600);
-        app.hold_for(Duration::from_millis(50), "short".into(), "a.csv".into(), vec![]);
-        app.hold_for(long, "b".into(), "b.csv".into(), vec![]);
+        let it = |file: &str| Held { file: file.into(), ..Default::default() };
+        app.hold_for(Duration::from_millis(50), "short".into(), it("a.csv"));
+        app.hold_for(long, "b".into(), it("b.csv"));
         assert_eq!(held(), ["b", "short"]);
         // Tidak ada unggahan lain sesudahnya, tapi yang waktunya habis tetap dibuang.
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -363,7 +386,7 @@ mod tests {
         assert!(held().is_empty());
 
         for (i, k) in ["1", "2", "3", "4"].into_iter().enumerate() {
-            app.hold_for(long + Duration::from_secs(i as u64), k.into(), "c.csv".into(), vec![]);
+            app.hold_for(long + Duration::from_secs(i as u64), k.into(), it("c.csv"));
         }
         assert_eq!(held(), ["2", "3", "4"]);
         let failed = app.take_held("3").unwrap();
@@ -371,10 +394,14 @@ mod tests {
         assert_eq!(held(), ["2", "4"]);
 
         // Gagal disimpan sementara tempatnya sudah terisi: yang lain tidak boleh hilang.
-        app.hold_for(long * 2, "5".into(), "d.csv".into(), vec![]);
+        app.hold_for(long * 2, "5".into(), it("d.csv"));
         app.put_back("3".into(), failed);
         assert_eq!(held(), ["2", "3", "4", "5"]);
-        app.hold_for(long * 2, "6".into(), "e.csv".into(), vec![]);
+        app.hold_for(long * 2, "6".into(), it("e.csv"));
+        assert_eq!(held(), ["3", "5", "6"]);
+
+        // Folder yang dibaca ulang memakai nomor yang sama, jadi unggahan lain tidak perlu mengalah.
+        app.hold_for(long, "5".into(), it("f.csv"));
         assert_eq!(held(), ["3", "5", "6"]);
     }
 

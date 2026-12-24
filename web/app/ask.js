@@ -12,7 +12,8 @@ import { ColumnPicker, FilterEditor } from "./filters.js";
 import { Param, varParam } from "./params.js";
 import { SaveDialog, MoveDialog, AddToBoard, ExportMenu, SqlDialog, RecordDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { autoTitle, tidy, drills, pin, groupFor, askUrl, pack, unpack, newQuery, grouped, sameRef, columnsOf, findCol, filterText } from "./model.js";
-import { useCopy, keepCopy, dropCopy, askCopy, useRenewed, OwnCopy, UsedCopies } from "./copies.js";
+import { useCopy, keepCopy, dropCopy, askCopy, useRenewed, OwnCopy } from "./copies.js";
+import { UsedCopies } from "./files.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 const mem = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("tilik." + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("tilik." + k, JSON.stringify(v)); } catch { /* penyimpanan browser dimatikan */ } } };

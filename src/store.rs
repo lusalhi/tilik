@@ -1,6 +1,6 @@
 //! Penyimpanan milik Tilik sendiri: sambungan, metadata, pertanyaan, dan dashboard.
 use crate::drivers::ConnSpec;
-use crate::{copies, history};
+use crate::{copies, history, origin};
 use crate::query::sql::Dialect;
 use crate::query::{Ask, CardDef};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
@@ -237,6 +237,7 @@ impl Store {
         }
         conn.execute_batch(history::SCHEMA)?;
         conn.execute_batch(copies::SCHEMA)?;
+        conn.execute_batch(origin::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.
