@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Nyalakan Tilik dengan folder data sementara, pastikan isinya bekerja, lalu tutup lagi.
 
-Pakai: nyala.py <berkas tilik> [--jendela] [--foto <berkas png>]
+Pakai: nyala.py <berkas tilik> [--jendela] [--foto <berkas png>] [--devtools <pintu>]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
-Di Windows, halaman di dalam jendelanya juga dibaca, karena mesin webnya bisa ditanyai dari luar.
+Yang diuji hanya bingkai jendelanya, kecuali kalau ada --devtools: isi halamannya ikut dibaca lewat pintu itu.
+WebView2 harus sudah diminta membuka pintunya lewat registry, lihat ci.yml. Variabel lingkungannya bisa diabaikan.
 Dengan --foto, layar Windows dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal.
 """
 import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.request
@@ -114,7 +115,7 @@ def periksa(proses, folder, jendela, pintu, foto):
         # Kalau mesin webnya gagal, Tilik pindah ke browser dan jendelanya tercatat tertutup.
         time.sleep(5)
         assert json.loads(minta(alamat, "/api/boot"))["window"], "jendelanya tidak terbuka"
-        print("jendelanya terbuka")
+        print("jendelanya terbuka" + ("" if pintu else ", isinya tidak diperiksa"))
         if pintu:
             def tampil():
                 isi = isi_jendela(pintu, alamat)
@@ -138,20 +139,16 @@ def main():
     p.add_argument("berkas")
     p.add_argument("--jendela", action="store_true")
     p.add_argument("--foto")
+    p.add_argument("--devtools", type=int)
     a = p.parse_args()
     jendela, windows = a.jendela, sys.platform == "win32"
     # Di Windows, mesin web kadang masih memegang berkasnya sebentar setelah Tilik ditutup.
     with tempfile.TemporaryDirectory(prefix="tilik-nyala-", ignore_cleanup_errors=True) as t:
         folder, catatan = Path(t) / "data", Path(t) / "keluaran.txt"
-        env, pintu = dict(os.environ), None
-        if jendela and windows:
-            with socket.create_server(("127.0.0.1", 0)) as s:
-                pintu = s.getsockname()[1]
-            env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={pintu}"
         with catatan.open("wb") as keluar:
-            proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *([] if jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar, env=env)
+            proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *([] if jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar)
             try:
-                periksa(proses, folder, jendela, pintu, a.foto)
+                periksa(proses, folder, jendela, a.devtools, a.foto)
             except (AssertionError, OSError, subprocess.TimeoutExpired) as e:
                 if windows and jendela:
                     print(keadaan())
