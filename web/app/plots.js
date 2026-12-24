@@ -2,7 +2,7 @@
 import { html, useState, useMemo, useSize, cls } from "./kit.js";
 import { Icon } from "./ui.js";
 import { num, show, brief, date, MONTHS } from "./format.js";
-import { color, textWidth, clip, niceScale, fillKeys, running, keyOf, byValue, shape, paint, tint, grew, small, peak, Tip, Headline } from "./charts.js";
+import { color, textWidth, clip, niceScale, fillKeys, running, keyOf, byValue, shape, paint, tint, grew, small, peak, since, shift, Tip, Headline } from "./charts.js";
 
 const BOLD = "600 13px 'Hanken Grotesk'", SMALL = "500 12px 'Hanken Grotesk'";
 const pct = (a, b) => (b ? num((a / b) * 100, { max: a / b < 0.1 ? 1 : 0 }) + "%" : "\u2013");
@@ -38,7 +38,7 @@ export function ranked(res, pick, adds, slots) {
 /** Batang tipis di belakang nama, angka di kolomnya sendiri supaya tidak saling menutupi. */
 export function Ranking({ model, opts, onPick }) {
   const [act, setAct] = useState(null);
-  const { x, moves } = model, s = model.series[0], c = opts.cols[s.ci], f = opts.formats?.[c.name] || {}, hue = color(s.slot);
+  const { x, past } = model, s = model.series[0], moves = model.moves || (past && { title: `vs ${past.lean}`, of: x.keys.map((_, i) => shift(s.values[i], past.values[i])) }), c = opts.cols[s.ci], f = opts.formats?.[c.name] || {}, hue = color(s.slot);
   const top = Math.max(...s.values.map((v) => v || 0), 1e-12), bare = opts.labels === "none";
   const name = (k) => (empty(k) ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name]));
   const text = (v) => (empty(v) ? "\u2013" : opts.exact ? show(v, c, f) : brief(v, c, f));
@@ -52,10 +52,10 @@ export function Ranking({ model, opts, onPick }) {
       return html`<button type="button" key=${keyOf(k)} class=${cls("rank-r", act?.i === i && "on")} disabled=${!onPick} onPointerMove=${(e) => at(e, i)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)} onClick=${(e) => onPick?.({ i, s, x: e.clientX, y: e.clientY })}>
         <span class="rank-n"><i style=${{ width: `${((v || 0) / top) * 100}%`, background: tint(hue), borderColor: hue }}></i><span title=${name(k)}>${name(k)}</span></span>
         ${!bare && html`<b>${text(v)}</b>`}
-        ${moves && (empty(d) ? html`<em>\u2013</em>` : html`<em class=${d ? ((d > 0) === (opts.good !== "down") ? "good" : "bad") : ""}>${d !== 0 && html`<${Icon} n=${d > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${grew(d)}</em>`)}
+        ${moves && (empty(d) ? html`<em>${past && s.add && v > 0 ? "New" : "\u2013"}</em>` : html`<em class=${d ? ((d > 0) === (opts.good !== "down") ? "good" : "bad") : ""}>${d !== 0 && html`<${Icon} n=${d > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${grew(d)}</em>`)}
       </button>`;
     })}</div>
-    ${act && html`<${Tip} at=${act} title=${name(x.keys[act.i])} rows=${[{ color: hue, name: s.name, value: empty(s.values[act.i]) ? "\u2013" : show(s.values[act.i], c, f) }]} />`}
+    ${act && html`<${Tip} at=${act} title=${name(x.keys[act.i])} rows=${[{ color: hue, name: s.name, value: empty(s.values[act.i]) ? "\u2013" : show(s.values[act.i], c, f) }, ...(past && !model.moves ? since(past, act.i, s.values[act.i], c, f, opts.good) : [])]} />`}
   </div>`;
 }
 

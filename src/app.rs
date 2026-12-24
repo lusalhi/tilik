@@ -2,6 +2,7 @@
 use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
 use crate::query::compile::{self, Ctx};
+use crate::query::past::Versus;
 use crate::query::sql::{Dialect, Sql, WeekStart};
 use crate::query::{Ask, Filter, native};
 use crate::store::Store;
@@ -63,6 +64,7 @@ pub struct Ready {
     pub sql: Sql,
     pub cols: Option<Vec<OutCol>>,
     pub cap: usize,
+    pub versus: Option<Versus>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +73,8 @@ pub struct Answer {
     pub rows: Rows,
     pub limit: usize,
     pub ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versus: Option<Versus>,
 }
 
 impl App {
@@ -129,11 +133,11 @@ impl App {
                 let cap = cap.unwrap_or(if grouped { GROUP_ROWS } else { RAW_ROWS });
                 // Satu baris lebih diminta supaya ketahuan kalau hasilnya terpotong.
                 let c = compile::compile(&q, &ctx, Some(cap as u64 + 1), 0)?;
-                Ready { engine, dialect, sql: c.sql, cols: Some(c.cols), cap }
+                Ready { engine, dialect, sql: c.sql, cols: Some(c.cols), cap, versus: c.versus }
             }
             Ask::Native(n) => {
                 let sql = native::expand(n, &extra.vars, &ctx)?;
-                Ready { engine, dialect, sql, cols: None, cap: cap.unwrap_or(GROUP_ROWS) }
+                Ready { engine, dialect, sql, cols: None, cap: cap.unwrap_or(GROUP_ROWS), versus: None }
             }
         })
     }
@@ -160,7 +164,7 @@ impl App {
         let r = self.prepare(ask, extra, None)?;
         let job = self.job(&r);
         let rows = collect(r.engine.clone(), job).await?;
-        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64 })
+        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus })
     }
 
     pub async fn sync(self: &Arc<App>, id: i64) -> Res<()> {

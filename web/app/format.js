@@ -58,13 +58,14 @@ export function short(v, max = 1) {
 
 /** Satu gaya untuk seluruh label sumbu, dipilih dari nilai terbesarnya. */
 export function axisFormat(top, col, f = {}) {
-  const pct = f.style === "percent";
-  if (pct) return (v) => num(v * 100, { max: 1 }) + "%";
+  if (isPct(col, f)) return (v) => num(v * 100, { max: 1 }) + "%";
   const [u, s] = top >= 10000 ? unitFor(top) : [1, ""];
   const pre = isMoney(col, f) ? "" : f.prefix || "";
   return (v) => (v === 0 ? "0" : pre + num(v / u, { max: 2 }) + s + (f.suffix || ""));
 }
 
+/** Kolom perubahan berisi pecahan (0,1 artinya naik 10%), jadi tampil sebagai persen kecuali diatur lain. */
+export const isPct = (col, f = {}) => f.style === "percent" || (!f.style && col?.role === "change");
 export const isMoney = (col, f = {}) => f.style === "money" || (!f.style && col?.semantic === "money");
 export const money = (text) => {
   const c = prefs.currency;
@@ -109,6 +110,30 @@ export function date(s, unit, brief) {
   }
 }
 
+/**
+ * Rentang waktu sependek mungkin: "Nov 2026", "Q3 2026", "1\u201324 Nov 2026", atau "23 Dec 2026, until 13:45".
+ * to tidak termasuk. Jam di ujung rentang yang lebih dari sehari tidak ditulis. thisYear: tahun yang tidak perlu disebut.
+ */
+export function between(from, to, thisYear) {
+  const a = pieces(from), end = stamp(to), b = pieces(iso(end - 1e3, true));
+  if (!a || !b) return "";
+  const z = pieces(iso(end, true)), midnight = (p) => !p.h && !p.i && !p.s, year = (y) => (y === thisYear ? "" : ` ${y}`);
+  const mon = (p) => MONTHS[p.m - 1], day = (p) => `${p.d} ${mon(p)}`, clock = (p) => `${two(p.h)}:${two(p.i)}`, dash = "\u2013";
+  if (midnight(a) && midnight(z) && a.d === 1 && z.d === 1) {
+    const n = (z.y - a.y) * 12 + z.m - a.m;
+    if (n === 1) return mon(a) + year(a.y);
+    if (n === 12 && a.m === 1) return String(a.y);
+    if (n === 3 && a.m % 3 === 1) return `Q${Math.ceil(a.m / 3)}${year(a.y)}`;
+    return a.y === b.y ? `${mon(a)}${dash}${mon(b)}${year(a.y)}` : `${mon(a)} ${a.y}${dash}${mon(b)} ${b.y}`;
+  }
+  if (a.y === b.y && a.m === b.m && a.d === b.d) {
+    if (midnight(a)) return day(a) + year(a.y) + (midnight(z) ? "" : `, until ${clock(z)}`);
+    return `${day(a)}${year(a.y)} ${clock(a)}` + (end - stamp(from) === 36e5 || end - stamp(from) <= 6e4 ? "" : `${dash}${clock(z)}`);
+  }
+  if (a.y !== b.y) return `${day(a)} ${a.y}${dash}${day(b)} ${b.y}`;
+  return (a.m === b.m ? String(a.d) : day(a)) + dash + day(b) + year(b.y);
+}
+
 export function part(v, bucket) {
   switch (bucket) {
     case "day_of_week": return DAYS[v - 1] || String(v);
@@ -129,7 +154,7 @@ export function show(v, c = {}, f = {}) {
     if (f.style === "plain" || (!f.style && ["pk", "fk", "latitude", "longitude"].includes(c.semantic))) return String(v);
     const fixed = f.decimals === 0 || f.decimals > 0 ? { min: f.decimals, max: f.decimals } : null;
     let t;
-    if (f.style === "percent") t = num(Number(v) * 100, fixed || { max: 1 }) + "%";
+    if (isPct(c, f)) t = num(Number(v) * 100, fixed || { max: 1 }) + "%";
     else if (f.style === "compact") t = short(v, fixed ? f.decimals : 1);
     else if (isMoney(c, f)) t = money(num(v, fixed || { max: Math.abs(Number(v)) >= 1000 ? 0 : 2 }));
     else t = num(v, fixed || { max: 2 });
@@ -142,7 +167,7 @@ export function show(v, c = {}, f = {}) {
 /** Versi pendek untuk label di atas batang dan kotak angka. Ribuan kecil tetap ditulis utuh. */
 export function brief(v, c = {}, f = {}, max = 1) {
   if (v === null || v === undefined) return "";
-  if (f.style === "percent") return show(v, c, f);
+  if (isPct(c, f)) return show(v, c, f);
   const a = Math.abs(Number(v)), t = a >= 1000 && a < 10000 ? num(v, { max: 0 }) : short(v, max);
   return isMoney(c, f) ? money(t) : (f.prefix || "") + t + (f.suffix || "");
 }

@@ -805,7 +805,7 @@ pub fn aggregate(d: Dialect, name: &str, x: &Sql, t: Ty) -> Res<(Sql, Ty)> {
     })
 }
 
-fn date_add(d: Dialect, x: &Sql, t: Ty, n: &Sql, unit: &str) -> (Sql, Ty) {
+pub(super) fn date_add(d: Dialect, x: &Sql, t: Ty, n: &Sql, unit: &str) -> (Sql, Ty) {
     let (mult, base) = match unit {
         "week" => (7, "day"),
         "quarter" => (3, "month"),

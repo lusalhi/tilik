@@ -183,11 +183,14 @@ function AskView({ card: first, start, version, back, onTurn }) {
   const openRow = !agg && q ? (row) => setDlg({ row, pk: pkAt >= 0 ? row[pkAt] : undefined }) : undefined;
   const addFilter = (f) => setQ({ ...clone(q), filters: [...(q.filters || []), f] });
   const sortBy = (c, desc) => {
-    const i = r.res.cols.indexOf(c), nG = q.groups?.length || 0;
+    // Kolom pembanding diurutkan lewat hitungan pemiliknya.
+    const own = c.of ? r.res.cols.findIndex((o) => o.name === c.of) : -1, nG = q.groups?.length || 0;
+    if (own >= 0) return setQ({ ...clone(q), sort: [{ agg: own - nG, part: c.role, desc }] });
+    const i = r.res.cols.indexOf(c);
     setQ({ ...clone(q), sort: [agg ? (i < nG ? { group: i, desc } : { agg: i - nG, desc }) : { col: c.r, desc }] });
   };
   const sortOf = (c, i) => {
-    const nG = q?.groups?.length || 0, s = (q?.sort || []).find((x) => (agg ? (x.group !== undefined ? x.group === i : x.agg === i - nG) : sameRef(x.col, c.r)));
+    const nG = q?.groups?.length || 0, s = (q?.sort || []).find((x) => (agg ? (x.group !== undefined ? x.group === i : c.of ? x.part === c.role && r.res.cols[x.agg + nG]?.name === c.of : !x.part && x.agg === i - nG) : sameRef(x.col, c.r)));
     return s ? (s.desc ? "desc" : "asc") : null;
   };
   const type = r.res && (viz.type && !blocked(viz.type, r.res) ? viz.type : autoShape(r.res));

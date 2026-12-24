@@ -1,7 +1,7 @@
 // Tabel yang tetap ringan untuk ribuan baris, dan tabel silang.
 import { html, useState, useMemo, useEffect, useSize, cls } from "./kit.js";
-import { show, isNum, num } from "./format.js";
-import { textWidth } from "./charts.js";
+import { show, isNum, isPct, num } from "./format.js";
+import { textWidth, verdict } from "./charts.js";
 import { Icon } from "./ui.js";
 import { ready, fits, ruleText } from "./rules.js";
 import { typeIcon } from "./model.js";
@@ -10,8 +10,9 @@ const ROW = 34, HEAD = 36;
 const right = (c, f) => isNum(c.ty) && !c.bucket && f.style !== "plain" || !!c.bin_width;
 const safeUrl = (v) => /^https?:\/\//i.test(v);
 
-function Cell({ v, c, f }) {
+function Cell({ v, c, f, good }) {
   if (v === null || v === undefined) return html`<span class="nil">\u2013</span>`;
+  if (c.role === "change" && isPct(c, f)) return html`<${Delta} v=${v} good=${good}>${show(Math.abs(v), c, f)}<//>`;
   const t = show(v, c, f);
   if (typeof v === "string" && !c.bucket) {
     if (f.style === "image" && safeUrl(v)) return html`<img src=${v} alt="" loading="lazy" referrerpolicy="no-referrer" />`;
@@ -21,6 +22,9 @@ function Cell({ v, c, f }) {
   if (typeof v === "boolean") return html`<span class=${cls("yn", v && "yes")}>${t}</span>`;
   return t;
 }
+
+/** Naik atau turun sekian persen, dengan panah supaya artinya tidak bergantung pada warna. */
+const Delta = ({ v, good, children }) => html`<span class=${cls("delta", verdict(v, good))}>${v !== 0 && html`<${Icon} n=${v > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${children}</span>`;
 
 /** Urutkan salinan baris di layar tanpa menjalankan kueri lagi. */
 export function sortRows(rows, i, desc, col) {
@@ -38,9 +42,9 @@ export function sortRows(rows, i, desc, col) {
 /**
  * res: {cols, rows}. hide: nama kolom yang disembunyikan. order: urutan nama kolom.
  * onHead(col, el), onCell({col, value, row, el}), onRow(row): semuanya opsional.
- * rules: aturan warna sel. Kalau beberapa cocok untuk satu sel, yang paling atas yang dipakai.
+ * good: arah yang bagus untuk kolom perubahan. rules: aturan warna sel. Kalau beberapa cocok untuk satu sel, yang paling atas yang dipakai.
  */
-export function Table({ res, formats = {}, hide = [], order, rules, sort, onHead, onCell, onRow, mini, widths, onWidth }) {
+export function Table({ res, formats = {}, hide = [], order, rules, good, sort, onHead, onCell, onRow, mini, widths, onWidth }) {
   const { cols, rows } = res;
   const [box, { w, h }] = useSize();
   const [top, setTop] = useState(0);
@@ -63,7 +67,7 @@ export function Table({ res, formats = {}, hide = [], order, rules, sort, onHead
     let m = textWidth(c.label, "650 12.5px 'Hanken Grotesk'") + 48;
     for (let r = 0; r < Math.min(80, rows.length); r++) {
       const v = rows[r][i];
-      if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), font) + 28);
+      if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), font) + (c.role === "change" ? 42 : 28));
     }
     return Math.round(Math.max(64, Math.min(320, m)));
   }), [vis, rows, formats, widths, tones]);
@@ -112,7 +116,7 @@ export function Table({ res, formats = {}, hide = [], order, rules, sort, onHead
           ${lead ? html`<button type="button" class="lead" tabindex="-1" aria-label="Open row details" title="Open row details" onClick=${() => onRow(r)}><${Icon} n="expand" size=${12} /></button>` : null}
           ${vis.map((i, k) => {
             const c = cols[i], f = formats[c.name] || {}, v = r[i], tone = tones[i].find((t) => fits(t, v, c));
-            return html`<div role="gridcell" key=${c.name} class=${cls("td", right(c, f) && "num", onCell && "hot", tone && "tone tone-" + tone.tone, cur?.r === ri && cur.k === k && "cur")} title=${(v === null || v === undefined ? "Empty" : String(v).slice(0, 600)) + (tone ? "\n" + ruleText(tone, c, f) : "")} onClick=${onCell && ((e) => { setCur({ r: ri, k }); onCell({ col: c, value: v, row: r, x: e.clientX || e.currentTarget.getBoundingClientRect().left + 20, y: e.clientY || e.currentTarget.getBoundingClientRect().bottom }); })}><${Cell} v=${v} c=${c} f=${f} /></div>`;
+            return html`<div role="gridcell" key=${c.name} class=${cls("td", right(c, f) && "num", onCell && "hot", tone && "tone tone-" + tone.tone, cur?.r === ri && cur.k === k && "cur")} title=${(v === null || v === undefined ? "Empty" : String(v).slice(0, 600)) + (tone ? "\n" + ruleText(tone, c, f) : "")} onClick=${onCell && ((e) => { setCur({ r: ri, k }); onCell({ col: c, value: v, row: r, x: e.clientX || e.currentTarget.getBoundingClientRect().left + 20, y: e.clientY || e.currentTarget.getBoundingClientRect().bottom }); })}><${Cell} v=${v} c=${c} f=${f} good=${good} /></div>`;
           })}<span></span>
         </div>`;
       })}
