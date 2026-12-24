@@ -255,7 +255,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       onDrop=${() => { const id = dlg.param; setDlg(null); setValue(id, undefined); setDraft((d) => ({ ...d, params: d.params.filter((x) => x.id !== id), tiles: d.tiles.map((t) => { if (!t.opts.maps?.[id]) return t; const { [id]: _, ...maps } = t.opts.maps; return { ...t, opts: { ...t.opts, maps } }; }) })); }} />`}
   </main>`;
 }
-const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tiles: b.tiles.map(({ k, card, ...t }) => ({ ...t, name: card?.name })) });
+const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tiles: b.tiles.map(({ kind, card_id, x, y, w, h, opts, card }) => ({ kind, card_id: card_id ?? null, x, y, w, h, opts, name: card?.name })) });
 
 function CardPicker({ onPick }) {
   const lib = library.use() || [];

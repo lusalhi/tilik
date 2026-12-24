@@ -113,7 +113,7 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
         v
     };
     // Penghuninya ikut dibandingkan, supaya dua kartu seukuran yang bertukar tempat tetap tercatat.
-    let who = |t: &Value| if t["kind"] == "card" { t["card_id"].clone() } else if written { t["kind"].clone() } else { t["opts"].clone() };
+    let who = |t: &Value| if t["kind"] == "card" { t["card_id"].clone() } else { json!([t["kind"], if written { &Value::Null } else { &t["opts"] }]) };
     let place = |l: &[&Value]| l.iter().map(|t| (["x", "y", "w", "h"].map(|k| t[k].clone()), who(t))).collect::<Vec<_>>();
     add(!gone.is_empty() || !new.is_empty(), "cards");
     if gone.is_empty() && new.is_empty() {
@@ -297,11 +297,14 @@ mod tests {
         let s = Store::memory().unwrap();
         let (a, b) = (s.save_card(&card(0, "Omzet", "SELECT 1")).unwrap(), s.save_card(&card(0, "Stok", "SELECT 1")).unwrap());
         let note = |text: &str, x| tile(None, x, json!({ "text": text }));
+        let head = |text: &str, x| Tile { kind: "heading".into(), ..note(text, x) };
         let id = s.save_board(&board(0, vec![tile(Some(a), 0, json!({})), tile(Some(b), 6, json!({})), note("Satu", 12), note("Dua", 18)])).unwrap();
         let steps = [
             (vec![tile(Some(b), 0, json!({})), tile(Some(a), 6, json!({})), note("Satu", 12), note("Dua", 18)], json!(["layout"])),
             (vec![tile(Some(b), 0, json!({})), tile(Some(a), 6, json!({})), note("Dua", 12), note("Satu", 18)], json!(["layout"])),
             (vec![tile(Some(b), 0, json!({})), tile(Some(a), 6, json!({})), note("Dua", 12), note("Tiga", 18)], json!(["text"])),
+            (vec![head("Sama", 12), note("Sama", 18)], json!(["cards", "text"])),
+            (vec![note("Sama", 12), head("Sama", 18)], json!(["layout"])),
         ];
         for (n, (tiles, want)) in steps.into_iter().enumerate() {
             s.save_board(&board(id, tiles)).unwrap();

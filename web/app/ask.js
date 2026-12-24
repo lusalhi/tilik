@@ -67,6 +67,14 @@ function AskView({ card: first, start, version, back, onTurn }) {
   // Versi lama yang hanya dilihat boleh ditinggalkan tanpa ditanya.
   const intact = old && same(tidy(ask), tidy(old.ask)) && same(viz, old.viz || {});
   const looking = intact && !back.changed;
+  // Isian yang diubah selama melihat versi lama ikut dibawa kembali, seperti filter di dashboard.
+  const [arrived] = useState(vars);
+  const home = back && { ...back, vars: { ...back.vars } };
+  for (const [k, v] of Object.entries(home?.ask.native?.vars || {})) if (ask.native?.vars?.[k]?.type === v.type && !same(vars[k], arrived[k])) {
+    if (vars[k] === undefined) delete home.vars[k]; else home.vars[k] = vars[k];
+  }
+  // Warna versi lama jangan sampai tertinggal di ingatan dan terpakai oleh isi yang sekarang.
+  useEffect(() => () => { if (version) forgetColors(first.id); }, []);
 
   useEffect(() => {
     let on = true;
@@ -120,7 +128,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
   // Alamat ikut berubah supaya hasilnya tidak hilang saat halaman dimuat ulang. Versi lama yang hanya dilihat
   // tidak ikut ditulis: memuat ulang mengembalikan isi sebelum versi itu dibuka.
   useEffect(() => {
-    const at = intact ? back : { ask, viz, vars, changed };
+    const at = intact ? home : { ask, viz, vars, changed };
     const body = pack({ ask: tidy(at.ask), viz: at.viz, ...(Object.keys(at.vars).length ? { vars: at.vars } : {}) });
     const base = card ? `/ask/${card.id}` : native ? "/sql" : "/ask/new";
     if (card ? at.changed : true) rewrite(base + "#" + body);
@@ -135,7 +143,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
   useEffect(() => { document.title = `${card?.name || "New question"} \u00b7 Tilik`; }, [card?.name]);
 
   const title = card?.name || (S ? autoTitle(ask, S, types) : "\u2026");
-  const cols = () => (r.res && ran.current === JSON.stringify(tidy(ask)) ? r.res.cols : same(tidy(ask), card && tidy(card.ask)) ? card.cols : []);
+  const cols = () => (r.res && ran.current === JSON.stringify(tidy(ask)) ? r.res.cols : old && same(tidy(ask), tidy(old.ask)) ? old.cols || [] : same(tidy(ask), card && tidy(card.ask)) ? card.cols : []);
   const store = async (meta, id) => {
     let c = cols();
     if (native && !c.length) c = await post("/api/run", { ask: tidy(ask), vars }).then((x) => x.cols, () => []);
@@ -156,9 +164,10 @@ function AskView({ card: first, start, version, back, onTurn }) {
     // Versi yang database atau pertanyaan asalnya sudah tidak ada akan gagal di sini, sebelum halamannya diganti.
     try { await withCards(await schema((v.ask.native || v.ask.query).db), v.ask); } catch (e) { throw e.status === 404 ? new Error("This version can't be opened because the data it uses was deleted.") : e; }
     if (!(await mayLeave())) return;
-    onTurn({ card, start: { ask: v.ask, viz: v.viz || {} }, version: v, back: back && old ? back : { ask, viz, vars, changed } });
+    forgetColors(card.id);
+    onTurn({ card, start: { ask: v.ask, viz: v.viz || {} }, version: v, back: old ? home : { ask, viz, vars, changed } });
   };
-  const leaveVersion = async () => { if (await mayLeave()) onTurn({ card, start: back }); };
+  const leaveVersion = async () => { if (await mayLeave()) onTurn({ card, start: home }); };
   const meta = (patch) => put(`/api/cards/${card.id}`, { ...card, ...patch }).then(() => { setCard({ ...card, ...patch }); loadLibrary(); }, failed);
   const showSql = () => post("/api/sql", { ask: tidy(ask), vars }).then((x) => setDlg({ sql: x.sql }), failed);
 
