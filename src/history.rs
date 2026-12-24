@@ -105,8 +105,16 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
     let named = |l: &[&Value]| l.iter().map(|t| t["opts"].clone()).collect::<Vec<_>>();
     add(named(&m) != named(&n), "tabs");
     let is_tab = |t: &Value| m.iter().chain(&n).any(|x| std::ptr::eq(*x, t));
+    // Tanda tab pada judul yang tinggal satu tidak berarti apa-apa, jadi tidak ikut dibandingkan.
+    let words = |t: &Value| {
+        let mut o = t["opts"].clone();
+        if let Some(m) = o.as_object_mut() {
+            m.remove("tab");
+        }
+        o
+    };
     let texts = |l: &[&Value]| {
-        let mut v: Vec<_> = l.iter().filter(|t| t["kind"] != "card" && !is_tab(t)).map(|t| format!("{} {}", t["kind"], t["opts"])).collect();
+        let mut v: Vec<_> = l.iter().filter(|t| t["kind"] != "card" && !is_tab(t)).map(|t| format!("{} {}", t["kind"], words(t))).collect();
         v.sort();
         v
     };
@@ -117,16 +125,18 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
         v
     };
     // Penghuninya ikut dibandingkan, supaya dua kartu seukuran yang bertukar tempat tetap tercatat.
-    let who = |t: &Value| if t["kind"] == "card" { t["card_id"].clone() } else { json!([t["kind"], if written { &Value::Null } else { &t["opts"] }]) };
+    let who = |t: &Value| if t["kind"] == "card" { t["card_id"].clone() } else { json!([t["kind"], if written { Value::Null } else { words(t) }]) };
     // Letak dihitung dari atas tabnya, supaya mengubah satu tab tidak dianggap menggeser isi tab lain.
+    let y = |t: &Value| t["y"].as_i64().unwrap_or(0);
     let place = |l: &[&Value], own: &[&Value], other: &[&Value]| {
         let mut v = vec![];
         for t in l.iter().filter(|t| !is_tab(t)) {
-            let i = own.iter().rposition(|h| h["y"].as_i64() <= t["y"].as_i64()).unwrap_or(0);
-            let top = own.get(i).map_or(0, |h| h["y"].as_i64().unwrap_or(0) + 1);
+            // Sama dengan `split`: kotak di atas tab pertama ikut tab pertama, dan letaknya tetap.
+            let i = own.iter().rposition(|h| y(h) <= y(t)).unwrap_or(0);
+            let top = own.get(i).map_or(0, |h| if y(t) < y(h) { 0 } else { y(h) + h["h"].as_i64().unwrap_or(1) });
             // Dashboard yang baru dibagi: isinya yang lama ada di tab pertama.
             let tab = own.get(i).filter(|_| i > 0 || !other.is_empty()).map(|h| h["opts"]["tab"].to_string());
-            v.push((tab, t["y"].as_i64().unwrap_or(0) - top, ["x", "w", "h"].map(|k| t[k].clone()), who(t)));
+            v.push((tab, (y(t) - top).max(0), ["x", "w", "h"].map(|k| t[k].clone()), who(t)));
         }
         v.sort_by(|a, b| a.0.cmp(&b.0));
         v
@@ -358,6 +368,27 @@ mod tests {
             let l = s.versions("board", id).unwrap();
             assert_eq!((n, l.len(), &l[0]["changes"]), (n, n + 2, &want));
         }
+    }
+
+    /// Tilik lama menganggap tab sebagai judul biasa, jadi judulnya bisa digeser, ditinggikan, atau dihapus di sana.
+    #[test]
+    fn tabs_rearranged_in_an_older_release_read_the_same() {
+        let head = |text: &str, tab: &str, y, h| json!({ "kind": "heading", "x": 0, "y": y, "w": 24, "h": h, "opts": { "text": text, "tab": tab } });
+        let card = |id, y| json!({ "kind": "card", "card_id": id, "x": 0, "y": y, "w": 6, "h": 4, "opts": {} });
+        let of = |tiles: Vec<Value>| json!({ "tiles": tiles });
+        let neat = of(vec![head("Satu", "t1", 0, 1), card(1, 1), head("Dua", "t2", 5, 1), card(2, 6)]);
+        let tall = of(vec![head("Satu", "t1", 0, 2), card(1, 2), head("Dua", "t2", 6, 1), card(2, 7)]);
+        let above = of(vec![card(1, 0), head("Satu", "t1", 4, 1), head("Dua", "t2", 5, 1), card(2, 6)]);
+        assert_eq!((changes(&tall, &neat), changes(&above, &neat)), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_single_tab_left_by_an_older_release_is_a_plain_heading() {
+        let head = |opts: Value, y| json!({ "kind": "heading", "x": 0, "y": y, "w": 24, "h": 1, "opts": opts });
+        let left = json!({ "tiles": [head(json!({ "text": "Satu", "tab": "t1" }), 0)] });
+        let plain = json!({ "tiles": [head(json!({ "text": "Satu" }), 0)] });
+        let split = json!({ "tiles": [head(json!({ "text": "Tab 1", "tab": "t1" }), 0), head(json!({ "text": "Satu" }), 1), head(json!({ "text": "Tab 2", "tab": "t2" }), 2)] });
+        assert_eq!((changes(&left, &plain), changes(&left, &split)), (vec![], vec!["tabs"]));
     }
 
     #[test]
