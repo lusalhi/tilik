@@ -45,7 +45,7 @@ export function MoveDialog({ item, onClose }) {
   <//>`;
 }
 
-const PARTS = { name: "name", description: "description", data: "data", formulas: "formulas", filters: "filters", summary: "summary", sorting: "sorting", sql: "SQL", variables: "variables", display: "display", titles: "card titles", tabs: "tabs", layout: "layout", text: "text" };
+const PARTS = { name: "name", description: "description", data: "data", formulas: "formulas", filters: "filters", summary: "summary", sorting: "sorting", sql: "SQL", variables: "variables", display: "display", clicks: "click actions", titles: "card titles", tabs: "tabs", layout: "layout", text: "text" };
 const listed = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0]);
 const named = (l) => (l.length > 3 ? `${l.length} cards` : listed(l.map((n) => `"${n}"`)));
 /** Satu kalimat tentang apa yang berubah di sebuah versi dibanding versi sebelumnya. */

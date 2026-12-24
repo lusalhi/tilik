@@ -146,6 +146,7 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
         let (c, d) = (cards(&p), cards(&q));
         add(c.iter().zip(&d).any(|(m, n)| m.1["maps"] != n.1["maps"]), "filters");
         add(c.iter().zip(&d).any(|(m, n)| m.1["title"] != n.1["title"]), "titles");
+        add(c.iter().zip(&d).any(|(m, n)| m.1["jump"] != n.1["jump"]), "clicks");
         add(place(&p, &m, &n) != place(&q, &n, &m), "layout");
     }
     add(written, "text");
@@ -305,6 +306,7 @@ mod tests {
         let steps = [
             (vec![tile(Some(a), 0, json!({})), tile(Some(b), 8, json!({}))], json!(["layout"])),
             (vec![tile(Some(a), 0, json!({"maps": {"p": 1}})), tile(Some(b), 8, json!({"title": "Sisa"}))], json!(["filters", "titles"])),
+            (vec![tile(Some(a), 0, json!({"maps": {"p": 1}, "jump": {"board": 9}})), tile(Some(b), 8, json!({"title": "Sisa"}))], json!(["clicks"])),
             (vec![tile(Some(a), 0, json!({"maps": {"p": 1}}))], json!(["cards"])),
             (vec![tile(Some(a), 0, json!({"maps": {"p": 1}})), tile(None, 8, json!({"text": "Catatan"}))], json!(["layout", "text"])),
         ];
@@ -313,8 +315,8 @@ mod tests {
             assert_eq!(s.versions("board", id).unwrap()[0]["changes"], want);
         }
         let l = s.versions("board", id).unwrap();
-        assert_eq!((l.len(), &l[1]["removed"], &l[1]["added"]), (5, &json!(["Stok"]), &json!([])));
-        let first = l[4]["id"].as_i64().unwrap();
+        assert_eq!((l.len(), &l[1]["removed"], &l[1]["added"]), (6, &json!(["Stok"]), &json!([])));
+        let first = l[5]["id"].as_i64().unwrap();
         let v = s.version("board", id, first).unwrap();
         assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (2, &json!([])));
         // Pertanyaan yang dihapus permanen tidak diganti oleh pertanyaan lain yang kebetulan memakai nomornya.

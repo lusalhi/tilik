@@ -90,6 +90,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 - **Compare with the past:** put a result next to the previous period, the step before (such as the previous month), or the same time last year, with the change in percent. A period that is still running is compared up to the same point.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, split into tabs, filter every card at once, let one filter narrow the choices of another, refresh on a timer, and show full screen.
+- **From one dashboard to another:** a click on a card can open another dashboard, with the clicked value and the current filters already filled in.
 - **Quick to open:** a dashboard shows its last results right away, then updates them. If the database can't be reached, the last results stay visible, marked with their age. Point at the status next to the title to see which cards are still updating or could not be updated.
 - **Automatic summaries:** one click turns a table into a dashboard.
 - **Version history:** look at earlier versions of a question or dashboard, and go back to one. Tilik keeps up to 50 of each.

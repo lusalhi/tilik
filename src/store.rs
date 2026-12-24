@@ -595,6 +595,10 @@ impl Store {
         tx.execute("DELETE FROM recent WHERE kind = ?1 AND item_id = ?2", params![kind, id])?;
         tx.execute("DELETE FROM star WHERE kind = ?1 AND item_id = ?2", params![kind, id])?;
         tx.execute("DELETE FROM version WHERE kind = ?1 AND item_id = ?2", params![kind, id])?;
+        // Nomornya bisa dipakai lagi oleh dashboard berikutnya, jadi kartu yang membukanya ikut dilepas.
+        if kind == "board" {
+            tx.execute("UPDATE tile SET opts = json_remove(opts, '$.jump') WHERE json_extract(opts, '$.jump.board') = ?1", [id])?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -686,6 +690,23 @@ mod tests {
         let b = s.save_folder(0, "B", Some(a)).unwrap();
         assert!(s.move_item("folder", a, Some(b)).is_err());
         assert!(s.save_folder(0, "  ", None).is_err());
+    }
+
+    #[test]
+    fn a_deleted_board_is_no_longer_opened_by_cards() {
+        let s = Store::memory().unwrap();
+        let c = s.save_card(&card("A")).unwrap();
+        let tile = |opts| Tile { id: 0, card_id: Some(c), kind: "card".into(), x: 0, y: 0, w: 6, h: 4, opts };
+        let board = |tiles| Board { id: 0, name: "Papan".into(), description: None, folder_id: None, params: json!([]), tiles, created_at: String::new(), updated_at: String::new(), trashed_at: None };
+        let (stay, gone) = (s.save_board(&board(vec![])).unwrap(), s.save_board(&board(vec![])).unwrap());
+        let from = s.save_board(&board(vec![tile(json!({ "title": "X", "jump": { "board": gone } })), tile(json!({ "jump": { "board": stay } })), tile(json!({}))])).unwrap();
+        s.trash("board", gone, true).unwrap();
+        // Selama masih di tempat sampah, tautannya bisa berfungsi lagi.
+        assert_eq!(s.board(from).unwrap().tiles[0].opts["jump"]["board"], gone);
+        s.purge("board", gone).unwrap();
+        let mut left: Vec<_> = s.board(from).unwrap().tiles.iter().map(|t| t.opts.to_string()).collect();
+        left.sort();
+        assert_eq!(left, [json!({ "jump": { "board": stay } }).to_string(), json!({ "title": "X" }).to_string(), "{}".into()]);
     }
 
     #[test]

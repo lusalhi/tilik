@@ -12,6 +12,7 @@ import { DrillMenu } from "./ask.js";
 import { SaveDialog, MoveDialog, SqlDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { columnsOf, refLabel, sameRef, meet, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
 import { Grid, settle, room, split, join, nextTab } from "./layout.js";
+import { JumpDialog, goalOf, jumpUrl } from "./jump.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 let serial = 0;
@@ -339,7 +340,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//><${Btn} small icon="tabs" onClick=${addTab}>Tab<//>
       <span class="muted">Drag a card's title to move it, or its corner to resize it.</span></div>`}
     ${!here.length ? html`<div ...${panel}><${Empty} icon="board" title=${tab ? "This tab is empty" : "This dashboard is empty"}>${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//></div>`
-      : html`<${Grid} panel=${panel} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} live=${live} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
+      : html`<${Grid} panel=${panel} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} live=${live} own=${board.id} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
           onDrop=${() => setDraft((d) => without(d, t.k))} onChange=${(f) => setTile(t.k, f)} />`} />`}
     ${dlg === "save" && html`<${SaveDialog} title="Save dashboard" what="dashboard" name=${b.name} description=${insight ? "" : b.description} onClose=${() => setDlg(null)} onSave=${(m) => save(m)} />`}
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
@@ -469,18 +470,19 @@ function Prose({ text }) {
   return html`<div class="prose">${blocks.map((x) => x.li ? html`<ul>${x.li.map((l) => html`<li>${inline(l)}</li>`)}</ul>` : x.h ? html`<h4>${inline(x.h)}</h4>` : x.p ? html`<p>${x.p.map((l, i) => html`${i > 0 && html`<br />`}${inline(l)}`)}</p>` : null)}</div>`;
 }
 
-const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight, kept, live, others, onTab }) {
+const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight, kept, live, own, others, onTab }) {
   const tools = edit && html`<span class="tile-tools"><button type="button" class="grab-b" aria-label="Move this card. Use the arrow keys to move it, Shift and arrow keys to resize it." title="Drag to move" ...${grab}><${Icon} n="grip" size=${14} /></button>${others.length > 0 && html`<${Menu} class="btn bare small square" icon="tabs" label="Move to another tab" items=${[{ title: "Move to tab" }, ...others.map((x) => ({ label: x.text, on: () => onTab(x) }))]} />`}<${Btn} small kind="bare" icon="x" aria-label="Remove from dashboard" title="Remove from dashboard" onClick=${onDrop} /></span>`;
   if (t.kind === "heading") return html`<div class="tile-h">${edit ? html`<${Rename} value=${t.opts.text || ""} placeholder="Section heading" onSave=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<h2>${t.opts.text}</h2>`}<span class="grow"></span>${tools}</div>`;
   if (t.kind === "text") return html`<div class="tile-in">${edit && html`<header ...${{ onPointerDown: grab.onPointerDown }}><span class="grow muted">Note</span>${tools}</header>`}${edit ? html`<${Area} value=${t.opts.text} placeholder="Write a note. You can use **bold**, *italic*, - lists, and [links](https://...)." aria-label="Note" onInput=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<${Prose} text=${t.opts.text || ""} />`}</div>`;
-  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} kept=${kept} live=${live} />`;
+  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} kept=${kept} live=${live} own=${own} />`;
 }, (a, b) => !a.edit && !b.edit && a.t === b.t && a.S === b.S && a.params === b.params && a.values === b.values && a.tick === b.tick);
 
-function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight, kept, live }) {
+function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight, kept, live, own }) {
   const card = t.card;
   const x = useMemo(() => applied(t, params, values), [t, params, values]);
   const [menu, setMenu] = useState(null);
   const [sql, setSql] = useState(null);
+  const [link, setLink] = useState(false);
   const box = useRef(null);
   const body = { ask: card.ask, filters: x.filters, vars: x.vars, ...(x.unit ? { unit: x.unit } : {}) };
   const key = JSON.stringify(body);
@@ -518,8 +520,10 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
   const plain = !x.filters.length && !Object.keys(x.vars).length && !x.unit;
   const href = !card.id ? askUrl(now, card.viz) : plain ? `/ask/${card.id}` : card.ask.native ? `/ask/${card.id}#${pack({ ask: card.ask, viz: card.viz, vars: x.vars })}` : askUrl(now, card.viz);
   const q = now.query;
-  const drill = !edit && q ? (e) => setMenu(e) : undefined;
-  const onCell = !edit && q && (q.aggs?.length || q.groups?.length) ? (e) => setMenu({ dims: r.res.cols.map((c, i) => ({ col: c, value: e.row[i] })).filter((d) => d.col.role === "dim"), metric: e.col.role === "metric" ? e.col : null, value: e.value, x: e.x, y: e.y }) : undefined;
+  // Kartu yang diatur membuka dashboard lain langsung pindah ke sana, tanpa menu.
+  const goal = goalOf(t.opts.jump, library.use()), leap = !edit && goal && r.res && !card.trashed ? (at) => go(jumpUrl(t.opts.jump, at, r.res, params, values)) : null;
+  const drill = leap || (!edit && q ? (e) => setMenu(e) : undefined);
+  const onCell = leap || (!edit && q && (q.aggs?.length || q.groups?.length) ? (e) => setMenu({ dims: r.res.cols.map((c, i) => ({ col: c, value: e.row[i] })).filter((d) => d.col.role === "dim"), metric: e.col.role === "metric" ? e.col : null, value: e.value, x: e.x, y: e.y }) : undefined);
   // Titik yang diklik bisa langsung jadi saringan seluruh dashboard.
   const whole = (menu?.dims || []).flatMap((d) => params.filter((p) => p.type !== "unit" && (p.field ? p.field === d.col.field_id : p.type === "date" && t.opts.maps?.[p.id]?.col && sameRef(t.opts.maps[p.id].col, d.col.r))).map((p) => { const { op, args } = pin(d.col, d.value); return { label: `Filter dashboard: ${p.name}`, icon: "filter", on: () => { setMenu(null); setValue(p.id, { op, args }); } }; }));
   // Kartu angka menaruh ikon dan garis kecilnya sejajar dengan judul, jadi kepalanya digambar bersama isinya.
@@ -530,16 +534,19 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
       ${icon}${edit ? html`<span class="tile-t" title=${title}>${title}</span>` : html`<a class="tile-t" href=${href} title=${title}>${title}</a>`}
       ${card.description && html`<span class="tip-i" title=${card.description}><${Icon} n="info" size=${14} /></span>`}
       ${x.missed.length > 0 && html`<span class="tip-i warn" title=${`Not affected by: ${x.missed.join(", ")}`}><${Icon} n="eyeOff" size=${14} /></span>`}
+      ${leap && !kpi && html`<span class="tip-i leap" title=${`Click a value to open \u201c${goal.name}\u201d`}><${Icon} n="link" size=${14} /></span>`}
       <span class="grow"></span>${aged}${!edit && side}
-      ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title on the dashboard" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
-        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[{ label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
+      ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title and click" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />
+          <div class="tile-link"><span class="field-label">When clicked</span><button type="button" class="menu-item" onClick=${() => { close(); setLink(true); }}><${Icon} n=${t.opts.jump ? "board" : "list"} /><span class="grow">${!t.opts.jump ? "Show a menu" : goal ? `Open \u201c${goal.name}\u201d` : "Linked dashboard is gone"}</span><${Icon} n="chevRight" size=${14} /></button></div>`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
+        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[leap && kpi && { label: `Open \u201c${goal.name}\u201d`, icon: "board", on: () => leap({}) }, { label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
     </header>`;
   return html`<div class=${cls("tile-in", kpi && "has-kpi", r.busy ? "is-busy" : r.error && "is-bad")}>${!kpi && bar()}
-    <div class=${cls("tile-b", r.busy && r.res && !r.at && "stale")} ref=${box}>
+    <div class=${cls("tile-b", r.busy && r.res && !r.at && "stale", leap && kpi && "leaps")} ref=${box} ...${leap && kpi ? { title: `Open \u201c${goal.name}\u201d`, onClick: (e) => !e.target.closest("a,button") && leap({}) } : {}}>
       ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error && !r.res ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini head=${kpi ? bar : undefined} onDrill=${drill} table=${{ onCell }} />`}
     </div>
     ${menu && html`<${Pop} at=${{ x: menu.x, y: menu.y }} width=${270} onClose=${() => setMenu(null)}><${DrillMenu} m=${menu} ask=${now} S=${S} close=${() => setMenu(null)} more=${whole} /><//>`}
     ${sql && html`<${SqlDialog} sql=${sql} onClose=${() => setSql(null)} />`}
+    ${link && html`<${JumpDialog} jump=${t.opts.jump} res=${r.res} params=${params} own=${own} title=${title} onClose=${() => setLink(false)} onChange=${(v) => onChange((o) => ({ ...o, opts: { ...o.opts, jump: typeof v === "function" ? v(o.opts.jump) : v } }))} />`}
   </div>`;
 }
 
