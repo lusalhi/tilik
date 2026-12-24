@@ -395,7 +395,53 @@ function pickTimeTicks(keys, unit, gap) {
   });
 }
 
-const barPath = (x, y, w, h, r, end) => {
+/**
+ * Label sumbu mendatar: {items: [[atas, bawah] atau null], h: tinggi yang dipakai, tilt, edge}.
+ * band: lebar satu nama, pad: jarak nama pertama dari tepi sumbu, room: bagian tinggi yang boleh dipakai label miring.
+ */
+export function tagsOf(x, { w, h, left, band, pad, room = 0.32, formats }) {
+  const unit = x.col.bucket && !x.col.bucket.includes("_of_") ? x.col.bucket : null, n = x.keys.length;
+  if (unit || isTime(x.col.ty)) {
+    const t = pickTimeTicks(x.keys, unit || "day", band);
+    return h < 110 ? { items: t.map((l) => l && [l[0], ""]), h: 20 } : { items: t, h: t.some((l) => l?.[1]) ? 36 : 22 };
+  }
+  // Histogram: label di batas batang, bukan di tengahnya.
+  if (x.col.bin_width) {
+    const f = axisFormat(Math.max(...x.keys.map((k) => Math.abs(Number(k || 0)))), x.col, formats?.[x.col.name]);
+    const t = x.keys.map((k) => (k === null ? "(empty)" : f(Number(k))));
+    const need = Math.max(1, Math.ceil((Math.max(...t.map((s) => textWidth(s))) + 14) / band));
+    return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22, edge: true };
+  }
+  const t = x.keys.map((k) => (k === null ? "(empty)" : show(k, x.col, formats?.[x.col.name])));
+  const wide = Math.max(...t.map((s) => textWidth(s)));
+  if (wide + 8 <= band) return { items: t.map((s) => [s, ""]), h: 22 };
+  const bare = tail(t);
+  if (!x.col.bucket && Math.max(...bare.map((s) => textWidth(s))) + 6 <= band) return { items: bare.map((s) => [s, ""]), h: 22 };
+  if (x.col.bucket) {
+    const need = Math.max(1, Math.ceil((wide + 10) / band));
+    return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22 };
+  }
+  // Label miring tidak boleh lewat dari tepi kiri. Grafik yang terlalu pendek untuk menulis nama tidak menulisnya sama sekali.
+  const max = Math.min(110, Math.max(h * room, Math.min(48, (h - 62) / 0.64)));
+  if (max < 30) return { items: [], h: 6 };
+  const cut = clipAll(t, (i) => Math.min(max, (left + pad + (n > 1 ? (i * (band * n - pad * 2)) / (n - 1) : 0)) / 0.79 - 2));
+  const tall = Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18);
+  if (band >= 13) return { items: cut.map((s) => [s, ""]), h: tall, tilt: true };
+  const need = Math.ceil(13 / band);
+  return { items: cut.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: tall, tilt: true };
+}
+/** Label sumbu mendatar yang sudah dipilih tagsOf. at(i): letak tengahnya. Label di ujung digeser secukupnya supaya tidak terpotong. */
+export const Tags = ({ of, at, y, w }) => {
+  const inside = (p, l) => { const half = Math.max(textWidth(l[0]), l[1] ? textWidth(l[1]) : 0) / 2 + 1; return Math.max(half, Math.min(w - half, p)); };
+  return html`<g class="xaxis">${of.items.map((l, i) => l && html`<g key=${i} transform=${`translate(${of.tilt ? at(i) : inside(at(i), l)} ${y})`}>${of.tilt ? html`<text transform="rotate(-38)" text-anchor="end" x="2" y="0">${l[0]}</text>` : html`<text text-anchor="middle">${l[0]}</text>${l[1] && html`<text text-anchor="middle" y="14" class="sub">${l[1]}</text>`}`}</g>`)}</g>`;
+};
+/** Garis sumbu tegak dan angkanya. Yang terlalu rapat ditulis selang-seling. Yang paling atas selalu ditulis, dan sebisanya yang paling bawah juga. */
+export const Lines = ({ ticks, text, Y, high, left, to }) => {
+  const T = ticks.length - 1, every = (() => { let k = Math.ceil(15 / (high / Math.max(1, T))); while (k < T && T % k) k++; return k; })(), marked = (i) => (T - i) % every === 0;
+  return html`<g class="grid">${ticks.map((t, i) => (marked(i) || t === 0) && html`<g key=${i}><line x1=${left} x2=${to} y1=${Math.round(Y(t)) + 0.5} y2=${Math.round(Y(t)) + 0.5} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${marked(i) ? text[i] : ""}</text></g>`)}</g>`;
+};
+
+export const barPath = (x, y, w, h, r, end) => {
   if (h <= 0.01 || w <= 0) return "";
   r = Math.min(r, w / 2, h);
   if (end === "up") return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
@@ -507,52 +553,14 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const low = h < 130;
   const capRoom = spot && !low ? 38 : bars && !mini && opts.labels !== "none" ? 16 : 8;
 
-  // Label sumbu X
-  const xt = useMemo(() => {
-    if (!w) return { items: [], h: 22 };
-    if (opts.bare) return { items: [], h: 6 };
-    const room = opts.pad ? 0.5 : 0.32;
-    if (unit || isTime(x.col.ty)) {
-      const t = pickTimeTicks(x.keys, unit || "day", band);
-      return h < 110 ? { items: t.map((l) => l && [l[0], ""]), h: 20 } : { items: t, h: t.some((l) => l?.[1]) ? 36 : 22 };
-    }
-    // Histogram: label di batas batang, bukan di tengahnya.
-    if (x.col.bin_width) {
-      const f = axisFormat(Math.max(...x.keys.map((k) => Math.abs(Number(k || 0)))), x.col, opts.formats?.[x.col.name]);
-      const t = x.keys.map((k) => (k === null ? "(empty)" : f(Number(k))));
-      const need = Math.max(1, Math.ceil((Math.max(...t.map((s) => textWidth(s))) + 14) / band));
-      return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22, edge: true };
-    }
-    const t = x.keys.map((k) => (k === null ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name])));
-    const wide = Math.max(...t.map((s) => textWidth(s)));
-    if (wide + 8 <= band) return { items: t.map((s) => [s, ""]), h: 22 };
-    const bare = tail(t);
-    if (!x.col.bucket && Math.max(...bare.map((s) => textWidth(s))) + 6 <= band) return { items: bare.map((s) => [s, ""]), h: 22 };
-    if (x.col.bucket) {
-      const need = Math.max(1, Math.ceil((wide + 10) / band));
-      return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22 };
-    }
-    // Label miring tidak boleh lewat dari tepi kiri. Grafik yang terlalu pendek untuk menulis nama tidak menulisnya sama sekali.
-    const max = Math.min(110, Math.max(h * room, Math.min(48, (h - 62) / 0.64))), pad = bars || opts.pad ? band / 2 : Math.min(14, band / 2);
-    if (max < 30) return { items: [], h: 6 };
-    const cut = clipAll(t, (i) => Math.min(max, (left + pad + (n > 1 ? (i * (iw - pad * 2)) / (n - 1) : 0)) / 0.79 - 2));
-    const tall = Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18);
-    if (band >= 13) return { items: cut.map((s) => [s, ""]), h: tall, tilt: true };
-    const need = Math.ceil(13 / band);
-    return { items: cut.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: tall, tilt: true };
-  }, [model, w, h, band, left, unit, opts.bare]);
+  const edge = bars || opts.pad ? band / 2 : Math.min(14, band / 2);
+  const xt = useMemo(() => (!w ? { items: [], h: 22 } : opts.bare ? { items: [], h: 6 } : tagsOf(x, { w, h, left, band, pad: edge, room: opts.pad ? 0.5 : 0.32, formats: opts.formats })), [model, w, h, band, left, unit, opts.bare]);
 
   const ih = Math.max(10, h - xt.h - capRoom);
   const Y = (v) => capRoom + ih - ((v - scale.lo) / (scale.hi - scale.lo)) * ih;
   const t0 = timed ? stamp(x.keys[0]) : 0, t1 = timed ? stamp(x.keys.filter((k) => k !== null).pop()) : 1;
-  const edge = bars || opts.pad ? band / 2 : Math.min(14, band / 2);
   const X = (i) => left + (timed && x.keys[i] !== null ? edge + ((stamp(x.keys[i]) - t0) / Math.max(1, t1 - t0)) * (iw - edge * 2) : n === 1 ? iw / 2 : edge + (i * (iw - edge * 2)) / (n - 1));
   const part_ = unit ? x.keys.findIndex((k) => running(k, unit)) : -1;
-
-  // Angka sumbu yang terlalu rapat ditulis selang-seling. Yang paling atas selalu ditulis, dan sebisanya yang paling bawah juga.
-  const T = scale.ticks.length - 1, every = (() => { let k = Math.ceil(15 / (ih / Math.max(1, T))); while (k < T && T % k) k++; return k; })(), marked = (i) => (T - i) % every === 0;
-  /** Label tanggal di ujung digeser secukupnya supaya tidak terpotong. */
-  const xAt = (at, l) => { const half = Math.max(textWidth(l[0]), l[1] ? textWidth(l[1]) : 0) / 2 + 1; return Math.max(half, Math.min(w - half, at)); };
 
   // Batang: paling tebal 24px, sedikit lebih di grafik yang lebar, kecuali histogram yang memang sambung-menyambung.
   const thick = Math.max(24, Math.min(46, w * 0.032));
@@ -674,7 +682,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
     <div class="chart-in" ref=${box}>
       ${w > 40 && h > 22 && html`<svg width=${w} height=${h} role="img" aria-label=${`Chart of ${model.series.map((s) => s.name).join(", ")} by ${x.col.label}${past ? `, compared with ${past.name}` : ""}. Use the left and right arrow keys to read the values.`} tabindex="0" class=${cls("plot", onPick && "pickable")}
         onPointerMove=${(e) => setAct(where(e))} onPointerLeave=${() => setAct(null)} onClick=${(e) => { const a = where(e); if (onPick) setAct(null); choose(a); }} onKeyDown=${keys} onBlur=${() => setAct(null)}>
-        <g class="grid">${scale.ticks.map((t, i) => (marked(i) || t === 0) && html`<g key=${i}><line x1=${left} x2=${w - right} y1=${Math.round(Y(t)) + 0.5} y2=${Math.round(Y(t)) + 0.5} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${marked(i) ? yLabels[i] : ""}</text></g>`)}</g>
+        <${Lines} ticks=${scale.ticks} text=${yLabels} Y=${Y} high=${ih} left=${left} to=${w - right} />
         ${bars && act && html`<rect class="hoverband" x=${left + act.i * band} y=${capRoom} width=${band} height=${ih} />`}
         ${bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
         ${ghostBars && html`<g class="was">${ghostBars.map((d, i) => d && html`<path key=${i} d=${d} />`)}</g>`}
@@ -692,7 +700,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
         ${spots.map((s) => html`<text class=${cls("cap", s.soft && "soft")} x=${w - right + 9} y=${s.y + 4}>${s.t}</text>`)}
         ${caps.map((c, i) => c && html`<text key=${i} class="cap halo" x=${c.x} y=${c.y} text-anchor="middle">${c.t}</text>`)}
         ${said && html`<g class="said"><rect x=${said.x - said.wide / 2 - 4} y=${said.y - 26} width=${said.wide + 8} height="31" rx="4" /><text x=${said.x} y=${said.y - 14} text-anchor="middle">${said.a}</text><text x=${said.x} y=${said.y} text-anchor="middle" class="cap">${said.t}</text></g>`}
-        <g class="xaxis">${xt.items.map((l, i) => l && html`<g key=${i} transform=${`translate(${xt.tilt ? X(i) : xAt(xt.edge ? left + i * band : X(i), l)} ${capRoom + ih + 15})`}>${xt.tilt ? html`<text transform="rotate(-38)" text-anchor="end" x="2" y="0">${l[0]}</text>` : html`<text text-anchor="middle">${l[0]}</text>${l[1] && html`<text text-anchor="middle" y="14" class="sub">${l[1]}</text>`}`}</g>`)}</g>
+        <${Tags} of=${xt} at=${(i) => (xt.edge ? left + i * band : X(i))} y=${capRoom + ih + 15} w=${w} />
       </svg>`}
     </div>
     ${own && series.length > 0 && !said && html`<${Tip} at=${own} title=${title(own.i)} foot=${act.i === part_ ? "Still in progress, so this number is not final" : null}

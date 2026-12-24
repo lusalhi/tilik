@@ -1,6 +1,7 @@
 //! Keadaan aplikasi yang sedang berjalan dan jalur menjalankan pertanyaan.
 use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
+use crate::last::Last;
 use crate::query::compile::{self, Ctx};
 use crate::query::past::Versus;
 use crate::query::sql::{Dialect, Sql, WeekStart};
@@ -10,7 +11,7 @@ use crate::types::{OutCol, Res};
 use chrono::{NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use crate::window::Remote;
@@ -35,6 +36,7 @@ pub struct Pending {
 
 pub struct App {
     pub store: Store,
+    pub last: Last,
     pub dir: PathBuf,
     engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
     pending: Mutex<HashMap<String, Pending>>,
@@ -77,9 +79,12 @@ pub struct Answer {
     pub versus: Option<Versus>,
 }
 
+/// Bagian dari penanda hasil yang tersimpan. Bertambah hanya kalau hasil lama gagal dihapus.
+const ROUND: &str = "results_round";
+
 impl App {
-    pub fn new(store: Store, dir: PathBuf) -> App {
-        App { store, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+    pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
+        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {
@@ -165,6 +170,36 @@ impl App {
         let job = self.job(&r);
         let rows = collect(r.engine.clone(), job).await?;
         Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus })
+    }
+
+    /// true kalau hasil kartu dashboard boleh disimpan. Bisa dimatikan di Pengaturan.
+    pub fn remembers(&self) -> bool {
+        self.store.setting("remember").as_deref() != Some("off")
+    }
+
+    /// Buang hasil dashboard yang tersimpan: semuanya, atau dari satu sumber data. false kalau masih ada yang tertinggal.
+    pub async fn forget_results(self: &Arc<App>, source: Option<i64>) -> bool {
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let done = app.last.forget(source);
+            // Yang tertinggal tidak boleh tampil lagi, juga setelah Tilik dibuka ulang, jadi penandanya diganti.
+            if !done && let Err(e) = app.store.set_setting(ROUND, &(app.round() + 1).to_string()) {
+                eprintln!("  Old saved results may still be shown: {e}");
+            }
+            done
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    fn round(&self) -> u64 {
+        self.store.setting(ROUND).and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+
+    /// Penanda satu hasil: pertanyaannya, isian dashboardnya, dan pengaturan yang ikut menentukan angkanya.
+    pub fn key(&self, ask: &Ask, extra: &Extra) -> String {
+        let vars: std::collections::BTreeMap<_, _> = extra.vars.iter().collect();
+        json!([ask, extra.filters, vars, extra.unit, self.tz().name(), self.week() == WeekStart::Sunday, self.round()]).to_string()
     }
 
     pub async fn sync(self: &Arc<App>, id: i64) -> Res<()> {
@@ -283,8 +318,21 @@ mod tests {
     use crate::drivers::ConnSpec;
 
     #[tokio::test]
+    async fn results_that_cannot_be_deleted_are_never_found_again() {
+        let ask: Ask = serde_json::from_value(json!({ "native": { "db": 1, "sql": "SELECT 1" } })).unwrap();
+        // Sebuah folder tidak bisa dibuka sebagai berkas hasil, dan tidak bisa dihapus sebagai berkas.
+        let dir = std::env::temp_dir();
+        for (last, done) in [(Last::none(), true), (Last::new(dir.clone()), false)] {
+            let app = Arc::new(App::new(Store::memory().unwrap(), last, dir.clone()));
+            let old = app.key(&ask, &Extra::default());
+            assert_eq!(app.forget_results(Some(1)).await, done);
+            assert_eq!(app.key(&ask, &Extra::default()) == old, done);
+        }
+    }
+
+    #[tokio::test]
     async fn uploads_that_are_never_saved_are_let_go() {
-        let app = Arc::new(App::new(Store::memory().unwrap(), std::env::temp_dir()));
+        let app = Arc::new(App::new(Store::memory().unwrap(), Last::none(), std::env::temp_dir()));
         let held = || {
             let mut k: Vec<String> = app.pending.lock().unwrap().keys().cloned().collect();
             k.sort();
@@ -323,7 +371,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tilik-settle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("mine.db"), "").unwrap();
-        let app = App::new(Store::memory().unwrap(), dir.clone());
+        let app = App::new(Store::memory().unwrap(), Last::none(), dir.clone());
         let add = |kind: &str, path: &str| app.store.add_source("x", Dialect::Sqlite, &ConnSpec { path: Some(path.into()), ..Default::default() }, kind).unwrap();
         let ids = [add("uploads", "/before/mine.db"), add("sample", "/before/other.db"), add("user", "/before/mine.db")];
         app.settle().unwrap();

@@ -146,6 +146,7 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
         let (c, d) = (cards(&p), cards(&q));
         add(c.iter().zip(&d).any(|(m, n)| m.1["maps"] != n.1["maps"]), "filters");
         add(c.iter().zip(&d).any(|(m, n)| m.1["title"] != n.1["title"]), "titles");
+        add(c.iter().zip(&d).any(|(m, n)| m.1["jump"] != n.1["jump"]), "clicks");
         add(place(&p, &m, &n) != place(&q, &n, &m), "layout");
     }
     add(written, "text");
@@ -220,6 +221,13 @@ impl Store {
                 if let Some(o) = t.as_object_mut() {
                     o.shift_remove("made");
                     o.shift_remove("called");
+                }
+                // Nomor dashboard yang sudah dihapus bisa dipakai lagi. Yang dibuat setelah versi ini pasti bukan yang dulu dibuka kartunya.
+                if let Some(n) = t["opts"]["jump"]["board"].as_i64() {
+                    let there = c.query_row("SELECT 1 FROM board WHERE id = ?1 AND created_at <= ?2", params![n, at], |_| Ok(())).optional()?;
+                    if let (None, Some(o)) = (there, t["opts"].as_object_mut()) {
+                        o.shift_remove("jump");
+                    }
                 }
                 kept.push(t);
             }
@@ -305,6 +313,7 @@ mod tests {
         let steps = [
             (vec![tile(Some(a), 0, json!({})), tile(Some(b), 8, json!({}))], json!(["layout"])),
             (vec![tile(Some(a), 0, json!({"maps": {"p": 1}})), tile(Some(b), 8, json!({"title": "Sisa"}))], json!(["filters", "titles"])),
+            (vec![tile(Some(a), 0, json!({"maps": {"p": 1}, "jump": {"board": 9}})), tile(Some(b), 8, json!({"title": "Sisa"}))], json!(["clicks"])),
             (vec![tile(Some(a), 0, json!({"maps": {"p": 1}}))], json!(["cards"])),
             (vec![tile(Some(a), 0, json!({"maps": {"p": 1}})), tile(None, 8, json!({"text": "Catatan"}))], json!(["layout", "text"])),
         ];
@@ -313,8 +322,8 @@ mod tests {
             assert_eq!(s.versions("board", id).unwrap()[0]["changes"], want);
         }
         let l = s.versions("board", id).unwrap();
-        assert_eq!((l.len(), &l[1]["removed"], &l[1]["added"]), (5, &json!(["Stok"]), &json!([])));
-        let first = l[4]["id"].as_i64().unwrap();
+        assert_eq!((l.len(), &l[1]["removed"], &l[1]["added"]), (6, &json!(["Stok"]), &json!([])));
+        let first = l[5]["id"].as_i64().unwrap();
         let v = s.version("board", id, first).unwrap();
         assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (2, &json!([])));
         // Pertanyaan yang dihapus permanen tidak diganti oleh pertanyaan lain yang kebetulan memakai nomornya.
@@ -322,6 +331,28 @@ mod tests {
         let v = s.version("board", id, first).unwrap();
         assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (1, &json!(["Stok"])));
         assert!(v["tiles"][0].get("made").is_none());
+    }
+
+    #[test]
+    fn an_old_version_never_opens_another_board_by_number() {
+        let s = Store::memory().unwrap();
+        let c = s.save_card(&card(0, "Omzet", "SELECT 1")).unwrap();
+        let from = s.save_board(&board(0, vec![])).unwrap();
+        let to = s.save_board(&board(0, vec![])).unwrap();
+        let link = json!({ "title": "X", "jump": { "board": to, "set": {} } });
+        s.save_board(&board(from, vec![tile(Some(c), 0, link.clone())])).unwrap();
+        s.save_board(&board(from, vec![tile(Some(c), 0, json!({ "title": "X" }))])).unwrap();
+        let old = s.versions("board", from).unwrap()[1]["id"].as_i64().unwrap();
+        let opts = || s.version("board", from, old).unwrap()["tiles"][0]["opts"].clone();
+        assert_eq!(opts(), link);
+        s.trash("board", to, true).unwrap();
+        assert_eq!(opts(), link);
+        s.purge("board", to).unwrap();
+        assert_eq!(opts(), json!({ "title": "X" }));
+        // Dashboard berikutnya mendapat nomor yang sama.
+        assert_eq!(s.save_board(&board(0, vec![])).unwrap(), to);
+        s.conn().execute("UPDATE board SET created_at = '2999-01-01 00:00:00' WHERE id = ?1", [to]).unwrap();
+        assert_eq!(opts(), json!({ "title": "X" }));
     }
 
     #[test]

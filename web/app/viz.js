@@ -3,6 +3,7 @@ import { html, useState, useEffect, useMemo, cls } from "./kit.js";
 import { isNum, isTime, isPct, show, count, prefs, readNum } from "./format.js";
 import { Cartesian, Duo, RowBars, Share, Pie, Scatter, BigNumber, Trend, Meter, Headline, COLORS, color, headline, keyOf, peak, shape, small, timely, against, earlier, pastName } from "./charts.js";
 import { Ranking, Funnel, Heat, Flow, ranked } from "./plots.js";
+import { Waterfall, BoxPlot, WAYS, crowd } from "./steps.js";
 import { Table, Pivot, sortRows } from "./grid.js";
 import { additive } from "./model.js";
 import { TONES, kindOf, opsOf, needs, ruleText } from "./rules.js";
@@ -10,10 +11,10 @@ import { Btn, Icon, Select, Input, Field, Switch, Seg, Empty, Note } from "./ui.
 
 export const SHAPES = [
   ["table", "Table", "table"], ["number", "Number", "number"], ["trend", "Trend", "trend"], ["gauge", "Gauge", "gauge"], ["line", "Line", "line"], ["area", "Area", "area"], ["bar", "Bar", "bar"], ["combo", "Bar + line", "combo"], ["row", "Horizontal bar", "row"],
-  ["share", "Composition", "stacked"], ["pie", "Pie", "pie"], ["scatter", "Scatter", "scatter"], ["funnel", "Funnel", "funnel"], ["flow", "Flow", "flow"], ["heat", "Heatmap", "heat"], ["pivot", "Pivot table", "pivot"],
+  ["share", "Composition", "stacked"], ["pie", "Pie", "pie"], ["waterfall", "Waterfall", "waterfall"], ["scatter", "Scatter", "scatter"], ["box", "Box plot", "spread"], ["funnel", "Funnel", "funnel"], ["flow", "Flow", "flow"], ["heat", "Heatmap", "heat"], ["pivot", "Pivot table", "pivot"],
 ];
 export const shapeIcon = (t) => SHAPES.find((s) => s[0] === t)?.[2] || "table";
-const PLOTS = ["line", "area", "bar", "combo", "row", "share", "pie", "funnel"];
+const PLOTS = ["line", "area", "bar", "combo", "row", "share", "pie", "funnel", "waterfall"];
 
 const isKey = (c) => ["pk", "fk", "latitude", "longitude"].includes(c.semantic);
 
@@ -37,7 +38,7 @@ const clocked = (c) => !!c?.bucket && !c.bucket.includes("_of_");
 /** Peringkat dengan kolom perubahan butuh nama di sumbu dan satuan waktu sebagai pemecahnya. */
 const changes = (type, cols, r, v) => type === "row" && v.stack === "change" && r.by !== null && clocked(cols[r.by]);
 /** Kolom yang isinya menentukan warna. Kosong berarti warnanya menempel ke ukuran. */
-const painter = (type, cols, r) => (type === "flow" ? cols[r.x]?.name : ["funnel", "trend", "gauge", "number"].includes(type) || r.by === null || r.by < 0 ? "" : cols[r.by].name);
+const painter = (type, cols, r) => (type === "flow" ? cols[r.x]?.name : ["funnel", "trend", "gauge", "number", "waterfall", "box"].includes(type) || r.by === null || r.by < 0 ? "" : cols[r.by].name);
 
 /** Kolom mana jadi sumbu, ukuran, dan pembeda warna. */
 export function roles(cols, v = {}, rows = []) {
@@ -53,7 +54,7 @@ export function roles(cols, v = {}, rows = []) {
   // Hasil SQL yang semuanya angka: kolom pertama jadi sumbu.
   if (!tagged && !dims.length && nums.length > 1) dims = [nums.shift()];
   const time = dims.find((i) => isTime(cols[i].ty) || cols[i].bucket);
-  let x = v.x && at(v.x) >= 0 ? at(v.x) : time ?? dims[0] ?? -1;
+  let x = v.x && at(v.x) >= 0 ? at(v.x) : v.type === "box" && dims.length ? crowd(cols, rows, dims, nums) : time ?? dims[0] ?? -1;
   let ys = (v.y || []).map(at).filter((i) => i >= 0);
   const duo = v.type === "combo";
   if (duo && ys.length < 2) ys = [...new Set([...ys, ...nums.filter((i) => i !== x)])].slice(0, 2);
@@ -102,6 +103,8 @@ export function blocked(type, res) {
   if (type === "trend") return res.cols.some((c) => isTime(c.ty) || c.bucket) ? null : "Needs one time group, for example by month.";
   if (x < 0) return "Needs at least one group.";
   if (type === "combo") return nums.filter((i) => i !== x).length < 2 ? "Needs two measures, for example revenue and number of orders." : dims.length > 1 && res.cols[dims[0]].role === "dim" ? "Needs exactly one group." : null;
+  if (type === "waterfall") return dims.length > 1 && res.cols[dims[0]].role === "dim" ? "Needs exactly one group." : null;
+  if (type === "box") return dims.length < 2 && res.cols[dims[0]]?.role === "dim" ? "Needs two groups, for example city and month. Each box shows how much the second one varies." : null;
   if (["pivot", "heat", "flow"].includes(type) && dims.length < 2) return "Needs two groups.";
   return null;
 }
@@ -113,6 +116,9 @@ function parts({ cols, rows }, viz, type, ask) {
   if (p.by === null && rest.length === 1 && cols[rest[0]].role === "dim" && !p.ys.every((i) => additive(ask, metricAt(cols, i)))) p.by = rest[0];
   return p;
 }
+
+/** Rata-rata dan sejenisnya tidak bisa dijumlahkan, jadi air terjunnya hanya bisa menggambar perubahan. */
+const summable = (ask, cols, i) => cols[i]?.role !== "metric" || additive(ask, metricAt(cols, i));
 
 // Warna tiap kartu diingat selama aplikasi terbuka supaya tetap sama saat disaring.
 // Pemecah yang berbeda punya ingatan sendiri: per kanal dan per kota tidak berebut warna.
@@ -151,7 +157,7 @@ export function Viz({ res, viz = {}, ask, id, mini, head, onDrill, table = {}, s
   const adds = pick.ys.length > 0 && pick.ys.every((i) => additive(ask, metricAt(cols, i)));
   const model = useMemo(() => {
     if (!PLOTS.includes(type) || pick.x < 0 || !pick.ys.length) return null;
-    const whole = ["share", "pie", "funnel"].includes(type), p = whole ? { ...pick, by: null, ys: pick.ys.slice(0, 1) } : pick;
+    const whole = ["share", "pie", "funnel", "waterfall"].includes(type), p = whole ? { ...pick, by: null, ys: pick.ys.slice(0, 1) } : pick;
     const nD = pick.dims.length;
     if (changes(type, cols, pick, viz)) return ranked(res, pick, adds, opts.slots);
     const add = (i) => viz.missing !== "gap" && additive(ask, metricAt(cols, i)) && nD > 0;
@@ -182,6 +188,8 @@ export function Viz({ res, viz = {}, ask, id, mini, head, onDrill, table = {}, s
   if (type === "flow") {
     return html`<${Flow} res=${res} pick=${{ x: pick.x, by: pick.dims.find((i) => i !== pick.x), ys: pick.ys }} opts=${opts} onPick=${hit} />`;
   }
+  if (type === "box") return html`<${BoxPlot} res=${res} pick=${{ x: pick.x, y: pick.ys[0], dims: pick.dims }} opts=${{ ...opts, far: viz.far !== false, sorted: !ask?.query || !!ask.query.sort?.length }} onPick=${hit} mini=${mini} />`;
+  if (type === "waterfall" && model) return html`<${Waterfall} model=${model} opts=${{ ...opts, change: viz.steps === "change" || !summable(ask, cols, pick.ys[0]), total: viz.totals !== false }} onPick=${hit} mini=${mini} />`;
   if (type === "pivot" || type === "heat") {
     const cs = pick.dims, col = viz.pivotCol && cs.find((i) => cols[i].name === viz.pivotCol) !== undefined ? cs.find((i) => cols[i].name === viz.pivotCol) : cs[cs.length - 1];
     const val = pick.ys[0], k = metricAt(cols, val);
@@ -280,11 +288,12 @@ function Hues({ list, set, reset }) {
 /** Deret yang sedang tampil dan bisa diganti warnanya. */
 function painted(res, viz, type, ask, id) {
   if (["table", "pivot", "heat", "number"].includes(type)) return [];
-  const { cols, rows } = res, p = parts(res, viz, type, ask), whole = ["share", "pie"].includes(type), by = whole || type === "flow" ? p.x : ["funnel", "trend", "gauge"].includes(type) || changes(type, cols, p, viz) ? null : type === "scatter" ? (viz.by ? p.by : null) : p.by;
+  if (type === "waterfall") return WAYS.map(([key, name, slot]) => ({ key, name, slot: viz.paint?.[key] ?? slot }));
+  const { cols, rows } = res, p = parts(res, viz, type, ask), whole = ["share", "pie"].includes(type), by = whole || type === "flow" ? p.x : ["funnel", "trend", "gauge", "box"].includes(type) || changes(type, cols, p, viz) ? null : type === "scatter" ? (viz.by ? p.by : null) : p.by;
   const set = slotsOf.get(id ?? "draft")?.sets.get(painter(type, cols, p));
   const all = by !== null && by >= 0 ? [...new Map(rows.map((r) => [keyOf(r[by]), r[by]])).entries()].map(([key, v]) => ({ key, name: v === null ? "(empty)" : show(v, cols[by]) }))
-    : type === "scatter" ? [{ key: "", name: "Points" }] : (["trend", "gauge", "funnel"].includes(type) ? p.ys.slice(0, 1) : p.ys).map((i) => ({ key: "m:" + cols[i].name, name: cols[i].label }));
-  return all.map((o) => ({ ...o, slot: set?.get(o.key) ?? (["trend", "gauge"].includes(type) ? 0 : undefined) })).filter((o) => o.slot !== undefined && o.slot >= 0 && o.slot < COLORS).slice(0, 12);
+    : type === "scatter" ? [{ key: "", name: "Points" }] : (["trend", "gauge", "funnel", "box"].includes(type) ? p.ys.slice(0, 1) : p.ys).map((i) => ({ key: "m:" + cols[i].name, name: cols[i].label }));
+  return all.map((o) => ({ ...o, slot: set?.get(o.key) ?? (["trend", "gauge", "box"].includes(type) ? 0 : undefined) })).filter((o) => o.slot !== undefined && o.slot >= 0 && o.slot < COLORS).slice(0, 12);
 }
 
 const GLYPHS = ["trend", "money", "receipt", "bag", "users", "box", "store", "truck", "star", "heart", "percent", "target", "number", "clock", "calendar"];
@@ -299,16 +308,17 @@ export function VizPanel({ res, viz, setViz, ask, id }) {
   const [open, setOpen] = useState(null);
   const names = (list, blank) => [...(blank ? [{ value: "", label: blank }] : []), ...list.map((i) => ({ value: cols[i].name, label: cols[i].label }))];
   const all = cols.map((_, i) => i), numeric = all.filter((i) => isNum(cols[i].ty));
-  const plot = ["line", "area", "bar", "combo"].includes(type), axis = plot || ["row", "share", "pie", "funnel", "scatter", "flow"].includes(type);
+  const plot = ["line", "area", "bar", "combo"].includes(type), axis = plot || ["row", "share", "pie", "funnel", "scatter", "flow", "waterfall", "box"].includes(type);
+  const adds = type === "waterfall" && summable(ask, cols, r.ys[0]), rises = type === "waterfall" && (!adds || viz.steps === "change");
   const over = clocked(cols[r.by]) && r.x >= 0 && !clocked(cols[r.x]), shift = changes(type, cols, r, viz), hues = painted(res, viz, type, ask, id);
-  const says = ["line", "area", "bar", "share", "pie", "funnel", "heat", "flow"].includes(type), alone = type === "bar" && r.by === null && r.ys.length === 1 && !cols[r.x]?.bin_width && (!res.versus || res.versus.how === "step");
+  const says = ["line", "area", "bar", "share", "pie", "funnel", "heat", "flow", "waterfall", "box"].includes(type), alone = type === "bar" && r.by === null && r.ys.length === 1 && !cols[r.x]?.bin_width && (!res.versus || res.versus.how === "step");
   const fmtFor = (i) => { const c = cols[i]; return html`<li key=${c.name}><button type="button" class="menu-item" aria-expanded=${open === c.name} onClick=${() => setOpen(open === c.name ? null : c.name)}><span class="grow">${c.label}</span><${Icon} n=${open === c.name ? "chevUp" : "chevDown"} size=${14} /></button>
     ${open === c.name && html`<${FormatBox} c=${c} f=${viz.formats?.[c.name] || {}} set=${(f) => up({ formats: { ...(viz.formats || {}), [c.name]: f } })} />`}</li>`; };
   return html`<div class="vizp">
     <${ShapePicker} res=${res} type=${type} onPick=${(t) => up({ type: t })} />
     ${axis && html`<section><h4>Axes and measures</h4>
       <${Field} label=${type === "scatter" ? "Horizontal axis" : type === "flow" ? "From" : type === "share" || type === "pie" || type === "funnel" ? "Parts" : "Axis"}><${Select} value=${cols[type === "scatter" ? numeric.find((i) => cols[i].name === viz.x) ?? numeric[0] : r.x]?.name} options=${names(type === "scatter" ? numeric : all.filter((i) => !(r.nums.includes(i) && cols[i].role === "metric") && !extra(cols[i])))} onChange=${(v) => up({ x: v })} /><//>
-      ${type === "scatter" || ["share", "pie", "funnel", "flow"].includes(type) || r.by !== null ? html`<${Field} label="Measures"><${Select} value=${cols[type === "scatter" ? (viz.y || []).map((n) => all.find((i) => cols[i].name === n)).find((i) => i !== undefined) ?? numeric[1] : r.ys[0]]?.name} options=${names(numeric.filter((i) => type === "scatter" || (i !== r.x && !extra(cols[i]))))} onChange=${(v) => up({ y: [v] })} /><//>`
+      ${["scatter", "share", "pie", "funnel", "flow", "waterfall", "box"].includes(type) || r.by !== null ? html`<${Field} label="Measures"><${Select} value=${cols[type === "scatter" ? (viz.y || []).map((n) => all.find((i) => cols[i].name === n)).find((i) => i !== undefined) ?? numeric[1] : r.ys[0]]?.name} options=${names(numeric.filter((i) => type === "scatter" || (i !== r.x && !extra(cols[i]))))} onChange=${(v) => up({ y: [v] })} /><//>`
         : r.nums.length > 1 && html`<div class="field"><span class="field-label">Measures</span>${r.nums.filter((i) => i !== r.x).map((i) => html`<label class="check"><input type="checkbox" checked=${r.ys.includes(i)} onChange=${(e) => { const n = e.target.checked ? (duo ? [...r.ys, i] : [...r.ys, i].sort((a, b) => a - b)) : r.ys.filter((k) => k !== i); if (n.length > (duo ? 1 : 0)) up({ y: n.map((k) => cols[k].name) }); }} /><span>${cols[i].label}</span></label>`)}${clash && html`<${Note}>The values are far apart, so the small ones are barely visible. Two separate charts would be clearer.<//>`}</div>`}
       ${duo && html`<${Field} label="Drawn as bars"><${Select} value=${cols[r.ys[0]].name} options=${names(r.ys)} onChange=${(v) => up({ y: [v, ...r.ys.map((i) => cols[i].name).filter((n) => n !== v)] })} /><//>`}
       ${((plot && !duo) || type === "row" || type === "scatter") && all.filter((i) => i !== r.x && !r.ys.includes(i) && !(cols[i].role === "metric") && !extra(cols[i])).length > 0 && html`<${Field} label="Color by"><${Select} value=${r.by === null ? "" : cols[r.by].name} options=${names(all.filter((i) => i !== r.x && cols[i].role !== "metric" && !extra(cols[i]) && !(isNum(cols[i].ty) && cols[i].role === "raw")), "None")} onChange=${(v) => up({ by: v })} /><//>`}
@@ -321,12 +331,19 @@ export function VizPanel({ res, viz, setViz, ask, id }) {
       ${plot && type !== "bar" && html`<${Field} label="Times with no data"><${Select} value=${viz.missing || ""} options=${[{ value: "", label: "Zero for sums, connected for the rest" }, { value: "gap", label: "Leave a gap" }]} onChange=${(v) => up({ missing: v || undefined })} /><//>`}
       ${plot && html`<div class="two"><${Field} label="Goal line"><${Input} type="number" value=${viz.goal?.value} placeholder="None" onInput=${(v) => up({ goal: v === "" ? undefined : { ...(viz.goal || {}), value: v } })} /><//>${viz.goal && html`<${Field} label="Goal name"><${Input} value=${viz.goal.label} placeholder="Target" onInput=${(v) => up({ goal: { ...viz.goal, label: v } })} /><//>`}</div>`}
     </section>`}
+    ${type === "waterfall" && html`<section><h4>Waterfall</h4>
+      ${adds ? html`<div class="field"><span class="field-label">Each bar shows</span><${Seg} label="Each bar shows" value=${viz.steps || "value"} options=${[{ value: "value", label: "The value" }, { value: "change", label: "The change" }]} onChange=${(v) => up({ steps: v === "change" ? v : undefined })} /></div>` : html`<p class="field-hint">${cols[r.ys[0]].label} can't be added up, so each bar shows the change from the one before.</p>`}
+      <div class="field"><span class="field-label">Numbers on chart</span><${Seg} label="Numbers on chart" value=${viz.labels || "auto"} options=${[{ value: "auto", label: "Automatic" }, { value: "all", label: "All" }, { value: "none", label: "None" }]} onChange=${(v) => up({ labels: v })} /></div>
+      <${Switch} on=${viz.totals !== false} onChange=${(v) => up({ totals: v ? undefined : false })} label=${rises ? "End bar" : "Total bar"} /></section>`}
+    ${type === "box" && html`<section><h4>Box plot</h4>
+      <${Switch} on=${viz.far !== false} onChange=${(v) => up({ far: v ? undefined : false })} label="Show far-off values as dots" />
+      <${Switch} on=${!!viz.zero} onChange=${(v) => up({ zero: v || undefined })} label="Always start the axis at zero" /></section>`}
     ${(says || alone) && html`<section><h4>Emphasis</h4>
       ${says && html`<${Switch} on=${viz.head !== false} onChange=${(v) => up({ head: v ? undefined : false })} label="Headline above the chart" />`}
       ${(alone || type === "heat") && html`<${Switch} on=${viz.spot !== false} onChange=${(v) => up({ spot: v ? undefined : false })} label="Highlight the highest value" />`}</section>`}
     ${isKpi(type) && html`<section><h4>Icon on dashboards</h4><div class="glyphs" role="radiogroup" aria-label="Icon"><button type="button" role="radio" class="auto" aria-checked=${!viz.icon} onClick=${() => up({ icon: undefined })}>Auto</button>${GLYPHS.map((g) => html`<button type="button" role="radio" key=${g} aria-checked=${viz.icon === g} aria-label=${g} title=${g} onClick=${() => up({ icon: g })}><${Icon} n=${g} size=${17} /></button>`)}</div></section>`}
     ${hues.length > 0 && html`<${Hues} list=${hues} set=${(p) => up({ paint: { ...(viz.paint || {}), ...p } })} reset=${viz.paint && (() => { forgetColors(id); up({ paint: undefined, colors: undefined }); })} />`}
-    ${(type === "trend" || shift || (res.versus && ["table", "number", "gauge", "row", "line", "area", "bar"].includes(type)) || (viz.head !== false && plot && !duo && clocked(cols[r.x]))) && html`<section><h4>Good direction</h4><${Seg} label="Good direction" value=${viz.good || "up"} options=${[{ value: "up", label: "Up", icon: "arrowUp" }, { value: "down", label: "Down", icon: "arrowDown" }]} onChange=${(v) => up({ good: v })} /></section>`}
+    ${(type === "trend" || shift || rises || (res.versus && ["table", "number", "gauge", "row", "line", "area", "bar"].includes(type)) || (viz.head !== false && plot && !duo && clocked(cols[r.x]))) && html`<section><h4>Good direction</h4><${Seg} label="Good direction" value=${viz.good || "up"} options=${[{ value: "up", label: "Up", icon: "arrowUp" }, { value: "down", label: "Down", icon: "arrowDown" }]} onChange=${(v) => up({ good: v })} /></section>`}
     ${type === "gauge" && html`<section><h4>Bounds</h4><div class="two"><${Field} label="Lowest"><${Input} type="number" value=${viz.min ?? 0} onInput=${(v) => up({ min: v === "" ? undefined : Number(v) })} /><//><${Field} label="Highest"><${Input} type="number" value=${viz.max ?? 100} onInput=${(v) => up({ max: v === "" ? undefined : Number(v) })} /><//></div></section>`}
     ${type === "heat" && html`<section><h4>Heatmap</h4><${Field} label="Columns across"><${Select} value=${viz.pivotCol || cols[r.dims[r.dims.length - 1]].name} options=${names(r.dims)} onChange=${(v) => up({ pivotCol: v })} /><//></section>`}
     ${type === "pivot" && html`<section><h4>Pivot table</h4><${Field} label="Columns across"><${Select} value=${viz.pivotCol || cols[r.dims[r.dims.length - 1]].name} options=${names(r.dims)} onChange=${(v) => up({ pivotCol: v })} /><//><${Switch} on=${viz.heat !== false} onChange=${(v) => up({ heat: v ? undefined : false })} label="Color cells by value" /></section>`}

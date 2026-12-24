@@ -24,7 +24,8 @@ const within = (node, el) => {
   return false;
 };
 
-export function Pop({ at, onClose, children, width, align = "start", side = "bottom", class: c, label }) {
+/** `quiet` untuk panel yang muncul karena disorot: fokusnya baru dipindah kalau panelnya diklik. */
+export function Pop({ at, onClose, children, width, align = "start", side = "bottom", class: c, label, quiet }) {
   const ref = useRef(null);
   const [pos, set] = useState(null);
   const el = at?.nodeType ? at : null;
@@ -59,17 +60,18 @@ export function Pop({ at, onClose, children, width, align = "start", side = "bot
   useEffect(() => {
     const me = ref.current, back = document.activeElement;
     const first = me.querySelector("[autofocus],input:not([type=hidden]),[role=menuitem],[role=option],button,select,textarea");
-    (first || me).focus({ preventScroll: true });
+    if (!quiet) (first || me).focus({ preventScroll: true });
     const down = (e) => { if (!within(e.target, me) && !(el && el.contains(e.target))) onClose(); };
     const key = (e) => { if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); onClose(); } };
     document.addEventListener("pointerdown", down, true);
-    me.addEventListener("keydown", key);
+    const keys = quiet ? document : me;
+    keys.addEventListener("keydown", key);
     return () => {
       document.removeEventListener("pointerdown", down, true);
-      me.removeEventListener("keydown", key);
-      if (me.contains(document.activeElement) || document.activeElement === document.body) (el || back)?.focus?.({ preventScroll: true });
+      keys.removeEventListener("keydown", key);
+      if (me.contains(document.activeElement) || (!quiet && document.activeElement === document.body)) (el || back)?.focus?.({ preventScroll: true });
     };
-  }, []);
+  }, [quiet]);
   // Sebelum letaknya dihitung panel dibuat tembus pandang, bukan disembunyikan: elemen tersembunyi tidak bisa menerima fokus.
   return createPortal(
     html`<div ref=${ref} class=${cls("pop", c)} role="dialog" aria-label=${label} tabindex="-1" style=${{ width, left: pos?.x ?? 0, top: pos?.y ?? 0, ...(pos ? {} : { opacity: 0, pointerEvents: "none" }) }}>${children}</div>`,

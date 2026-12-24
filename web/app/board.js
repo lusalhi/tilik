@@ -1,10 +1,10 @@
 // Halaman dashboard: melihat, menyaring, dan menyusun.
 import { html, memo, useSize, useState, useEffect, useLayoutEffect, useMemo, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
-import { get, post, put, schema, withCards, loadLibrary, library, tag } from "./api.js";
+import { get, post, put, lastResult, schema, withCards, loadLibrary, library, tag } from "./api.js";
 import { download } from "./window.js";
 import { copyImage, picked } from "./picture.js";
 import { Btn, Icon, Spin, Menu, MenuList, Drop, Pop, Rename, Problem, Gone, Loading, Empty, Dialog, Field, Input, Area, Select, Check, SearchList, toast, failed, confirm } from "./ui.js";
-import { isNum, isTime } from "./format.js";
+import { isNum, isTime, iso, ago, when, count } from "./format.js";
 import { Viz, shapeIcon, shapeOf, isKpi } from "./viz.js";
 import { ColumnPicker, hasList, loadValues } from "./filters.js";
 import { Param, filled } from "./params.js";
@@ -12,6 +12,7 @@ import { DrillMenu } from "./ask.js";
 import { SaveDialog, MoveDialog, SqlDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { columnsOf, refLabel, sameRef, meet, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
 import { Grid, settle, room, split, join, nextTab } from "./layout.js";
+import { JumpDialog, goalOf, jumpUrl } from "./jump.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 let serial = 0;
@@ -143,6 +144,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const here = tab ? b.tiles.filter((t) => t.tab === tab.id) : b.tiles;
   // Hasil tiap kartu diingat, supaya pindah tab tidak menjalankan semuanya lagi.
   const kept = useRef(new Map());
+  const [live] = useState(tally);
   const dbs = [...new Set(b.tiles.filter((t) => t.card).map((t) => cardDb(t.card)))].sort().join();
   const srcs = b.tiles.map((t) => t.card?.ask.query?.source.card || "").join();
   useEffect(() => {
@@ -311,7 +313,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
 
   return html`<main class=${cls("board", edit && "editing")} ref=${page}>
     <header class="board-head">
-      <div class="grow">${edit ? html`<${Rename} value=${b.name} onSave=${(name) => change({ name })} />` : html`<h1>${b.name}</h1>`}</div>
+      <div class="grow">${edit ? html`<${Rename} value=${b.name} onSave=${(name) => change({ name })} />` : html`<h1>${b.name}</h1>`}<${Updates} live=${live} tiles=${here} page=${page} /></div>
       ${b.params.length > 0 && html`<div class="params">${b.params.map((p) => {
         const gear = edit && html`<button type="button" class="chip-x" title="Edit filter" aria-label=${`Edit ${p.name}`} onClick=${() => setDlg({ param: p.id })}><${Icon} n="sliders" size=${13} /></button>`;
         if (p.type === "unit") return html`<span key=${p.id} class=${cls("param", values[p.id] && "set")}><${Drop} class="param-b" panel=${(close) => html`<${MenuList} onClose=${close} items=${[["", "Card default"], ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k))].map(([k, l]) => ({ label: l, checked: (values[p.id] || "") === k, on: () => setValue(p.id, k || undefined) }))} />`}><span class="param-n">${p.name}</span>${values[p.id] && html`<b>${BUCKETS.find((x) => x[0] === values[p.id])?.[1].toLowerCase()}</b>`}<${Icon} n="chevDown" size=${13} /><//>${gear}</span>`;
@@ -338,7 +340,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//><${Btn} small icon="tabs" onClick=${addTab}>Tab<//>
       <span class="muted">Drag a card's title to move it, or its corner to resize it.</span></div>`}
     ${!here.length ? html`<div ...${panel}><${Empty} icon="board" title=${tab ? "This tab is empty" : "This dashboard is empty"}>${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//></div>`
-      : html`<${Grid} panel=${panel} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
+      : html`<${Grid} panel=${panel} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} live=${live} own=${board.id} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
           onDrop=${() => setDraft((d) => without(d, t.k))} onChange=${(f) => setTile(t.k, f)} />`} />`}
     ${dlg === "save" && html`<${SaveDialog} title="Save dashboard" what="dashboard" name=${b.name} description=${insight ? "" : b.description} onClose=${() => setDlg(null)} onSave=${(m) => save(m)} />`}
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
@@ -468,57 +470,123 @@ function Prose({ text }) {
   return html`<div class="prose">${blocks.map((x) => x.li ? html`<ul>${x.li.map((l) => html`<li>${inline(l)}</li>`)}</ul>` : x.h ? html`<h4>${inline(x.h)}</h4>` : x.p ? html`<p>${x.p.map((l, i) => html`${i > 0 && html`<br />`}${inline(l)}`)}</p>` : null)}</div>`;
 }
 
-const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight, kept, others, onTab }) {
+const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight, kept, live, own, others, onTab }) {
   const tools = edit && html`<span class="tile-tools"><button type="button" class="grab-b" aria-label="Move this card. Use the arrow keys to move it, Shift and arrow keys to resize it." title="Drag to move" ...${grab}><${Icon} n="grip" size=${14} /></button>${others.length > 0 && html`<${Menu} class="btn bare small square" icon="tabs" label="Move to another tab" items=${[{ title: "Move to tab" }, ...others.map((x) => ({ label: x.text, on: () => onTab(x) }))]} />`}<${Btn} small kind="bare" icon="x" aria-label="Remove from dashboard" title="Remove from dashboard" onClick=${onDrop} /></span>`;
   if (t.kind === "heading") return html`<div class="tile-h">${edit ? html`<${Rename} value=${t.opts.text || ""} placeholder="Section heading" onSave=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<h2>${t.opts.text}</h2>`}<span class="grow"></span>${tools}</div>`;
   if (t.kind === "text") return html`<div class="tile-in">${edit && html`<header ...${{ onPointerDown: grab.onPointerDown }}><span class="grow muted">Note</span>${tools}</header>`}${edit ? html`<${Area} value=${t.opts.text} placeholder="Write a note. You can use **bold**, *italic*, - lists, and [links](https://...)." aria-label="Note" onInput=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<${Prose} text=${t.opts.text || ""} />`}</div>`;
-  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} kept=${kept} />`;
+  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} kept=${kept} live=${live} own=${own} />`;
 }, (a, b) => !a.edit && !b.edit && a.t === b.t && a.S === b.S && a.params === b.params && a.values === b.values && a.tick === b.tick);
 
-function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight, kept }) {
+function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight, kept, live, own }) {
   const card = t.card;
   const x = useMemo(() => applied(t, params, values), [t, params, values]);
   const [menu, setMenu] = useState(null);
   const [sql, setSql] = useState(null);
+  const [link, setLink] = useState(false);
   const box = useRef(null);
   const body = { ask: card.ask, filters: x.filters, vars: x.vars, ...(x.unit ? { unit: x.unit } : {}) };
   const key = JSON.stringify(body);
-  const [r, setR] = useState(() => { const had = kept.get(t.k); return had?.key === key ? { res: had.res, busy: had.tick !== tick } : { busy: true }; });
+  // { key, res, busy }, ditambah `at` kalau hasilnya dari waktu lalu, dan `error` kalau hitungan terbarunya gagal.
+  const [r, setR] = useState(() => { const had = kept.get(t.k); return had?.key === key ? { key, res: had.res, busy: had.tick !== tick } : { key, busy: true }; });
+  const [turn, setTurn] = useState(0);
   useEffect(() => {
     if (card.trashed) return;
     const had = kept.get(t.k);
-    if (had?.key === key && had.tick === tick) return setR((o) => (o.res === had.res && !o.busy ? o : { res: had.res }));
+    if (had?.key === key && had.tick === tick) return setR((o) => (o.res === had.res && !o.busy ? o : { key, res: had.res }));
     const stop = new AbortController();
-    setR((o) => ({ ...o, busy: true }));
-    post("/api/run", body, stop.signal).then((res) => { kept.set(t.k, { key, tick, res }); setR({ res }); }, (error) => !stop.signal.aborted && setR({ error }));
+    let old = had?.key === key ? had : null, done = false, broke = null;
+    setR((o) => (o.key === key ? { ...o, busy: true } : { key, res: o.res, busy: true }));
+    // Hasil terakhir langsung tampil. Hitungan barunya tetap jalan dan menggantikannya.
+    if (!old) lastResult(body).then((x) => {
+      if (!x || done || stop.signal.aborted) return;
+      old = x;
+      setR({ key, res: x.res, at: x.at, error: broke, busy: !broke });
+    });
+    Promise.resolve().then(() => post("/api/run", { ...body, keep: true }, stop.signal)).then((res) => {
+      done = true;
+      kept.set(t.k, { key, tick, res, at: iso(Date.now(), true) });
+      setR({ key, res });
+    }, (error) => {
+      if (stop.signal.aborted) return;
+      broke = error;
+      setR(old ? { key, res: old.res, at: old.at, error } : { key, error });
+    });
     return () => stop.abort();
-  }, [key, tick]);
+  }, [key, tick, turn]);
+  const title = t.opts.title || card.name;
+  useEffect(() => live.set(t.k, card.trashed ? null : { title, box, busy: r.busy, has: !!r.res, at: r.at, error: r.error }), [title, r]);
+  useEffect(() => () => live.set(t.k, null), []);
   const now = useMemo(() => tidy(merged(card.ask, x)), [key]);
   const plain = !x.filters.length && !Object.keys(x.vars).length && !x.unit;
   const href = !card.id ? askUrl(now, card.viz) : plain ? `/ask/${card.id}` : card.ask.native ? `/ask/${card.id}#${pack({ ask: card.ask, viz: card.viz, vars: x.vars })}` : askUrl(now, card.viz);
   const q = now.query;
-  const drill = !edit && q ? (e) => setMenu(e) : undefined;
-  const onCell = !edit && q && (q.aggs?.length || q.groups?.length) ? (e) => setMenu({ dims: r.res.cols.map((c, i) => ({ col: c, value: e.row[i] })).filter((d) => d.col.role === "dim"), metric: e.col.role === "metric" ? e.col : null, value: e.value, x: e.x, y: e.y }) : undefined;
+  // Kartu yang diatur membuka dashboard lain langsung pindah ke sana, tanpa menu.
+  const goal = goalOf(t.opts.jump, library.use()), leap = !edit && goal && r.res && !card.trashed ? (at) => go(jumpUrl(t.opts.jump, at, r.res, params, values)) : null;
+  const drill = leap || (!edit && q ? (e) => setMenu(e) : undefined);
+  const onCell = leap || (!edit && q && (q.aggs?.length || q.groups?.length) ? (e) => setMenu({ dims: r.res.cols.map((c, i) => ({ col: c, value: e.row[i] })).filter((d) => d.col.role === "dim"), metric: e.col.role === "metric" ? e.col : null, value: e.value, x: e.x, y: e.y }) : undefined);
   // Titik yang diklik bisa langsung jadi saringan seluruh dashboard.
   const whole = (menu?.dims || []).flatMap((d) => params.filter((p) => p.type !== "unit" && (p.field ? p.field === d.col.field_id : p.type === "date" && t.opts.maps?.[p.id]?.col && sameRef(t.opts.maps[p.id].col, d.col.r))).map((p) => { const { op, args } = pin(d.col, d.value); return { label: `Filter dashboard: ${p.name}`, icon: "filter", on: () => { setMenu(null); setValue(p.id, { op, args }); } }; }));
-  const title = t.opts.title || card.name;
   // Kartu angka menaruh ikon dan garis kecilnya sejajar dengan judul, jadi kepalanya digambar bersama isinya.
-  const kpi = !card.trashed && !r.error && r.res && isKpi(shapeOf(r.res, card.viz)) && (r.res.rows.length > 0);
+  const kpi = !card.trashed && r.res && isKpi(shapeOf(r.res, card.viz)) && (r.res.rows.length > 0);
+  // Yang sedang diperbarui cukup disebut di kepala dashboard. Yang gagal ditandai juga di kartunya.
+  const aged = r.res && r.at && r.error && html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="aged" width=${300} align="end" label=${`Could not update. These results are from ${ago(r.at)}.`} panel=${(close) => html`<div class="form"><p><b>These results are from ${when(r.at)}.</b> Tilik could not update them.</p><${Problem} error=${r.error} retry=${() => { close(); setTurn(turn + 1); }} /></div>`}><${Icon} n="alert" size=${14} /><span>${ago(r.at)}</span><//></span>`;
   const bar = (icon, side) => html`<header ...${edit ? { onPointerDown: grab.onPointerDown } : {}}>
       ${icon}${edit ? html`<span class="tile-t" title=${title}>${title}</span>` : html`<a class="tile-t" href=${href} title=${title}>${title}</a>`}
       ${card.description && html`<span class="tip-i" title=${card.description}><${Icon} n="info" size=${14} /></span>`}
       ${x.missed.length > 0 && html`<span class="tip-i warn" title=${`Not affected by: ${x.missed.join(", ")}`}><${Icon} n="eyeOff" size=${14} /></span>`}
-      <span class="grow"></span>${r.busy && r.res && html`<${Spin} size=${13} />`}${!edit && side}
-      ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title on the dashboard" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
-        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[{ label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && !r.error && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
+      ${leap && !kpi && html`<span class="tip-i leap" title=${`Click a value to open \u201c${goal.name}\u201d`}><${Icon} n="link" size=${14} /></span>`}
+      <span class="grow"></span>${aged}${!edit && side}
+      ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title and click" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />
+          <div class="tile-link"><span class="field-label">When clicked</span><button type="button" class="menu-item" onClick=${() => { close(); setLink(true); }}><${Icon} n=${t.opts.jump ? "board" : "list"} /><span class="grow">${!t.opts.jump ? "Show a menu" : goal ? `Open \u201c${goal.name}\u201d` : "Linked dashboard is gone"}</span><${Icon} n="chevRight" size=${14} /></button></div>`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
+        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[leap && kpi && { label: `Open \u201c${goal.name}\u201d`, icon: "board", on: () => leap({}) }, { label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
     </header>`;
-  return html`<div class=${cls("tile-in", kpi && "has-kpi")}>${!kpi && bar()}
-    <div class=${cls("tile-b", r.busy && r.res && "stale")} ref=${box}>
-      ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini head=${kpi ? bar : undefined} onDrill=${drill} table=${{ onCell }} />`}
+  return html`<div class=${cls("tile-in", kpi && "has-kpi", r.busy ? "is-busy" : r.error && "is-bad")}>${!kpi && bar()}
+    <div class=${cls("tile-b", r.busy && r.res && !r.at && "stale", leap && kpi && "leaps")} ref=${box} ...${leap && kpi ? { title: `Open \u201c${goal.name}\u201d`, onClick: (e) => !e.target.closest("a,button") && leap({}) } : {}}>
+      ${card.trashed ? html`<${Empty} icon="trash" title="This question is in the trash"><a class="link" href="/trash">Open trash</a><//>` : r.error && !r.res ? html`<${Problem} error=${r.error} />` : !r.res ? html`<${Loading} />` : html`<${Viz} res=${r.res} viz=${card.viz} ask=${now} id=${card.id || t.k} mini head=${kpi ? bar : undefined} onDrill=${drill} table=${{ onCell }} />`}
     </div>
     ${menu && html`<${Pop} at=${{ x: menu.x, y: menu.y }} width=${270} onClose=${() => setMenu(null)}><${DrillMenu} m=${menu} ask=${now} S=${S} close=${() => setMenu(null)} more=${whole} /><//>`}
     ${sql && html`<${SqlDialog} sql=${sql} onClose=${() => setSql(null)} />`}
+    ${link && html`<${JumpDialog} jump=${t.opts.jump} res=${r.res} params=${params} own=${own} title=${title} onClose=${() => setLink(false)} onChange=${(v) => onChange((o) => ({ ...o, opts: { ...o.opts, jump: typeof v === "function" ? v(o.opts.jump) : v } }))} />`}
   </div>`;
+}
+
+/** Keadaan tiap kartu. Disimpan di luar halaman supaya perubahannya tidak menggambar ulang semua kartu. */
+function tally() {
+  const all = new Map(), subs = new Set();
+  return {
+    all,
+    set(k, v) { if (v) all.set(k, v); else all.delete(k); subs.forEach((f) => f()); },
+    on(f) { subs.add(f); f(); return () => subs.delete(f); },
+  };
+}
+
+/** Satu tanda untuk seluruh dashboard. Rinciannya terbuka saat disorot, diketuk, atau lewat papan ketik. */
+function Updates({ live, tiles, page }) {
+  const [, draw] = useState(0);
+  const [open, setOpen] = useState(null); // "hover" atau "pin"
+  const btn = useRef(null), wait = useRef(0);
+  useEffect(() => live.on(() => draw((n) => n + 1)), []);
+  useEffect(() => () => clearTimeout(wait.current), []);
+  useEffect(() => { page.current?.classList.toggle("show-upd", !!open); }, [open]);
+  const rows = tiles.filter((t) => t.card).sort((a, b) => a.y - b.y || a.x - b.x).map((t) => live.all.get(t.k)).filter(Boolean);
+  const busy = rows.filter((r) => r.busy), bad = rows.filter((r) => !r.busy && r.error);
+  // Kartu yang belum punya isi sudah menampilkan tanda memuatnya sendiri.
+  if (!open && !bad.length && !busy.some((r) => r.has)) return html`<span class="upds"></span>`;
+  // Penunda sorot yang masih berjalan dibatalkan, supaya daftarnya tidak terbuka lagi.
+  const turn = (to) => { clearTimeout(wait.current); setOpen(to); };
+  const later = (to, ms) => (e) => { if (e.pointerType !== "mouse") return; clearTimeout(wait.current); wait.current = setTimeout(() => setOpen((o) => (o === "pin" ? o : to)), ms); };
+  const hover = { onPointerEnter: later("hover", 120), onPointerLeave: later(null, 250) };
+  const old = busy.map((r) => r.at).filter(Boolean).sort()[0], age = old && ago(old), even = busy.every((r) => r.at && ago(r.at) === age);
+  const [long, short] = busy.length ? [!age || age === "just now" ? "Updating" : even ? `Updating results from ${age}` : `Updating results up to ${age.replace(" ago", " old")}`, "Updating"]
+    : bad.length ? [`${count(bad.length, "card")} could not be ${bad.some((r) => r.has) ? "updated" : "loaded"}`, `${bad.length} failed`] : ["Up to date", "Up to date"];
+  const show = (r) => { turn(null); const el = r.box.current?.closest(".tile-in"); el?.scrollIntoView({ block: "center", behavior: "smooth" }); el?.animate([{ outline: "3px solid var(--link)", outlineOffset: "-3px" }, { outline: "3px solid transparent", outlineOffset: "-3px" }], { duration: 1600, easing: "ease-in" }); };
+  const row = (r) => html`<button type="button" class="menu-item" onClick=${() => show(r)}><span class="grow">${r.title}</span><span class="hint">${r.at ? ago(r.at) : r.has ? "" : "No results yet"}</span></button>`;
+  return html`<span class="upds"><button type="button" ref=${btn} class=${cls("upd", !busy.length && (bad.length ? "warn" : "done"))} aria-expanded=${!!open} aria-haspopup="dialog" aria-label=${long} ...${hover} onClick=${() => turn(open === "pin" ? null : "pin")}>
+      ${busy.length ? html`<${Spin} size=${12} />` : html`<${Icon} n=${bad.length ? "alert" : "check"} size=${14} />`}<span class="long">${long}</span><span class="short">${short}</span></button>
+    ${open && html`<${Pop} at=${btn.current} width=${330} quiet=${open === "hover"} label="Card updates" onClose=${() => turn(null)}><div class="menu upd-list" ...${hover}>
+      ${busy.length > 0 && html`<div class="menu-title">Updating now</div>${busy.map(row)}`}
+      ${bad.length > 0 && html`<div class="menu-title warn">Could not update</div>${[...new Set(bad.map((r) => r.error.message))].map((m) => html`<p class="upd-why">${m}</p>${bad.filter((r) => r.error.message === m).map(row)}`)}`}
+      ${!busy.length && !bad.length && html`<p class="upd-why">All cards are up to date.</p>`}</div><//>`}</span>`;
 }
 
 function TileTitle({ t, onSave }) {
