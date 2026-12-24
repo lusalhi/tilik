@@ -99,6 +99,8 @@ export function Funnel({ model, opts, onPick }) {
 const RAMP = ["var(--r5)", "var(--r4)", "var(--r3)", "var(--r2)", "var(--r1)"];
 const MANY = { rows: 60, cols: 62 };
 
+/** Warna di antara dua tingkat ikut dicampur, supaya jaraknya tetap rata berapa pun banyaknya tingkat. */
+const shade = (at) => { const i = Math.floor(at), rest = Math.round((at - i) * 100); return rest ? `color-mix(in srgb, ${RAMP[i + 1]} ${rest}%, ${RAMP[i]})` : RAMP[i]; };
 /** Dua kelompok sebagai kisi kotak: makin tua warnanya, makin besar nilainya. pick: {row, col, val}. */
 export function Heat({ res, pick, opts, onPick }) {
   const [box, { w, h }] = useSize();
@@ -117,7 +119,7 @@ export function Heat({ res, pick, opts, onPick }) {
     return { ys, xs, cells, whole, cuts: cuts.slice(0, 4), best: peak(vs) };
   }, [res, pick.row, pick.col, pick.val]);
   const { cuts, cells } = m, ys = m.ys.slice(0, MANY.rows), xs = m.xs.slice(0, MANY.cols);
-  const level = (v) => cuts.filter((t) => v >= t).length, ink = (l) => RAMP[cuts.length ? Math.round((l * 4) / cuts.length) : 2];
+  const level = (v) => cuts.filter((t) => v >= t).length, ink = (l) => shade(cuts.length ? (l * 4) / cuts.length : 2);
   const name = (k, c) => (empty(k) ? "(empty)" : show(k, c, opts.formats?.[c.name]));
   const tag = (k, c) => (empty(k) ? "\u2013" : c.bucket === "day_of_week" || c.bucket === "month_of_year" ? name(k, c).slice(0, 3) : c.bucket === "hour_of_day" ? String(k).padStart(2, "0") : c.bucket && !c.bucket.includes("_of_") ? date(k, c.bucket, true) : name(k, c));
   const rowT = ys.map((k) => clip(tag(k, rc), Math.max(40, w * 0.3), SMALL)), left = Math.ceil(Math.max(0, ...rowT.map((t) => textWidth(t, SMALL)))) + 10;
