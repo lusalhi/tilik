@@ -140,6 +140,16 @@ export function shape(res, pick, opts = {}) {
   return { x: { col: xc, keys, ordered }, series, hidden };
 }
 
+/** Kolom waktu yang benar-benar berjalan. "Monday" sampai "Sunday" berputar, jadi tidak punya arah. */
+export const timely = (c) => (c?.bucket ? !c.bucket.includes("_of_") : isTime(c?.ty));
+/** Garis lurus yang paling dekat ke semua titik (kuadrat terkecil). pts: [[x, y]]. Dua titik belum bisa disebut arah. */
+export function straight(pts) {
+  if (pts.length < 3) return null;
+  const mean = (k) => pts.reduce((a, p) => a + p[k], 0) / pts.length, mx = mean(0), my = mean(1);
+  const wide = pts.reduce((a, p) => a + (p[0] - mx) ** 2, 0), slope = pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / wide;
+  return wide ? (x) => my + slope * (x - mx) : null;
+}
+
 /** Warna menempel ke nama deret, bukan urutannya, supaya tidak berganti saat disaring. */
 export function paint(series, slots = new Map()) {
   const used = new Set(slots.values());
@@ -238,9 +248,9 @@ export function Tip({ at, title, rows, foot }) {
   </div>`, document.querySelector("dialog[open]:last-of-type") || document.body);
 }
 
-export function Legend({ series, off, onToggle, mark = "box" }) {
+export function Legend({ series, off, onToggle, mark = "box", also }) {
   return html`<div class="legend">${series.map((s) => html`<button type="button" key=${s.key} class=${cls(off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${onToggle ? "Click to hide or show" : undefined} onClick=${() => onToggle?.(s.key)}>
-    <i class=${typeof mark === "function" ? mark(s) : mark} style=${{ background: color(s.slot) }}></i>${s.name}</button>`)}</div>`;
+    <i class=${typeof mark === "function" ? mark(s) : mark} style=${{ background: color(s.slot) }}></i>${s.name}</button>`)}${also}</div>`;
 }
 export const useOff = (series) => {
   const [off, set] = useState(() => new Set());
@@ -311,7 +321,7 @@ export function Duo({ model, opts, split, onPick, mini }) {
 
 /**
  * Garis, area, batang, dan gabungannya. opts: {type, stack: none|stack|full, labels: auto|all|none,
- * missing: gap|line, goal: {value, label}, zero, fmt}. Isian pad, hot, also, bare, dan plain dipakai Duo.
+ * missing: gap|line, goal: {value, label}, trendline, zero, fmt}. Isian pad, hot, also, bare, dan plain dipakai Duo.
  */
 export function Cartesian({ model, opts, onPick, mini }) {
   const [box, { w, h }] = useSize();
@@ -343,10 +353,27 @@ export function Cartesian({ model, opts, onPick, mini }) {
     }));
   }, [model, off, stack, n]);
 
+  const timed = !unit && isTime(x.col.ty) && !bars && !opts.pad && n > 1;
+  // Garis tren: satu untuk tiap deret, atau satu untuk jumlahnya kalau bertumpuk.
+  // Satuan waktu yang masih berjalan tidak ikut dihitung, karena angkanya yang belum lengkap membuat tren tampak turun.
+  const trends = useMemo(() => {
+    if (!opts.trendline || !timely(x.col) || stack === "full") return [];
+    const stop = x.keys.findIndex((k) => k === null || running(k, unit)), at = (i) => (timed ? stamp(x.keys[i]) : i);
+    const sums = stacked && x.keys.map((_, i) => series.reduce((a, s) => (s.values[i] === null ? a : (a || 0) + s.values[i]), null));
+    return (stacked ? [{ s: series[0], values: sums }] : series.map((s) => ({ s, values: s.values }))).map(({ s, values }) => {
+      const used = values.map((v, i) => i).filter((i) => (stop < 0 || i < stop) && values[i] !== null && Number.isFinite(values[i]));
+      const line = straight(used.map((i) => [at(i), values[i]]));
+      return line && { s, from: used[0], to: used[used.length - 1], at: (i) => line(at(i)) };
+    }).filter(Boolean);
+  }, [model, off, stacked, stack, opts.trendline, timed]);
+
   const scale = useMemo(() => {
     let lo = Infinity, hi = -Infinity;
     if (stacked) for (const s of stacked) for (const p of s) { if (p) { lo = Math.min(lo, p[0], p[1]); hi = Math.max(hi, p[0], p[1]); } }
     else for (const s of series) for (const v of s.values) if (v !== null && Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    // Ujung garis tren ikut diberi tempat, asal sumbunya tidak jadi melewati nol karena itu.
+    const [min, max] = [lo >= 0 ? 0 : -Infinity, hi <= 0 ? 0 : Infinity];
+    for (const t of trends) for (const i of [t.from, t.to]) { const v = Math.max(min, Math.min(max, t.at(i))); lo = Math.min(lo, v); hi = Math.max(hi, v); }
     if (opts.goal && Number.isFinite(opts.goal.value) && stack !== "full") { lo = Math.min(lo, opts.goal.value); hi = Math.max(hi, opts.goal.value); }
     if (!Number.isFinite(lo)) [lo, hi] = [0, 1];
     if (stack === "full") return niceScale(Math.min(0, lo), Math.max(hi, 0), 4);
@@ -354,7 +381,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
     if (type !== "line" || opts.zero || (lo >= 0 && lo < hi * 0.6) || (hi <= 0 && hi > lo * 0.6)) { lo = Math.min(0, lo); hi = Math.max(0, hi); }
     const whole = series.every((s) => s.values.every((v) => v === null || Number.isInteger(v)));
     return niceScale(lo, hi, Math.max(2, Math.min(6, Math.floor(h / 52))), whole);
-  }, [model, off, stacked, opts.goal?.value, opts.zero, type, h]);
+  }, [model, off, stacked, trends, opts.goal?.value, opts.zero, type, h]);
 
   const main = series[0] || model.series[0];
   const tick = stack === "full" ? (v) => num(v * 100, { max: 0 }) + "%" : axisFormat(Math.max(Math.abs(scale.lo), Math.abs(scale.hi)), col(main), f(main));
@@ -363,7 +390,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const last = series.map((s) => { let i = n - 1; while (i >= 0 && s.values[i] === null) i--; return i; });
   const ends = type === "line" && !mini && series.length <= 4 && opts.labels !== "none" ? series.map((s, k) => (last[k] === n - 1 ? brief(s.values[n - 1], col(s), f(s)) : "")) : [];
   const goal = opts.goal && Number.isFinite(opts.goal.value) && stack !== "full" ? { name: clip(opts.goal.label || "Target", 110, "600 11px 'Hanken Grotesk'"), value: brief(opts.goal.value, col(main), f(main)) } : null;
-  const ownR = Math.ceil(Math.max(10, ...[...ends, goal?.name, goal?.value].map((t) => (t ? textWidth(t, "600 11px 'Hanken Grotesk'") + 14 : 0)))), right = Math.max(ownR, opts.pad?.r || 0);
+  const ownR = Math.ceil(Math.max(10, ...[...ends, goal?.name, goal?.value, trends.length === 1 && "Trend"].map((t) => (t ? textWidth(t, "600 11px 'Hanken Grotesk'") + 14 : 0)))), right = Math.max(ownR, opts.pad?.r || 0);
   useEffect(() => { opts.pad?.set(ownL, ownR); }, [ownL, ownR]);
   const iw = Math.max(10, w - left - right);
   const band = iw / n;
@@ -409,7 +436,6 @@ export function Cartesian({ model, opts, onPick, mini }) {
 
   const ih = Math.max(10, h - xt.h - capRoom);
   const Y = (v) => capRoom + ih - ((v - scale.lo) / (scale.hi - scale.lo)) * ih;
-  const timed = !unit && isTime(x.col.ty) && !bars && !opts.pad && n > 1;
   const t0 = timed ? stamp(x.keys[0]) : 0, t1 = timed ? stamp(x.keys.filter((k) => k !== null).pop()) : 1;
   const edge = bars || opts.pad ? band / 2 : Math.min(14, band / 2);
   const X = (i) => left + (timed && x.keys[i] !== null ? edge + ((stamp(x.keys[i]) - t0) / Math.max(1, t1 - t0)) * (iw - edge * 2) : n === 1 ? iw / 2 : edge + (i * (iw - edge * 2)) / (n - 1));
@@ -485,6 +511,18 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const goalY = goal ? Y(opts.goal.value) : null;
   const spots = goal ? [{ y: goalY - 6, t: goal.name }, { y: goalY + 7, t: goal.value, soft: true }] : [];
   if (ends.length) series.forEach((s, k) => { if (ends[k]) { const y = Y(s.values[n - 1]); if (!spots.some((o) => Math.abs(o.y - y) < 14)) spots.push({ y, t: ends[k] }); } });
+  const slopes = trends.map((t) => {
+    const a = [X(t.from), t.at(t.from)], b = [X(t.to), t.at(t.to)];
+    // Yang keluar dari sumbu dipotong tepat di batasnya.
+    const cut = (p, q) => { const v = Math.max(scale.lo, Math.min(scale.hi, p[1])); return v === p[1] ? p : [p[0] + ((v - p[1]) / (q[1] - p[1])) * (q[0] - p[0]), v]; };
+    const [p, q] = [cut(a, b), cut(b, a)];
+    return { key: t.s.key, color: trends.length > 1 ? color(t.s.slot) : "var(--ink)", d: `M${p[0].toFixed(1)} ${Y(p[1]).toFixed(1)}L${q[0].toFixed(1)} ${Y(q[1]).toFixed(1)}`, end: Y(q[1]) };
+  });
+  if (slopes.length === 1) {
+    // Namanya digeser ke tempat kosong terdekat kalau ujungnya sudah ditempati angka lain.
+    const y = [0, -14, 14, -28, 28, -42, 42].map((d) => slopes[0].end + d).find((y) => y >= 8 && y <= capRoom + ih && !spots.some((o) => Math.abs(o.y - y) < 13));
+    if (y !== undefined) spots.push({ y, t: "Trend", soft: true });
+  }
   const showCaps = bars && !lineS.length && !mini && stack !== "full" && (stacked || series.length === 1) && opts.labels !== "none" && (opts.labels === "all" ? band >= 16 : n <= 8);
   // Satu batang disorot: yang ditunjuk, atau yang tertinggi. Nilainya ditulis di atasnya.
   const lit = spot ? act?.i ?? peak(series[0].values) : -1, glow = main.slot === 1 ? "var(--c1)" : "var(--spot)";
@@ -508,7 +546,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
   }) : [];
 
   return html`<div class="chart">
-    ${model.series.length > 1 && !opts.plain && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} mark=${(s) => (type === "line" || (combo && s !== model.series[0]) ? "line" : "box")} />`}
+    ${model.series.length > 1 && !opts.plain && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} mark=${(s) => (type === "line" || (combo && s !== model.series[0]) ? "line" : "box")} also=${trends.length > 1 && html`<span><svg class="dashes" width="18" height="2" aria-hidden="true"><line x2="18" y1="1" y2="1" /></svg>Trend</span>`} />`}
     <div class="chart-in" ref=${box}>
       ${w > 40 && h > 40 && html`<svg width=${w} height=${h} role="img" aria-label=${`Chart of ${model.series.map((s) => s.name).join(", ")} by ${x.col.label}. Use the left and right arrow keys to read the values.`} tabindex="0" class=${cls("plot", onPick && "pickable")}
         onPointerMove=${(e) => setAct(where(e))} onPointerLeave=${() => setAct(null)} onClick=${(e) => { const a = where(e); if (onPick) setAct(null); choose(a); }} onKeyDown=${keys} onBlur=${() => setAct(null)}>
@@ -523,6 +561,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
           ${(combo && !x.ordered ? l.pts.filter(Boolean) : l.lone).map((p) => html`<circle cx=${p[0]} cy=${p[1]} r="4" fill=${color(l.s.slot)} class="dot" />`)}
           ${!mini && l.end && html`<circle cx=${l.end[0]} cy=${l.end[1]} r="4" fill=${color(l.s.slot)} class="dot" />`}
           ${act && l.pts[act.i] && html`<circle cx=${l.pts[act.i][0]} cy=${l.pts[act.i][1]} r="5" fill=${color(l.s.slot)} class="dot" />`}</g>`)}
+        ${slopes.map((t) => html`<g key=${"t" + t.key} class="slope">${(bars || stacked) && html`<path d=${t.d} class="under" />`}<path d=${t.d} stroke=${t.color} /></g>`)}
         ${spots.map((s) => html`<text class=${cls("cap", s.soft && "soft")} x=${w - right + 9} y=${s.y + 4}>${s.t}</text>`)}
         ${caps.map((c, i) => c && html`<text key=${i} class="cap halo" x=${c.x} y=${c.y} text-anchor="middle">${c.t}</text>`)}
         ${said && html`<g class="said"><rect x=${said.x - said.wide / 2 - 4} y=${said.y - 26} width=${said.wide + 8} height="31" rx="4" /><text x=${said.x} y=${said.y - 14} text-anchor="middle">${said.a}</text><text x=${said.x} y=${said.y} text-anchor="middle" class="cap">${said.t}</text></g>`}
@@ -532,7 +571,8 @@ export function Cartesian({ model, opts, onPick, mini }) {
     ${own && series.length > 0 && !said && html`<${Tip} at=${own} title=${title(own.i)} foot=${act.i === part_ ? "Still in progress, so this number is not final" : null}
       rows=${[...series.map((s, k) => ({ color: color(s.slot), name: s.name, on: act.s === k && series.length > 1, value: s.values[act.i] === null ? "\u2013" : show(s.values[act.i], col(s), f(s)) + (stack === "full" ? ` (${num((Math.abs(s.values[act.i]) / (series.reduce((a, o) => a + Math.abs(o.values[act.i] || 0), 0) || 1)) * 100, { max: 1 })}%)` : "") })),
         ...(opts.also?.(own.i, series.map((s) => s.key)) || []),
-        ...(stacked && stack !== "full" && series.length > 1 && series.every((s) => s.add) ? [{ name: "Total", value: show(total(act.i), col(main), f(main)) }] : [])]} />`}
+        ...(stacked && stack !== "full" && series.length > 1 && series.every((s) => s.add) ? [{ name: "Total", value: show(total(act.i), col(main), f(main)) }] : []),
+        ...(trends.length === 1 && act.i >= trends[0].from && act.i <= trends[0].to && trends[0].at(act.i) >= scale.lo ? [{ name: "Trend", value: brief(trends[0].at(act.i), col(main), f(main)) }] : [])]} />`}
   </div>`;
 }
 
