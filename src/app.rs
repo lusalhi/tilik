@@ -174,6 +174,12 @@ impl App {
         self.store.setting("remember").as_deref() != Some("off")
     }
 
+    /// Buang hasil dashboard yang tersimpan: semuanya, atau dari satu sumber data. false kalau masih ada yang tertinggal.
+    pub async fn forget_results(self: &Arc<App>, source: Option<i64>) -> bool {
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || app.last.forget(source)).await.unwrap_or(false)
+    }
+
     /// Penanda satu hasil: pertanyaannya, isian dashboardnya, dan pengaturan yang ikut menentukan angkanya.
     pub fn key(&self, ask: &Ask, extra: &Extra) -> String {
         let vars: std::collections::BTreeMap<_, _> = extra.vars.iter().collect();

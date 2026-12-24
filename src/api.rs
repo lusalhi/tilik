@@ -170,8 +170,10 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
             return Err(Fail::new("That setting value can't be used."));
         }
         a.store.set_setting(k, &v)?;
-        if k == "remember" && v == "off" {
-            a.last.clear();
+        // Mematikan ini berjanji menghapus isinya, jadi baru dianggap mati kalau isinya memang sudah hilang.
+        if k == "remember" && v == "off" && !a.forget_results(None).await {
+            a.store.set_setting(k, "on")?;
+            return Err(Fail::new("The saved dashboard results could not be deleted, so this setting is still on."));
         }
         if k == "theme" {
             a.window.send(Cmd::Dark(match v.as_str() {
@@ -306,7 +308,7 @@ async fn source_edit(State(a): Ax, Path(id): Path<i64>, Json(mut s): Json<Source
     Engine::new(old.engine, &s.spec).ping().await?;
     a.store.update_source(id, &s.name, &s.spec)?;
     a.forget_engine(id);
-    a.last.forget(id);
+    a.forget_results(Some(id)).await;
     a.sync_later(id);
     Ok(Json(json!({ "id": id })))
 }
@@ -317,7 +319,7 @@ async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     let cards = a.store.cards_using(id)?;
     a.store.delete_source(id)?;
     a.forget_engine(id);
-    a.last.forget(id);
+    a.forget_results(Some(id)).await;
     // Hanya berkas buatan Tilik sendiri yang ikut dihapus, bukan database pengguna.
     if matches!(s.kind.as_str(), "sample" | "uploads") {
         if let Some(p) = s.spec.path.map(std::path::PathBuf::from).filter(|p| p.parent() == Some(a.dir.as_path())) {
@@ -382,7 +384,7 @@ async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     tokio::task::spawn_blocking(move || import::drop_table(&path, &name))
         .await
         .map_err(|e| Fail::with("The table could not be deleted.", e))??;
-    a.last.forget(t.db_id);
+    a.forget_results(Some(t.db_id)).await;
     a.sync(t.db_id).await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -449,23 +451,17 @@ fn json_text(body: impl Into<Body>) -> Response {
 }
 
 async fn run(State(a): Ax, Json(r): Json<RunIn>) -> Result<Response, Fail> {
+    // Dicatat sebelum kuerinya berjalan: sumber atau pengaturannya bisa diganti selama menunggu jawabannya.
+    let kept = r.keep.then(|| (a.last.mark(), a.key(&r.ask, &r.extra)));
     let out = a.run(&r.ask, &r.extra).await?;
     let text = serde_json::to_string(&out).map_err(|e| Fail::with("The result could not be read.", e))?;
-    if !r.keep || !a.remembers() {
-        return Ok(json_text(text));
-    }
+    let Some((mark, key)) = kept.filter(|_| a.remembers()) else { return Ok(json_text(text)) };
     let body = Bytes::from(text);
     let copy = body.clone();
     // Disimpan setelah jawabannya dikirim, supaya tidak menambah waktu tunggu.
     tokio::task::spawn_blocking(move || {
-        let Ok(text) = std::str::from_utf8(&copy) else { return };
-        let source = r.ask.db();
-        a.last.put(&a.key(&r.ask, &r.extra), source, text);
-        // Diperiksa setelah disimpan: sumbernya bisa dihapus, atau penyimpanannya dimatikan, selama kuerinya berjalan.
-        if !a.remembers() {
-            a.last.clear();
-        } else if a.store.source(source).is_err() {
-            a.last.forget(source);
+        if let Ok(text) = std::str::from_utf8(&copy) {
+            a.last.put(&key, r.ask.db(), text, &mark);
         }
     });
     Ok(json_text(body))
@@ -807,7 +803,7 @@ async fn library_edit(State(a): Ax, Path((kind, id)): Path<(String, i64)>, Json(
 async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Out {
     a.store.purge(&kind, id)?;
     // Hasilnya tidak mencatat milik pertanyaan mana, jadi semuanya dibuang. Dashboard berikutnya mengisinya lagi.
-    a.last.clear();
+    a.forget_results(None).await;
     Ok(Json(json!({ "ok": true })))
 }
 

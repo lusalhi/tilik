@@ -51,7 +51,7 @@ export function Waterfall({ model, opts, onPick, mini }) {
   const { x } = model, s = model.series[0], c = opts.cols[s.ci], f = opts.formats?.[c.name] || {}, { change } = opts, unit = timely(x.col) ? x.col.bucket : null;
   // Satuan waktu yang masih berjalan selalu tampak turun dibanding yang sudah lengkap, jadi perubahannya belum digambar.
   const live = unit ? x.keys.findIndex((k) => running(k, unit)) : -1, blank = change && x.ordered && x.keys[x.keys.length - 1] === null ? 1 : 0;
-  const n = change && live >= 2 ? live : x.keys.length - blank, cut = change && live >= 2;
+  const cut = change && live >= 1, n = cut ? live : x.keys.length - blank;
   const list = useMemo(() => ladder(s.values.slice(0, n), change, opts.total), [model, n, change, opts.total]);
   const last = change ? "End" : "Total", end = opts.total && list.length ? n : -1, slots = n + (end >= 0 ? 1 : 0), at = (o) => (o.i < 0 ? end : o.i);
   const name = (i) => (x.keys[i] === null ? "(empty)" : unit ? date(x.keys[i], unit) : show(x.keys[i], x.col, opts.formats?.[x.col.name]));

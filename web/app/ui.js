@@ -24,7 +24,7 @@ const within = (node, el) => {
   return false;
 };
 
-/** `quiet` untuk panel yang muncul karena disorot: fokusnya tidak dipindah. */
+/** `quiet` untuk panel yang muncul karena disorot: fokusnya baru dipindah kalau panelnya diklik. */
 export function Pop({ at, onClose, children, width, align = "start", side = "bottom", class: c, label, quiet }) {
   const ref = useRef(null);
   const [pos, set] = useState(null);
@@ -71,7 +71,7 @@ export function Pop({ at, onClose, children, width, align = "start", side = "bot
       keys.removeEventListener("keydown", key);
       if (me.contains(document.activeElement) || (!quiet && document.activeElement === document.body)) (el || back)?.focus?.({ preventScroll: true });
     };
-  }, []);
+  }, [quiet]);
   // Sebelum letaknya dihitung panel dibuat tembus pandang, bukan disembunyikan: elemen tersembunyi tidak bisa menerima fokus.
   return createPortal(
     html`<div ref=${ref} class=${cls("pop", c)} role="dialog" aria-label=${label} tabindex="-1" style=${{ width, left: pos?.x ?? 0, top: pos?.y ?? 0, ...(pos ? {} : { opacity: 0, pointerEvents: "none" }) }}>${children}</div>`,
