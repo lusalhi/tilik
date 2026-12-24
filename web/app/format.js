@@ -8,7 +8,8 @@ export const count = (n, word, many = word + "s") => `${num(n)} ${Number(n) === 
 export const readNum = (s) => {
   const t = String(s ?? "").trim().replace(/\s/g, "");
   if (t === "") return null;
-  const n = Number(prefs.number_style === "id" ? (t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t) : t.replace(/,/g, ""));
+  // Gaya Indonesia: "50.000" itu lima puluh ribu, tapi "12.5" dan "0.125" pasti maksudnya desimal.
+  const n = Number(prefs.number_style === "id" ? (t.includes(",") || /^-?[1-9]\d{0,2}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "").replace(",", ".") : t) : t.replace(/,/g, ""));
   return Number.isFinite(n) ? n : NaN;
 };
 const SEP = { id: [".", ","], en: [",", "."] };
