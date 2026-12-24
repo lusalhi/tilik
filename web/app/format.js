@@ -147,6 +147,9 @@ export function brief(v, c = {}, f = {}, max = 1) {
   return isMoney(c, f) ? money(t) : (f.prefix || "") + t + (f.suffix || "");
 }
 
+/** Waktu UTC dari penyimpanan sebagai jam di komputer ini, misalnya "12 Dec 2026 14:20". */
+export const when = (utc) => { const t = new Date(stamp(utc)); return date(iso(t - t.getTimezoneOffset() * 6e4, true), "minute"); };
+
 const AGO = [[31536e3, "year"], [2592e3, "month"], [604800, "week"], [86400, "day"], [3600, "hour"], [60, "minute"]];
 export function ago(utc) {
   const t = Date.parse(String(utc).replace(" ", "T") + (/Z|[+-]\d\d:?\d\d$/.test(utc) ? "" : "Z"));

@@ -10,7 +10,7 @@ import { Recipe, SourcePicker, useTypes } from "./recipe.js";
 import { SqlPane, SchemaTree, VarPanel } from "./sql.js";
 import { ColumnPicker, FilterEditor } from "./filters.js";
 import { Param, varParam } from "./params.js";
-import { SaveDialog, MoveDialog, AddToBoard, ExportMenu, SqlDialog, RecordDialog, trashItem } from "./dialogs.js";
+import { SaveDialog, MoveDialog, AddToBoard, ExportMenu, SqlDialog, RecordDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { autoTitle, tidy, drills, pin, groupFor, askUrl, pack, unpack, newQuery, grouped, sameRef, columnsOf, findCol, filterText } from "./model.js";
 import { go, rewrite, unsaved } from "./router.js";
 
@@ -19,6 +19,8 @@ export { mem };
 
 /** Pembuka: muat pertanyaan tersimpan atau isi sementara dari alamat. */
 export function AskPage({ id, hash, sql, db }) {
+  // Isi halaman yang diganti dari dalam: membuka versi lama, atau kembali dari sana.
+  const [turn, setTurn] = useState(null);
   const load = useLoad(async () => {
     const list = sources.get() || (await loadSources());
     let card = null, start = null;
@@ -38,10 +40,11 @@ export function AskPage({ id, hash, sql, db }) {
   if (load.data.none) return html`<main class="page"><${Empty} icon="database" title="No database yet" action=${html`<a class="btn main" href="/data">Open Data</a>`}>Connect a database or upload a file first.<//></main>`;
   if (!load.data.card && !load.data.start) return html`<main class="page narrow"><h1>New question</h1><p class="muted lead">Pick the data you want to look at. It can be a table or the result of another question.</p><div class="panel flush tall"><${SourcePicker} onPick=${(v) => go(askUrl({ query: newQuery(v.db, v.source) }), { replace: true })} /></div>
     <p class="center"><a class="link" href="/sql"><${Icon} n="sql" size=${15} />Write SQL instead</a></p></main>`;
-  return html`<${AskView} card=${load.data.card} start=${load.data.start} />`;
+  return html`<${AskView} key=${turn?.n || 0} card=${load.data.card} start=${load.data.start} ...${turn} onTurn=${(t) => setTurn({ ...t, n: (turn?.n || 0) + 1 })} />`;
 }
 
-function AskView({ card: first, start }) {
+/** `version` adalah versi lama yang sedang dilihat, dan `back` isi halaman sebelum versi itu dibuka. */
+function AskView({ card: first, start, version, back, onTurn }) {
   const [card, setCard] = useState(first);
   const [ask, setAsk0] = useState(() => start?.ask || first.ask);
   const [viz, setViz] = useState(() => start?.viz || first?.viz || {});
@@ -50,6 +53,7 @@ function AskView({ card: first, start }) {
   const [bad, setBad] = useState(null);
   const [r, setR] = useState({ res: null, busy: false, error: null });
   const [dlg, setDlg] = useState(null);
+  const [old, setOld] = useState(version);
   const [menu, setMenu] = useState(null);
   const [side, setSide] = useState(() => mem.get("side", true));
   const [panel, setPanel] = useState(false);
@@ -59,7 +63,9 @@ function AskView({ card: first, start }) {
   const stop = useRef(null), editor = useRef(null), ran = useRef(null);
   const native = !!ask.native, q = ask.query, dbId = (ask.native || ask.query).db;
   const types = useTypes(q);
-  const changed = card ? !same(tidy(ask), tidy(card.ask)) || !same(viz, card.viz || {}) : true;
+  const changed = card ? !!old || !same(tidy(ask), tidy(card.ask)) || !same(viz, card.viz || {}) : true;
+  // Versi lama yang hanya dilihat boleh ditinggalkan tanpa ditanya.
+  const looking = old && !back.changed && same(tidy(ask), tidy(old.ask)) && same(viz, old.viz || {});
 
   useEffect(() => {
     let on = true;
@@ -118,7 +124,7 @@ function AskView({ card: first, start }) {
     else rewrite(base);
   }, [JSON.stringify(ask), JSON.stringify(viz), JSON.stringify(vars), card?.id]);
   useEffect(() => {
-    unsaved.check = () => (card ? changed : native && ask.native.sql.trim().length > 40 && !start?.run);
+    unsaved.check = () => (card ? changed && !looking : native && ask.native.sql.trim().length > 40 && !start?.run);
     return () => { unsaved.check = null; };
   });
   useKey((e) => (e.ctrlKey || e.metaKey) && e.key === "s", () => save());
@@ -136,12 +142,18 @@ function AskView({ card: first, start }) {
     const fresh = await get(`/api/cards/${x.id}`);
     S.cards.delete(x.id);
     if (!id) forgetColors(undefined);
-    setCard(fresh); setAsk0(fresh.ask); setViz(fresh.viz);
+    setCard(fresh); setAsk0(fresh.ask); setViz(fresh.viz); setOld(null);
     past.current = [];
     setDlg(null);
-    toast(id ? "Changes saved." : `"${fresh.name}" saved.`, !id ? { action: { label: "Add to dashboard", on: () => setDlg("board") } } : {});
+    toast(id && old ? "Version restored." : id ? "Changes saved." : `"${fresh.name}" saved.`, !id ? { action: { label: "Add to dashboard", on: () => setDlg("board") } } : {});
   };
-  const save = useLatest(() => { if (!S || (native && !ask.native.sql.trim())) return; if (!card) setDlg("save"); else if (changed) store({}, card.id).catch(failed); });
+  const save = useLatest(() => { if (!S || (native && !ask.native.sql.trim())) return; if (!card) setDlg("save"); else if (changed) store(old ? { name: old.name, description: old.description } : {}, card.id).catch(failed); });
+  const openVersion = async (v) => {
+    // Versi yang database atau pertanyaan asalnya sudah tidak ada akan gagal di sini, sebelum halamannya diganti.
+    await withCards(await schema((v.ask.native || v.ask.query).db), v.ask);
+    onTurn({ card, start: { ask: v.ask, viz: v.viz || {} }, version: v, back: back && old ? back : { ask, viz, vars, changed } });
+  };
+  const leaveVersion = () => onTurn({ card, start: back });
   const meta = (patch) => put(`/api/cards/${card.id}`, { ...card, ...patch }).then(() => { setCard({ ...card, ...patch }); loadLibrary(); }, failed);
   const showSql = () => post("/api/sql", { ask: tidy(ask), vars }).then((x) => setDlg({ sql: x.sql }), failed);
 
@@ -171,16 +183,18 @@ function AskView({ card: first, start }) {
   return html`<div class=${cls("ask", side && "with-side", panel && "with-panel")}>
     <div class="ask-head">
       <${Btn} kind="bare" icon="panel" aria-label=${side ? "Hide left panel" : "Show left panel"} aria-pressed=${side} onClick=${() => { mem.set("side", !side); setSide(!side); }} />
-      <div class="grow ask-title">${card ? html`<${Rename} value=${card.name} onSave=${(name) => meta({ name })} />` : html`<h1>${title}</h1>`}${card && changed && html`<span class="tag">Edited</span>`}${card?.description && html`<p class="muted">${card.description}</p>`}</div>
+      <div class="grow ask-title">${old ? html`<h1>${old.name}</h1>` : card ? html`<${Rename} value=${card.name} onSave=${(name) => meta({ name })} />` : html`<h1>${title}</h1>`}${old ? html`<span class="tag">Old version</span>` : card && changed && html`<span class="tag">Edited</span>`}${(old || card)?.description && html`<p class="muted">${(old || card).description}</p>`}</div>
       ${past.current.length > 0 && html`<${Btn} kind="bare" icon="undo" aria-label="Undo" title="Undo (Ctrl+Z)" onClick=${undo} />`}
       ${card && html`<${Btn} kind="bare" class=${isStar(card.id) && "starred"} aria-label="Star" aria-pressed=${isStar(card.id)} onClick=${() => tag("card", card.id, { starred: !isStar(card.id) }).then(() => setCard({ ...card }), failed)}><${Icon} n="star" fill=${isStar(card.id)} /><//>`}
       <${Menu} items=${[
-        card && { label: "Add to dashboard", icon: "board", on: () => setDlg("board") }, card && { label: "Save as new", icon: "copy", on: () => setDlg("save") }, card && { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, card && { label: "Move", icon: "folder", on: () => setDlg("move") },
-        card && changed && { label: "Revert to saved", icon: "restore", on: () => { setAsk0(card.ask); setViz(card.viz || {}); past.current = []; if (native) setTimeout(run); } },
+        card && { label: "Add to dashboard", icon: "board", on: () => setDlg("board") }, card && { label: "Save as new", icon: "copy", on: () => setDlg("save") }, card && !old && { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, card && { label: "Move", icon: "folder", on: () => setDlg("move") },
+        card && { label: "Version history", icon: "history", on: () => setDlg("history") },
+        card && changed && !old && { label: "Revert to saved", icon: "restore", on: () => { setAsk0(card.ask); setViz(card.viz || {}); past.current = []; if (native) setTimeout(run); } },
         q && { label: "View SQL", icon: "sql", on: showSql }, card && "-", card && { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "card", id: card.id, name: card.name }, () => { unsaved.check = null; go("/collection", { force: true }); }) },
       ]} />
-      <${Btn} kind=${changed ? "main" : "soft"} icon="save" disabled=${!!card && !changed || (native && !ask.native.sql.trim())} onClick=${save}>Save<//>
+      <${Btn} kind=${changed ? "main" : "soft"} icon="save" disabled=${!!card && !changed || (native && !ask.native.sql.trim())} onClick=${save}>${old ? "Restore" : "Save"}<//>
     </div>
+    ${old && html`<${OldVersion} at=${old.at} onBack=${leaveVersion} />`}
     ${side && html`<aside class="ask-side">${q ? html`<${Recipe} q=${q} S=${S} types=${types} setQ=${setQ} cardId=${card?.id} />` : html`<div class="sidetabs"><${Seg} label="Panel" value=${tab} options=${[{ value: "table", label: "Tables" }, { value: "var", label: `Variables${params.length ? ` (${params.length})` : ""}` }]} onChange=${setTab} /></div>
       ${tab === "table" ? html`<${SchemaTree} S=${S} insert=${(t) => editor.current?.insert(t)} />` : html`<${VarPanel} n=${ask.native} S=${S} onChange=${(v) => setAsk({ native: { ...ask.native, vars: v } }, true)} />`}`}</aside>`}
     <section class="ask-main">
@@ -207,6 +221,7 @@ function AskView({ card: first, start }) {
     ${dlg === "save" && html`<${SaveDialog} name=${card ? `${card.name} (copy)` : title} description=${card?.description} folder=${card?.folder_id ?? undefined} onClose=${() => setDlg(null)} onSave=${(m) => store(m)} />`}
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" name=${card.name} description=${card.description} folder=${card.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await meta(m); setDlg(null); }} />`}
     ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "card", ...card }} onClose=${() => setDlg(null)} />`}
+    ${dlg === "history" && html`<${HistoryDialog} kind="card" id=${card.id} onOpen=${openVersion} onClose=${() => setDlg(null)} />`}
     ${dlg === "board" && html`<${AddToBoard} card=${card} onClose=${() => setDlg(null)} />`}
     ${dlg?.sql && html`<${SqlDialog} sql=${dlg.sql} onClose=${() => setDlg(null)} onConvert=${() => go("/sql#" + pack({ ask: { native: { db: q.db, sql: dlg.sql, vars: {} } }, viz: { ...viz, x: undefined, y: undefined, by: undefined }, run: true }), { force: !card })} />`}
     ${dlg?.row && html`<${RecordDialog} S=${S} table=${dlg.table ?? q.source.table} pk=${dlg.pk} row=${dlg.row} cols=${dlg.cols || r.res.cols} onClose=${() => setDlg(null)} />`}

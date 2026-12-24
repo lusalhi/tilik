@@ -1,0 +1,304 @@
+//! Riwayat versi pertanyaan dan dashboard. Setiap simpanan yang mengubah isinya menyisakan keadaan sebelumnya.
+use crate::store::Store;
+use crate::types::{Fail, Res};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+/// Tabel ini ditambahkan belakangan tanpa menaikkan versi penyimpanan, karena Tilik lama tetap bisa membuka datanya.
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS version(
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, item_id INTEGER NOT NULL, at TEXT NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS version_item ON version(kind, item_id);
+";
+/// Banyaknya versi lama yang disimpan untuk satu pertanyaan atau dashboard.
+const KEEP: i64 = 50;
+
+/// Isi sebuah pertanyaan atau dashboard, dan kapan disimpannya.
+pub struct Body {
+    at: String,
+    v: Value,
+}
+
+fn parsed(s: String) -> Value {
+    serde_json::from_str(&s).unwrap_or(Value::Null)
+}
+
+/// Isi yang sedang berlaku. None kalau itemnya tidak ada.
+pub fn body(c: &Connection, kind: &str, id: i64) -> Res<Option<Body>> {
+    match kind {
+        "card" => Ok(c
+            .query_row("SELECT name, description, ask, viz, cols, updated_at FROM card WHERE id = ?1", [id], |r| {
+                let v = json!({
+                    "name": r.get::<_, String>(0)?, "description": r.get::<_, Option<String>>(1)?,
+                    "ask": parsed(r.get(2)?), "viz": parsed(r.get(3)?), "cols": parsed(r.get(4)?),
+                });
+                Ok(Body { at: r.get(5)?, v })
+            })
+            .optional()?),
+        "board" => {
+            let head = c.query_row("SELECT name, description, params, updated_at FROM board WHERE id = ?1", [id], |r| {
+                Ok(Body { at: r.get(3)?, v: json!({ "name": r.get::<_, String>(0)?, "description": r.get::<_, Option<String>>(1)?, "params": parsed(r.get(2)?) }) })
+            });
+            let Some(mut b) = head.optional()? else { return Ok(None) };
+            // Nomor pertanyaan yang dihapus permanen bisa dipakai lagi, jadi waktu pembuatannya ikut dicatat.
+            let mut st = c.prepare(
+                "SELECT t.card_id, t.kind, t.x, t.y, t.w, t.h, t.opts, c.created_at, c.name
+                 FROM tile t LEFT JOIN card c ON c.id = t.card_id WHERE t.board_id = ?1 ORDER BY t.y, t.x, t.id",
+            )?;
+            let tiles = st.query_map([id], |r| {
+                Ok(json!({
+                    "card_id": r.get::<_, Option<i64>>(0)?, "kind": r.get::<_, String>(1)?,
+                    "x": r.get::<_, i64>(2)?, "y": r.get::<_, i64>(3)?, "w": r.get::<_, i64>(4)?, "h": r.get::<_, i64>(5)?,
+                    "opts": parsed(r.get(6)?), "made": r.get::<_, Option<String>>(7)?, "called": r.get::<_, Option<String>>(8)?,
+                }))
+            })?;
+            b.v["tiles"] = Value::Array(tiles.collect::<Result<_, _>>()?);
+            Ok(Some(b))
+        }
+        _ => Err(Fail::new("Unknown item type.")),
+    }
+}
+
+/// Catat keadaan lama kalau isinya memang berubah. Dipanggil di transaksi yang sama dengan simpanannya.
+pub fn record(c: &Connection, kind: &str, id: i64, old: &Body) -> Res<()> {
+    let Some(now) = body(c, kind, id)? else { return Ok(()) };
+    if changes(&old.v, &now.v).is_empty() {
+        return Ok(());
+    }
+    c.execute("INSERT INTO version(kind, item_id, at, body) VALUES(?1, ?2, ?3, ?4)", params![kind, id, old.at, old.v.to_string()])?;
+    c.execute(
+        "DELETE FROM version WHERE kind = ?1 AND item_id = ?2 AND id NOT IN (SELECT id FROM version WHERE kind = ?1 AND item_id = ?2 ORDER BY id DESC LIMIT ?3)",
+        params![kind, id, KEEP],
+    )?;
+    Ok(())
+}
+
+/// Bagian apa saja yang berbeda di antara dua versi, sebagai kata kunci untuk antarmuka.
+fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = vec![];
+    let mut add = |on: bool, what| {
+        if on && !out.contains(&what) {
+            out.push(what);
+        }
+    };
+    add(a["name"] != b["name"], "name");
+    add(a["description"].as_str().unwrap_or("") != b["description"].as_str().unwrap_or(""), "description");
+    // Pertanyaan
+    let (x, y) = (&a["ask"], &b["ask"]);
+    if x.get("query").is_some() && y.get("query").is_some() {
+        for (part, what) in [("db", "data"), ("source", "data"), ("joins", "data"), ("columns", "data"), ("custom", "formulas"), ("filters", "filters"), ("having", "filters"), ("aggs", "summary"), ("groups", "summary"), ("sort", "sorting"), ("limit", "sorting")] {
+            add(x["query"][part] != y["query"][part], what);
+        }
+    } else if x.get("native").is_some() && y.get("native").is_some() {
+        for (part, what) in [("db", "data"), ("sql", "sql"), ("vars", "variables")] {
+            add(x["native"][part] != y["native"][part], what);
+        }
+    } else {
+        add(x != y, "data");
+    }
+    add(a["viz"] != b["viz"], "display");
+    // Dashboard
+    add(a["params"] != b["params"], "filters");
+    let (p, q) = (tiles(a), tiles(b));
+    let (gone, new) = moved(&p, &q);
+    let texts = |l: &[&Value]| l.iter().filter(|t| t["kind"] != "card").map(|t| (t["kind"].clone(), t["opts"].clone())).collect::<Vec<_>>();
+    let cards = |l: &[&Value]| {
+        let mut v: Vec<_> = l.iter().filter(|t| t["kind"] == "card").map(|t| (t["card_id"].as_i64(), t["opts"].clone())).collect();
+        v.sort_by_key(|x| x.0);
+        v
+    };
+    let place = |l: &[&Value]| l.iter().map(|t| ["x", "y", "w", "h"].map(|k| t[k].clone())).collect::<Vec<_>>();
+    add(!gone.is_empty() || !new.is_empty(), "cards");
+    if gone.is_empty() && new.is_empty() {
+        let (c, d) = (cards(&p), cards(&q));
+        add(c.iter().zip(&d).any(|(m, n)| m.1["maps"] != n.1["maps"]), "filters");
+        add(c.iter().zip(&d).any(|(m, n)| m.1["title"] != n.1["title"]), "titles");
+        add(place(&p) != place(&q), "layout");
+    }
+    add(texts(&p) != texts(&q), "text");
+    out
+}
+
+fn tiles(v: &Value) -> Vec<&Value> {
+    v["tiles"].as_array().map(|l| l.iter().collect()).unwrap_or_default()
+}
+
+/// Nama pertanyaan yang hilang dari dashboard dan yang baru ditambahkan.
+fn moved(a: &[&Value], b: &[&Value]) -> (Vec<String>, Vec<String>) {
+    let key = |t: &Value| (t["card_id"].as_i64(), t["made"].as_str().map(String::from));
+    let mut left: Vec<&Value> = a.iter().copied().filter(|t| t["kind"] == "card").collect();
+    let mut new = vec![];
+    for t in b.iter().filter(|t| t["kind"] == "card") {
+        match left.iter().position(|o| key(o) == key(t)) {
+            Some(i) => drop(left.remove(i)),
+            None => new.push(called(t)),
+        }
+    }
+    (left.into_iter().map(called).collect(), new)
+}
+fn called(t: &Value) -> String {
+    t["called"].as_str().unwrap_or_default().to_string()
+}
+
+impl Store {
+    /// Semua versi, dari yang sedang berlaku (tanpa id) sampai yang paling lama.
+    pub fn versions(&self, kind: &str, id: i64) -> Res<Vec<Value>> {
+        let c = self.conn();
+        let now = body(&c, kind, id)?.ok_or_else(|| Fail::not_found("The item"))?;
+        let mut st = c.prepare("SELECT id, at, body FROM version WHERE kind = ?1 AND item_id = ?2 ORDER BY id DESC")?;
+        let old = st.query_map(params![kind, id], |r| Ok((Some(r.get(0)?), Body { at: r.get(1)?, v: parsed(r.get(2)?) })))?;
+        let all: Vec<(Option<i64>, Body)> = std::iter::once(Ok((None, now))).chain(old).collect::<Result<_, _>>()?;
+        Ok(all
+            .iter()
+            .enumerate()
+            .map(|(i, (id, b))| {
+                let before = all.get(i + 1).map(|(_, o)| &o.v);
+                let (gone, new) = before.map(|o| moved(&tiles(o), &tiles(&b.v))).unwrap_or_default();
+                json!({ "id": id, "at": b.at, "name": b.v["name"], "changes": before.map(|o| changes(o, &b.v)), "added": new, "removed": gone })
+            })
+            .collect())
+    }
+
+    /// Isi satu versi lama. Pertanyaan di dashboard yang sudah dihapus permanen dipisahkan ke `lost`.
+    pub fn version(&self, kind: &str, id: i64, version: i64) -> Res<Value> {
+        let c = self.conn();
+        let found = c.query_row("SELECT at, body FROM version WHERE id = ?1 AND kind = ?2 AND item_id = ?3", params![version, kind, id], |r| {
+            Ok((r.get::<_, String>(0)?, parsed(r.get(1)?)))
+        });
+        let (at, mut v) = found.optional()?.ok_or_else(|| Fail::not_found("This version"))?;
+        v["at"] = json!(at);
+        if let Some(Value::Array(l)) = v.get_mut("tiles").map(Value::take) {
+            let (mut kept, mut lost) = (vec![], vec![]);
+            for mut t in l {
+                let alive = match t["card_id"].as_i64() {
+                    Some(n) => c.query_row("SELECT created_at FROM card WHERE id = ?1", [n], |r| r.get::<_, String>(0)).optional()?.as_deref() == t["made"].as_str(),
+                    None => t["kind"] != "card",
+                };
+                if !alive {
+                    lost.push(called(&t));
+                    continue;
+                }
+                if let Some(o) = t.as_object_mut() {
+                    o.shift_remove("made");
+                    o.shift_remove("called");
+                }
+                kept.push(t);
+            }
+            v["tiles"] = json!(kept);
+            v["lost"] = json!(lost);
+        }
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::{Ask, Native};
+    use crate::store::{Board, Card, Tile};
+
+    fn card(id: i64, name: &str, sql: &str) -> Card {
+        let ask = Ask::Native(Native { db: 1, sql: sql.into(), vars: Default::default() });
+        Card { id, name: name.into(), description: None, folder_id: None, ask, viz: json!({"type": "bar"}), cols: vec![], created_at: String::new(), updated_at: String::new(), trashed_at: None }
+    }
+    fn tile(card_id: Option<i64>, x: i64, opts: Value) -> Tile {
+        Tile { id: 0, kind: if card_id.is_some() { "card" } else { "text" }.into(), card_id, x, y: 0, w: 6, h: 4, opts }
+    }
+    fn board(id: i64, tiles: Vec<Tile>) -> Board {
+        Board { id, name: "Papan".into(), description: None, folder_id: None, params: json!([]), tiles, created_at: String::new(), updated_at: String::new(), trashed_at: None }
+    }
+
+    #[test]
+    fn only_real_changes_become_versions() {
+        let s = Store::memory().unwrap();
+        let id = s.save_card(&card(0, "A", "SELECT 1")).unwrap();
+        s.save_card(&card(id, "A", "SELECT 1")).unwrap();
+        s.move_item("card", id, None).unwrap();
+        assert_eq!(s.versions("card", id).unwrap().len(), 1);
+        s.save_card(&card(id, "B", "SELECT 2")).unwrap();
+        let l = s.versions("card", id).unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!((&l[0]["id"], &l[0]["changes"]), (&Value::Null, &json!(["name", "sql"])));
+        assert_eq!((&l[1]["name"], &l[1]["changes"]), (&json!("A"), &Value::Null));
+        let old = s.version("card", id, l[1]["id"].as_i64().unwrap()).unwrap();
+        assert_eq!(old["ask"]["native"]["sql"], json!("SELECT 1"));
+    }
+
+    #[test]
+    fn going_back_keeps_the_version_you_left() {
+        let s = Store::memory().unwrap();
+        let id = s.save_card(&card(0, "A", "SELECT 1")).unwrap();
+        s.save_card(&card(id, "A", "SELECT 2")).unwrap();
+        s.save_card(&card(id, "A", "SELECT 1")).unwrap();
+        let l = s.versions("card", id).unwrap();
+        let sql = |v: &Value| s.version("card", id, v["id"].as_i64().unwrap()).unwrap()["ask"]["native"]["sql"].clone();
+        assert_eq!((sql(&l[1]), sql(&l[2])), (json!("SELECT 2"), json!("SELECT 1")));
+    }
+
+    #[test]
+    fn old_versions_are_limited_and_leave_with_their_item() {
+        let s = Store::memory().unwrap();
+        let (id, other) = (s.save_card(&card(0, "A", "SELECT 0")).unwrap(), s.save_card(&card(0, "Lain", "SELECT 0")).unwrap());
+        s.save_card(&card(other, "Lain", "SELECT 1")).unwrap();
+        for n in 1..=KEEP + 5 {
+            s.save_card(&card(id, "A", &format!("SELECT {n}"))).unwrap();
+        }
+        let l = s.versions("card", id).unwrap();
+        assert_eq!(l.len() as i64, KEEP + 1);
+        assert_eq!(s.version("card", id, l[1]["id"].as_i64().unwrap()).unwrap()["ask"]["native"]["sql"], json!(format!("SELECT {}", KEEP + 4)));
+        assert_eq!(s.versions("card", other).unwrap().len(), 2);
+        // Versi milik pertanyaan lain tidak bisa dibuka lewat nomor pertanyaan ini.
+        let theirs = s.versions("card", other).unwrap()[1]["id"].as_i64().unwrap();
+        assert!(s.version("card", id, theirs).is_err());
+        s.trash("card", other, true).unwrap();
+        s.purge("card", other).unwrap();
+        // Nomornya dipakai lagi, tapi riwayat pemilik lamanya tidak ikut.
+        assert_eq!(s.save_card(&card(0, "Baru", "SELECT 9")).unwrap(), other);
+        assert_eq!(s.versions("card", other).unwrap().len(), 1);
+        assert!(s.versions("folder", 1).is_err());
+    }
+
+    #[test]
+    fn a_board_version_knows_what_moved_and_what_is_gone() {
+        let s = Store::memory().unwrap();
+        let (a, b) = (s.save_card(&card(0, "Omzet", "SELECT 1")).unwrap(), s.save_card(&card(0, "Stok", "SELECT 1")).unwrap());
+        let id = s.save_board(&board(0, vec![tile(Some(a), 0, json!({})), tile(Some(b), 6, json!({}))])).unwrap();
+        let steps = [
+            (vec![tile(Some(a), 0, json!({})), tile(Some(b), 8, json!({}))], json!(["layout"])),
+            (vec![tile(Some(a), 0, json!({"maps": {"p": 1}})), tile(Some(b), 8, json!({"title": "Sisa"}))], json!(["filters", "titles"])),
+            (vec![tile(Some(a), 0, json!({"maps": {"p": 1}}))], json!(["cards"])),
+            (vec![tile(Some(a), 0, json!({"maps": {"p": 1}})), tile(None, 8, json!({"text": "Catatan"}))], json!(["layout", "text"])),
+        ];
+        for (tiles, want) in steps {
+            s.save_board(&board(id, tiles)).unwrap();
+            assert_eq!(s.versions("board", id).unwrap()[0]["changes"], want);
+        }
+        let l = s.versions("board", id).unwrap();
+        assert_eq!((l.len(), &l[1]["removed"], &l[1]["added"]), (5, &json!(["Stok"]), &json!([])));
+        let first = l[4]["id"].as_i64().unwrap();
+        let v = s.version("board", id, first).unwrap();
+        assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (2, &json!([])));
+        // Pertanyaan yang dihapus permanen tidak diganti oleh pertanyaan lain yang kebetulan memakai nomornya.
+        s.conn().execute("UPDATE card SET created_at = '2020-01-01 00:00:00' WHERE id = ?1", [b]).unwrap();
+        let v = s.version("board", id, first).unwrap();
+        assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (1, &json!(["Stok"])));
+        assert!(v["tiles"][0].get("made").is_none());
+    }
+
+    #[test]
+    fn data_from_before_versions_still_opens() {
+        let path = std::env::temp_dir().join(format!("tilik-versions-{}.db", std::process::id()));
+        let id = {
+            let s = Store::open(&path).unwrap();
+            s.conn().execute_batch("DROP TABLE version").unwrap();
+            s.save_card(&card(0, "A", "SELECT 1")).unwrap()
+        };
+        let s = Store::open(&path).unwrap();
+        s.save_card(&card(id, "A", "SELECT 2")).unwrap();
+        assert_eq!(s.versions("card", id).unwrap().len(), 2);
+        drop(s);
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
+    }
+}

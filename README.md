@@ -90,6 +90,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, filter every card at once, refresh on a timer, and show full screen.
 - **Automatic summaries:** one click turns a table into a dashboard.
+- **Version history:** look at earlier versions of a question or dashboard, and go back to one. Tilik keeps up to 50 of each.
 - **Copy as image:** one click puts a chart, a table or a whole dashboard on the clipboard, ready to paste into a chat or a slide.
 - **Export:** results as Excel, CSV or JSON.
 - **Collection:** folders, stars, search and a trash you can restore from.
