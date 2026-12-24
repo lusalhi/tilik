@@ -113,6 +113,8 @@ pub struct Bench {
     /// Tab yang namanya sedang diketik.
     pub naming: Signal<Option<String>>,
     pub hold: Signal<Option<Rc<Hold>>>,
+    /// Kotak yang pegangannya perlu dipilih.
+    pub pick: Signal<Option<u32>>,
     /// Halaman yang bergulir, sejauh apa, dan tingginya.
     list: ElementRef,
     down: Signal<f64>,
@@ -193,6 +195,7 @@ impl Bench {
             }),
             naming: signal(None),
             hold: signal_with(None, SignalEquals::Never),
+            pick: signal(None),
             list: element_ref(),
             down: signal(0.0), tall: signal(0.0), tick: signal(0), every: signal(0), busy: signal(false),
             home: Owner::current(),
@@ -406,6 +409,9 @@ impl Bench {
         let Some(i) = base.iter().position(|t| t.k == k) else { return };
         let (spot, base) = (place(&base, untracked(broad)).0[i], Rc::new(base));
         self.sh.shut();
+        if !size {
+            self.pick.set(Some(k));
+        }
         self.hold.set(Some(Rc::new(Hold { k, size, spot, from: self.down.get_untracked(), to: base.clone(), base, by: (0.0, 0.0), y: 0.0 })));
     }
     /// at: sejauh apa tetikusnya bergerak, dan tingginya di jendela. Kosong: hanya halamannya yang bergulir.
@@ -426,6 +432,9 @@ impl Bench {
         });
     }
     pub fn step(&self, k: u32, size: bool, x: i32, y: i32) {
+        if size {
+            self.pick.set(Some(k));
+        }
         self.arrange(&nudge(&self.here().iter().map(slight).collect::<Vec<_>>(), k, size, x, y));
     }
     fn arrange(&self, to: &[Tile]) {

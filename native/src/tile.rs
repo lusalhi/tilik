@@ -13,11 +13,13 @@ use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
 use crate::table::{pivot, table};
 use crate::ui::*;
 use nsh_core::element::input;
+use nsh_core::keymap::OverFocused;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Jadikan sebuah bagian sebagai pegangan untuk menggeser kotak k, atau mengubah ukurannya.
 pub fn grab(b: Bench, k: u32, size: bool, v: View) -> View {
@@ -40,17 +42,21 @@ fn tools(b: Bench, k: u32) -> View {
         }));
         b.sh.menu_under(e, 28.0, 28.0, true, rows);
     };
-    let keys = move |e: &KeyEvent| {
-        let (x, y) = match &*e.key {
-            "ArrowLeft" => (-1, 0),
-            "ArrowRight" => (1, 0),
-            "ArrowUp" => (0, -1),
-            "ArrowDown" => (0, 1),
-            _ => return,
-        };
-        b.step(k, e.modifiers.shift, x, y);
-    };
-    let grip = move || grab(b, k, false, tool("Drag to move. Arrow keys also move it, and Shift with arrow keys resizes it.", 28.0, icon("grip", 14.0)).text_color(INK3)).on_key_down(keys);
+    // Tombol panah berlaku selama pegangannya sedang dipilih, yaitu setelah diklik atau dituju dengan Tab.
+    // Kartu yang diubah ukurannya digambar ulang, jadi pegangan barunya dipilih lagi.
+    let (on, me) = (signal(false), element_ref());
+    effect(move || if b.pick.get() == Some(k) {
+        b.pick.set(None);
+        b.home().run(|| set_timeout(Duration::from_millis(20), move || me.focus()));
+    });
+    effect(move || if on.get() {
+        for (key, x, y) in [("left", -1, 0), ("right", 1, 0), ("up", 0, -1), ("down", 0, 1)] {
+            let how = || KeyOptions { over_focused: OverFocused::Always, repeat: true, ..KeyOptions::default() };
+            on_key_with(key, how(), move |_| b.step(k, false, x, y));
+            on_key_with(&format!("shift+{key}"), how(), move |_| b.step(k, true, x, y));
+        }
+    });
+    let grip = move || grab(b, k, false, tool("Drag to move. Arrow keys also move it, and Shift with arrow keys resizes it.", 28.0, icon("grip", 14.0)).text_color(INK3)).element_ref(&me).on_focus(move || on.set(true)).on_blur(move || on.set(false));
     row().flex_none().child(when(roomy, grip))
         .child(when(move || b.now.with(|b| b.tabs.len() > 1), move || tool("Move to another tab", 28.0, icon("tabs", 14.0)).on_press(move |e: &PressEvent| to(e))))
         .child(tool("Remove from dashboard", 28.0, icon("x", 14.0)).on_press(move || crate::edit::remove(b, k)))
