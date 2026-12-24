@@ -133,4 +133,12 @@ jobs:
         run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe
 
       - name: Open Tilik's window
-        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela
+        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --foto jendela.png
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: Window on Windows
+          path: jendela.png
+          if-no-files-found: ignore
+          retention-days: 14
