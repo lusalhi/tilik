@@ -366,7 +366,7 @@ impl App {
         all.retain(|c| c.name.as_deref().is_some_and(read));
         let meta = self.store.meta();
         let label = |n: &str| meta.tables.values().find(|t| Some(t.db_id) == files && t.name.eq_ignore_ascii_case(n)).map(|t| (t.id, &t.label));
-        let origins = origins.iter().filter(|o| read(&o.name)).filter_map(|o| label(&o.name).map(|(id, name)| json!({ "table": id, "name": name, "file": o.file, "at": o.at })));
+        let origins = origins.iter().filter(|o| read(&o.name)).filter_map(|o| label(&o.name).map(|(id, name)| json!({ "table": id, "name": name, "file": o.file, "at": o.at, "many": o.many })));
         all.iter()
             .map(|c| {
                 let v = self.copy_view(c);

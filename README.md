@@ -96,9 +96,9 @@ You decide when to update a copy. Every result that uses one shows how old it is
 
 Tilik remembers where a file came from. When the file changes, **Update from file** reads it again with the same sheet, column names and types, and your questions keep working. If a column is gone or no longer looks the same, Tilik tells you before it replaces anything.
 
-**Import from folder** combines every file with the same columns into one table, and adds a column with the file name. Add next month's file to the folder, update, and its rows are included. Files with other columns are left out and listed with the reason.
+**Import from folder** combines the files that share the same columns into one table, and adds a column with the file name. Extra columns in some of the files are ignored. Add next month's file to the folder, update, and its rows are included. When several files share another layout, you can save those as a second table. Anything else is left out and listed with the reason.
 
-**Update all** on the "My files" page does this for every file, folder and copy at once. Your own files are only ever read.
+**Update all** on the "My files" page updates every file and folder whose location Tilik knows, and every copy. It names the tables that still need you to choose a file. Your own files are only ever read.
 
 ### And the rest
 

@@ -37,7 +37,7 @@ export const Wait = ({ what = "file", other }) => html`<${Spin} size=${20} /><p>
 
 export function Asking() {
   const a = asking.use();
-  return a && html`<${Dialog} title=${a.title} width=${460} onClose=${() => asking.set(null)}><div class="upbox"><${Wait} what=${a.what} other=${a.other} /></div>${a.text && html`<p class="muted small under">${a.text}</p>`}<//>`;
+  return a && html`<${Dialog} title=${a.title} width=${460} onClose=${a.stop}><div class="upbox"><${Wait} what=${a.what} other=${a.other} /></div>${a.text && html`<p class="muted small under">${a.text}</p>`}<//>`;
 }
 
 // Memperbarui satu tabel
@@ -72,18 +72,18 @@ export async function updateFile({ id, label }, { pick = false, sure = false } =
   const o = all.get()?.find((x) => x.table === id), what = o?.folder ? "folder" : "file";
   // Tabel yang diunggah sebelum lokasinya diingat, atau yang berkasnya diseret ke halaman.
   if (!pick && !sure && !o?.path) pick = true;
-  const it = pick && { title: `Update \u201c${label}\u201d`, what, text: `Tilik remembers where it is, so the next update won't ask.`, other: what === "file" && (() => { asking.set(null); upInto.set(id); }) };
+  // Kalau dialognya ditutup atau diganti cara lain, jawaban dari jendela sistem yang terlambat tidak dipakai lagi.
+  const ctl = pick && new AbortController(), stop = () => { ctl.abort(); asking.set(null); del(`/api/tables/${id}/update`).catch(() => {}); };
+  const it = pick && { title: `Update \u201c${label}\u201d`, what, stop, text: `Tilik remembers where it is, so the next update won't ask.`, other: what === "file" && (() => { stop(); upInto.set(id); }) };
   if (it) asking.set(it); else mark(id, true);
   const slow = !it && setTimeout(() => toast(`Reading ${o?.file || "the file"}. You can keep working.`), 1500);
   let r;
-  try { r = await post(`/api/tables/${id}/update`, { pick, sure }); } catch (e) { r = { bad: e }; }
+  try { r = await post(`/api/tables/${id}/update`, { pick, sure }, ctl ? ctl.signal : undefined); } catch (e) { r = { bad: e }; }
   clearTimeout(slow);
-  // Dialognya sudah ditutup atau diganti cara lain, jadi jawabannya hanya dipakai kalau ada isinya.
-  const here = !it || asking.get() === it;
-  if (it && here) asking.set(null);
+  if (it && asking.get() === it) asking.set(null);
   mark(id, false);
-  if (r.cancelled) return false;
-  if (r.unable) { if (here) { if (what === "file") upInto.set(id); else toast(`A window for choosing a folder can't be opened on this computer: ${r.unable}.`, { bad: true }); } return false; }
+  if (r.cancelled || (ctl && ctl.signal.aborted)) return false;
+  if (r.unable) { if (what === "file") upInto.set(id); else toast(`A window for choosing a folder can't be opened on this computer: ${r.unable}.`, { bad: true }); return false; }
   if (r.need) {
     loadOrigins().catch(() => {});
     return (await confirm({ title: `\u201c${r.file}\u201d is no longer there`, text: `Tilik last read it from ${r.gone}. If it was moved or renamed, choose it again. Until then, the table keeps its current contents.`, yes: `Choose ${r.need}` })) && updateFile({ id, label }, { pick: true });
@@ -107,8 +107,13 @@ export const stopFile = (id) => del(`/api/tables/${id}/update`).then(loadOrigins
 export async function updateAll(tables) {
   if (renewing.get()) return;
   renewing.set(true);
+  try { await updateEach(tables); } finally { renewing.set(false); }
+}
+
+async function updateEach(tables) {
   const slow = setTimeout(() => toast("Updating. You can keep working."), 1500);
-  await loadOrigins().catch(() => {});
+  // Daftarnya bisa jadi belum selesai dimuat waktu tombolnya ditekan.
+  await Promise.all([loadOrigins(), loadCopies()]).catch(() => {});
   const mine = new Set(copyList().map((c) => c.table)), had = new Map((all.get() || []).map((o) => [o.table, o]));
   const done = [], bad = [], ask = [], unknown = tables.filter((t) => !mine.has(t.id) && !had.get(t.id)?.many && !had.get(t.id)?.path).map((t) => t.label);
   let same = 0;
@@ -125,7 +130,6 @@ export async function updateAll(tables) {
   const [copies] = await Promise.all([copyAll(), read()]);
   clearTimeout(slow);
   await changed(done);
-  renewing.set(false);
   if (copies.done.length) renewed.set({ cards: copies.done, tables: done });
   const n = copies.done.length + done.length, fail = [...copies.bad, ...bad];
   const text = [n ? `${count(n, "table")} updated.` : !fail.length && !ask.length ? "Everything is up to date." : "", n && same ? `${count(same, "file")} had no changes.` : "",
@@ -156,7 +160,7 @@ function UsedList({ used }) {
 }
 
 /** Umur salinan dan berkas di bawah hasil sebuah pertanyaan. */
-export const UsedCopies = ({ used, label = ageOf(used), class: c }) => html`<${Drop} class=${cls("copied", c)} width=${360} align="end" label=${ageOf(used)} panel=${() => html`<${UsedList} used=${used} />`}><${Icon} n=${used.every((c) => c.file) ? "sheet" : "copy"} size=${14} /><span>${label}</span><//>`;
+export const UsedCopies = ({ used, label = ageOf(used), class: c }) => html`<${Drop} class=${cls("copied", c)} width=${360} align="end" label=${label === ageOf(used) ? label : `${label}. ${ageOf(used)}`} panel=${() => html`<${UsedList} used=${used} />`}><${Icon} n=${used.every((c) => c.file) ? "sheet" : "copy"} size=${14} /><span>${label}</span><//>`;
 
 /** Di kartu dashboard, umur salinan baru disebut setelah sehari, dan berkas hanya kalau isinya sudah berubah. */
 export function CardAge({ used }) {
@@ -167,4 +171,4 @@ export function CardAge({ used }) {
 }
 
 /** Pilihan untuk memperbarui data sebuah kartu, untuk ditaruh di menunya. */
-export const ageMenu = (used) => (used ? [{ title: ageOf(used) }, ...used.map((c) => ({ label: used.length > 1 ? `Update "${c.name}"` : c.file ? "Update from file" : "Update copy", icon: "refresh", on: () => (c.file ? updateFile({ id: c.table, label: c.name }) : keepCopy({ id: c.card, name: c.name })) })), "-"] : []);
+export const ageMenu = (used) => (used ? [{ title: ageOf(used) }, ...used.filter((c) => !c.many).map((c) => ({ label: used.length > 1 ? `Update "${c.name}"` : c.file ? "Update from file" : "Update copy", icon: "refresh", on: () => (c.file ? updateFile({ id: c.table, label: c.name }) : keepCopy({ id: c.card, name: c.name })) })), "-"] : []);

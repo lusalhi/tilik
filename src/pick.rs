@@ -132,7 +132,7 @@ mod host {
 
     #[cfg(target_os = "macos")]
     pub fn choose(what: What, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
-        read(Command::new("osascript").args(["-e", &script(what)]).arg(start.map_or("", |p| p.to_str().unwrap_or(""))))?.ok_or_else(|| "osascript is missing".into())
+        read(Command::new("osascript").args(["-e", &script(what)]).arg(start.map_or("", |p| p.to_str().unwrap_or(""))), false)?.ok_or_else(|| "osascript is missing".into())
     }
 
     /// Lokasi awalnya dikirim sebagai isian, bukan ditulis ke dalam naskahnya.
@@ -171,7 +171,7 @@ mod host {
         // KDE punya jendelanya sendiri. Di tempat lain zenity lebih sering ada.
         let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"));
         for c in if kde { [&mut k, &mut z] } else { [&mut z, &mut k] } {
-            if let Some(p) = read(c)? {
+            if let Some(p) = read(c, true)? {
                 return Ok(p);
             }
         }
@@ -180,8 +180,8 @@ mod host {
 
     const NO_SCREEN: &str = "Tilik has no screen to show it on";
 
-    /// None kalau programnya tidak ada.
-    pub fn read(c: &mut Command) -> Result<Option<Option<PathBuf>>, String> {
+    /// None kalau programnya tidak ada. `quiet` berarti kode 1 tanpa jawaban adalah batal.
+    pub fn read(c: &mut Command, quiet: bool) -> Result<Option<Option<PathBuf>>, String> {
         let o = match c.output() {
             Ok(o) => o,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -195,7 +195,8 @@ mod host {
         match (o.status.code(), out.is_empty()) {
             // Zenity memberi kode yang sama untuk dibatalkan dan untuk layar yang tidak bisa dibuka.
             (Some(1), true) if said.to_lowercase().contains("open display") => Err(NO_SCREEN.into()),
-            (Some(0 | 1), true) => Ok(Some(None)),
+            (Some(0), true) => Ok(Some(None)),
+            (Some(1), true) if quiet => Ok(Some(None)),
             (Some(0), false) => Ok(Some(Some(PathBuf::from(std::ffi::OsString::from_vec(out))))),
             _ => Err(said),
         }
@@ -225,11 +226,14 @@ mod answers {
 
     #[test]
     fn a_missing_screen_is_not_a_cancel() {
-        let sh = |s: &str| host::read(Command::new("sh").args(["-c", s]));
+        let sh = |s: &str| host::read(Command::new("sh").args(["-c", s]), true);
         assert_eq!(sh("printf '/data/a b.csv\\n'"), Ok(Some(Some(PathBuf::from("/data/a b.csv")))));
         assert_eq!(sh("echo 'Gtk-Message: discouraged' >&2; exit 1"), Ok(Some(None)));
         assert!(sh("echo 'Gtk-WARNING **: Failed to open display' >&2; exit 1").is_err());
         assert_eq!(sh("echo broken >&2; exit 5"), Err("broken".into()));
-        assert_eq!(host::read(&mut Command::new("tilik-no-such-program")), Ok(None));
+        // Naskah macOS menjawab batal dengan kode 0, jadi kode 1 di sana selalu kegagalan.
+        assert_eq!(host::read(Command::new("sh").args(["-c", "echo 'execution error: not allowed' >&2; exit 1"]), false), Err("execution error: not allowed".into()));
+        assert_eq!(host::read(Command::new("sh").args(["-c", "echo"]), false), Ok(Some(None)));
+        assert_eq!(host::read(&mut Command::new("tilik-no-such-program"), true), Ok(None));
     }
 }

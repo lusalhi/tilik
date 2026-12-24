@@ -169,16 +169,25 @@ pub fn build<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
 
 /// Ubah berkas milik Tilik. Semua perubahan jadi, atau tidak sama sekali.
 pub fn write<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
-    change(path, None, f)
+    change(path, &[], f)
 }
 
 /// Sama seperti `write`, dengan isi berkas `part` terbaca sebagai database bernama `part`.
 /// `f` hanya boleh menjalankan SQL buatan Tilik sendiri, karena berkas lain sedang bisa dibuka.
 pub fn write_from<T>(path: &Path, part: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
-    change(path, Some(part), f)
+    change(path, &[part], f)
 }
 
-fn change<T>(path: &Path, part: Option<&Path>, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
+/// Sama seperti `write_from`, dengan beberapa berkas sekaligus. Yang pertama bernama `part`, berikutnya `part1`, `part2`, dan seterusnya.
+pub fn write_from_all<T>(path: &Path, parts: &[&Path], f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
+    change(path, parts, f)
+}
+
+pub fn part_name(i: usize) -> String {
+    if i == 0 { "part".into() } else { format!("part{i}") }
+}
+
+fn change<T>(path: &Path, parts: &[&Path], f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
     let g = gate(path);
     let end = Instant::now() + Duration::from_secs(30);
     let _turn = loop {
@@ -189,10 +198,10 @@ fn change<T>(path: &Path, part: Option<&Path>, f: impl FnOnce(&Connection) -> Re
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    let o = open_as(path, true, part.is_some())?;
+    let o = open_as(path, true, !parts.is_empty())?;
     let c = o.conn.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(p) = part {
-        c.execute_batch(&format!("ATTACH '{}' AS part (READ_ONLY)", p.to_string_lossy().replace('\'', "''")))?;
+    for (i, p) in parts.iter().enumerate() {
+        c.execute_batch(&format!("ATTACH '{}' AS {} (READ_ONLY)", p.to_string_lossy().replace('\'', "''"), part_name(i)))?;
     }
     c.execute_batch("BEGIN TRANSACTION")?;
     match f(&c) {

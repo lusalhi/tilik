@@ -736,7 +736,9 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
 
 /// Nomor sementara untuk isi yang ditahan.
 fn token() -> String {
-    format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos())
+    static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Jam sebagian sistem tidak cukup teliti untuk membedakan dua yang datang bersamaan.
+    format!("{:x}-{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(), TURN.fetch_add(1, Ordering::Relaxed))
 }
 
 fn clock() -> String {
@@ -784,7 +786,7 @@ async fn folder_plan(a: &Arc<App>, path: PathBuf, deep: bool, token: String) -> 
     .await
     .map_err(|e| Fail::with("This folder can't be read.", e))??;
     let sheets: Vec<Value> = f.groups.iter().map(|g| json!({ "name": crate::sync::humanize(&g.name), "rows": g.rows, "files": g.files, "cols": g.cols })).collect();
-    let v = json!({ "token": token, "file": f.name(), "name": f.name(), "known": true, "folder": true, "deep": f.deep, "files": f.files.len(), "below": f.below, "sheets": sheets, "skipped": f.skipped });
+    let v = json!({ "token": token, "file": f.name(), "name": f.name(), "known": true, "folder": true, "deep": f.deep, "files": f.files.len(), "below": f.below, "sheets": sheets, "skipped": f.skipped, "aside": f.aside });
     a.hold(token, Held { file: f.name(), at: clock(), folder: Some(Arc::new(f)), ..Default::default() });
     Ok(Json(v))
 }
@@ -867,7 +869,7 @@ fn store_sheets(app: &App, source: i64, held: &Held, picks: &[CommitSheet]) -> R
                     file: held.file.clone(),
                     sheet: Some(j.sheet.name.clone()),
                     cols: origin::wants(&j.sheet.head, j.cols),
-                    marks: held.from.iter().map(|f| f.mark(j.sheet.rows.len() as i64)).collect::<Vec<Mark>>(),
+                    marks: held.from.iter().map(|f| Mark { several: held.sheets.len() > 1, ..f.mark(j.sheet.rows.len() as i64) }).collect(),
                     at: Some(held.at.clone()),
                     ..Default::default()
                 },
@@ -913,8 +915,8 @@ fn name_tables(a: &App, source: i64, made: Vec<(String, String, Mode)>, from: &s
     Ok(ids)
 }
 
-/// Gabungkan isi folder menjadi satu tabel. Yang ditahan baru dibuang setelah berhasil, supaya pilihannya bisa diperbaiki.
-async fn folder_commit(a: &Arc<App>, token: &str, f: Arc<Folder>, sheets: Vec<CommitSheet>) -> Out {
+/// Gabungkan isi folder menjadi satu tabel untuk setiap susunan yang dipilih.
+async fn folder_commit(a: &Arc<App>, f: Arc<Folder>, sheets: Vec<CommitSheet>) -> Out {
     let source = a.uploads_source()?;
     let halt = Halt(Arc::new(AtomicBool::new(false)));
     let mut jobs = vec![];
@@ -922,18 +924,28 @@ async fn folder_commit(a: &Arc<App>, token: &str, f: Arc<Folder>, sheets: Vec<Co
         if s.mode == Mode::Append {
             return Err(Fail::new("A folder can be saved as a new table, or replace an existing one."));
         }
-        jobs.push(origin::Join { group: s.index, cols: s.cols.clone(), name: s.name.clone(), into: target(a, source, s)? });
+        let into = target(a, source, s)?;
+        if into.is_some() && jobs.iter().any(|j: &origin::Join| j.into == into) {
+            return Err(Fail::new("Two of these can't replace the same table. Pick another table for one of them."));
+        }
+        jobs.push(origin::Join { group: s.index, cols: s.cols.clone(), name: s.name.clone(), into });
     }
     let (names, skipped) = a.keep_folder(f.clone(), jobs, halt.0.clone()).await?;
-    a.drop_held(token);
     let made = names.into_iter().zip(sheets).map(|(n, s)| (n, s.name, s.mode)).collect();
     let ids = name_tables(a, source, made, &format!("Combined from the folder {}.", f.name()))?;
     Ok(Json(json!({ "tables": ids, "source": source, "skipped": skipped })))
 }
 
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
-    if let Some(f) = a.held_folder(&token) {
-        return folder_commit(&a, &token, f, c.sheets).await;
+    if a.held_folder(&token).is_some() {
+        // Diambil dulu, supaya permintaan kedua tidak menyimpan folder yang sama bersamaan.
+        let held = a.take_held(&token).ok_or_else(|| Fail::new(EXPIRED))?;
+        let f = held.folder.clone().ok_or_else(|| Fail::new(EXPIRED))?;
+        let out = folder_commit(&a, f, c.sheets).await;
+        if out.is_err() {
+            a.put_back(token, held);
+        }
+        return out;
     }
     let _turn = a.uploads.lock().await;
     let held = a.take_held(&token).ok_or_else(|| Fail::new(EXPIRED))?;
@@ -997,7 +1009,8 @@ async fn file_update(State(a): Ax, Path(id): Path<i64>, Json(u): Json<UpdateIn>)
             Asked::Unable(why) => return Ok(Json(json!({ "unable": why }))),
         }
     } else {
-        let p = slot().remove(&t.name);
+        // Pemeriksaan sepintas dari "Update all" tidak membuang pilihan yang masih menunggu disetujui.
+        let p = if u.lazy { None } else { slot().remove(&t.name) };
         p.filter(|_| u.sure)
     };
     if path.is_none() && !o.many {

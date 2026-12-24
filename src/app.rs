@@ -263,6 +263,8 @@ impl App {
         let mut gone = vec![];
         {
             let mut held = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            // Yang memakai nomor yang sama diganti, jadi tidak perlu membuang unggahan lain.
+            gone.extend(held.remove(&token));
             while held.len() >= HELD {
                 let Some(oldest) = held.iter().min_by_key(|(_, p)| p.until).map(|(k, _)| k.clone()) else { break };
                 gone.extend(held.remove(&oldest));
@@ -396,6 +398,10 @@ mod tests {
         app.put_back("3".into(), failed);
         assert_eq!(held(), ["2", "3", "4", "5"]);
         app.hold_for(long * 2, "6".into(), it("e.csv"));
+        assert_eq!(held(), ["3", "5", "6"]);
+
+        // Folder yang dibaca ulang memakai nomor yang sama, jadi unggahan lain tidak perlu mengalah.
+        app.hold_for(long, "5".into(), it("f.csv"));
         assert_eq!(held(), ["3", "5", "6"]);
     }
 

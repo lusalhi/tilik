@@ -60,6 +60,9 @@ pub struct Mark {
     /// Dilewati, karena kolomnya berbeda atau isinya tidak bisa dibaca.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip: bool,
+    /// Berkasnya punya beberapa lembar, jadi nama lembarnya menentukan mana yang dipakai.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub several: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -147,7 +150,7 @@ impl Found {
         Ok(Found { name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.into(), size: m.len(), time: stamp(&m) })
     }
     pub fn mark(&self, rows: i64) -> Mark {
-        Mark { file: self.name.clone(), size: self.size, time: self.time, rows, skip: false }
+        Mark { file: self.name.clone(), size: self.size, time: self.time, rows, skip: false, several: false }
     }
 }
 
@@ -378,6 +381,7 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
         let some = if o.folder { fitting(all, cols, name).map_err(Fail::new)? } else { chosen(all, cols, name).into_iter().collect() };
         if some.is_empty() { Err(Fail::new("The file is empty.")) } else { Ok((some, many)) }
     };
+    let had_many = o.marks.iter().any(|m| m.several);
     let mut first = true;
     let mut odd: Vec<Odd> = vec![];
     duck::build(&s.part.0, |c| {
@@ -398,7 +402,8 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
             let (mut n, several) = (0, sheets.len() > 1);
             for x in sheets {
                 if !o.folder {
-                    if many && let Some(old) = name.filter(|n| !same(n, &x.name)) {
+                    // Berkas dengan satu lembar saja boleh berganti nama lembar. Kolomnya tetap diperiksa di bawah.
+                    if (many || had_many) && let Some(old) = name.filter(|n| !same(n, &x.name)) {
                         s.doubt.sheet = Some((old.into(), x.name.clone()));
                     }
                     s.sheet = Some(x.name.clone());
@@ -435,7 +440,7 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
                 first = false;
             }
             s.rows += n;
-            s.marks.push(f.mark(n));
+            s.marks.push(Mark { several: many && !o.folder, ..f.mark(n) });
             Ok(())
         })?;
         Ok(c.execute_batch("COMMIT")?)
@@ -451,18 +456,30 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
     Ok(s)
 }
 
-/// Pindahkan isi barunya sekaligus, lalu catat lewat `note` sebelum disahkan. Kalau gagal, tabel lamanya tidak berubah.
-fn put(path: &Path, part: &Part, want: &str, new: bool, note: impl FnOnce(&str) -> Res<()>) -> Res<String> {
-    duck::write_from(path, &part.0, |c| {
-        let (base, mut name, mut i) = (if new { import::slug(want) } else { want.to_string() }, String::new(), 1);
-        while name.is_empty() || (new && c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE table_catalog = current_database() AND lower(table_name) = lower(?)", [&name], |r| r.get::<_, bool>(0))?) {
-            name = if i == 1 { base.clone() } else { format!("{base}_{i}") };
-            i += 1;
+/// Satu tabel yang isinya siap dipindahkan. `new` berarti tabelnya belum ada.
+struct Move {
+    part: Part,
+    o: Origin,
+    new: bool,
+}
+
+/// Pindahkan semua isi barunya sekaligus, lalu catat lewat `note` sebelum disahkan. Kalau satu saja gagal, tidak ada tabel yang berubah.
+fn put(path: &Path, all: &[Move], mut note: impl FnMut(&Origin, &str) -> Res<()>) -> Res<Vec<String>> {
+    let parts: Vec<&Path> = all.iter().map(|m| m.part.0.as_path()).collect();
+    duck::write_from_all(path, &parts, |c| {
+        let mut names = vec![];
+        for (n, Move { o, new, .. }) in all.iter().enumerate() {
+            let (base, mut name, mut i) = (if *new { import::slug(&o.name) } else { o.name.clone() }, String::new(), 1);
+            while name.is_empty() || (*new && c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE table_catalog = current_database() AND lower(table_name) = lower(?)", [&name], |r| r.get::<_, bool>(0))?) {
+                name = if i == 1 { base.clone() } else { format!("{base}_{i}") };
+                i += 1;
+            }
+            let t = crate::query::sql::Dialect::Duckdb.ident(&name);
+            c.execute_batch(&format!("DROP TABLE IF EXISTS main.{t}; CREATE TABLE main.{t} AS SELECT * FROM {}.t", duck::part_name(n)))?;
+            note(o, &name)?;
+            names.push(name);
         }
-        let t = crate::query::sql::Dialect::Duckdb.ident(&name);
-        c.execute_batch(&format!("DROP TABLE IF EXISTS main.{t}; CREATE TABLE main.{t} AS SELECT * FROM part.t"))?;
-        note(&name)?;
-        Ok(name)
+        Ok(names)
     })
 }
 
@@ -487,6 +504,8 @@ pub struct Folder {
     pub below: usize,
     pub groups: Vec<Group>,
     pub skipped: Vec<Skipped>,
+    /// Lembar yang tidak ikut, dari berkas yang lembar lainnya ikut.
+    pub aside: Vec<Skipped>,
 }
 
 /// Ringkasan satu lembar, tanpa isinya.
@@ -540,6 +559,7 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
     }
     let mut groups = vec![];
     let mut used = HashSet::new();
+    let mut taken_in: HashSet<*const Peek> = HashSet::new();
     for (k, first) in &main {
         let head = &peeks[*first].head;
         // Lembar masuk ke susunan pertama yang cocok saja.
@@ -553,6 +573,7 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
         let mut in_it = HashSet::new();
         for p in &take {
             in_it.insert(p.file);
+            taken_in.insert(std::ptr::from_ref::<Peek>(p));
             for (t, h) in sum.iter_mut().zip(head) {
                 let Some(x) = place(&p.head, h).map(|i| p.tally[i].clone()) else { continue };
                 match t {
@@ -571,8 +592,14 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
         let sheet = top.as_ref().and_then(|t| take.iter().find(|p| p.sheet.to_lowercase() == *t)).map(|p| p.sheet.clone());
         groups.push(Group { name: if main.len() > 1 { sheet.clone().unwrap_or_else(|| folder.clone()) } else { folder.clone() }, sheet, head: head.clone(), rows: take.iter().map(|p| p.rows).sum(), files: in_it.len(), cols });
     }
+    let mut aside = vec![];
     if let Some((k, _)) = main.first() {
         let head = &groups[0].head;
+        for p in peeks.iter().filter(|p| p.rows > 0 && used.contains(&p.file) && !taken_in.contains(&std::ptr::from_ref(*p))) {
+            let lack: Vec<&str> = head.iter().filter(|h| place(&p.head, h).is_none()).map(String::as_str).collect();
+            let why = if lack.is_empty() { "Another sheet of this file is used.".into() } else if lack.len() == head.len() { "Its columns are completely different.".into() } else { without(&lack) };
+            aside.push(Skipped { file: format!("{}, {}", files[p.file].name, p.sheet), why });
+        }
         for (i, f) in files.iter().enumerate().filter(|(i, _)| !used.contains(i)) {
             let Some(near) = peeks.iter().filter(|p| p.file == i).max_by_key(|p| set(&p.head).intersection(k).count()) else { continue };
             let lack: Vec<&str> = head.iter().filter(|h| place(&near.head, h).is_none()).map(String::as_str).collect();
@@ -580,7 +607,7 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
         }
     }
     skipped.sort_by_cached_key(|s| order(&s.file));
-    Ok(Folder { path: path.into(), deep, files, below, groups, skipped })
+    Ok(Folder { path: path.into(), deep, files, below, groups, skipped, aside })
 }
 
 // Keadaan berkasnya sekarang
@@ -790,7 +817,7 @@ impl App {
         }
         (o.at, o.error, o.cols, o.marks, o.sheet) = (Some(at), None, s.cols, s.marks, s.sheet);
         let (rows, files) = (s.rows, o.marks.iter().filter(|m| !m.skip).count());
-        self.settle_file(s.part, o, false).await?;
+        self.settle_files(vec![Move { part: s.part, o, new: false }]).await?;
         Ok(Done::Fresh { rows, files, added: s.added, skipped: s.skipped })
     }
 
@@ -800,28 +827,27 @@ impl App {
         Part(self.dir.join(format!("copy-file-{}-{}.part", std::process::id(), TURN.fetch_add(1, Ordering::Relaxed))))
     }
 
-    /// Jadikan isi berkas sementara tabel di "My files" beserta asalnya. Hasilnya nama tabelnya.
-    async fn settle_file(self: &Arc<App>, part: Part, o: Origin, new: bool) -> Res<String> {
+    /// Jadikan isi berkas-berkas sementara tabel di "My files" beserta asalnya. Hasilnya nama tabel-tabelnya.
+    async fn settle_files(self: &Arc<App>, all: Vec<Move>) -> Res<Vec<String>> {
         let _turn = self.uploads.lock().await;
         let source = self.uploads_source()?;
         // Selama berkasnya dibaca, tabelnya bisa saja sudah dihapus.
-        if !new && !self.store.meta().tables.values().any(|t| t.db_id == source && t.name == o.name) {
+        let meta = self.store.meta();
+        if all.iter().any(|m| !m.new && !meta.tables.values().any(|t| t.db_id == source && t.name == m.o.name)) {
             return Err(Fail::new("This table was deleted while its file was being read."));
         }
         let (app, path) = (self.clone(), self.uploads_path());
-        let name = tokio::task::spawn_blocking(move || {
-            let old = if new { None } else { app.store.origin(&o.name)? };
-            let mut named = None;
-            let made = put(&path, &part, &o.name, new, |n| {
-                named = Some(n.to_string());
-                app.store.origin_set(&Origin { name: n.into(), ..o })
+        let names = tokio::task::spawn_blocking(move || {
+            let mut old: Vec<(String, Option<Origin>)> = vec![];
+            let made = put(&path, &all, |o, n| {
+                old.push((n.to_string(), app.store.origin(n)?));
+                app.store.origin_set(&Origin { name: n.into(), ..o.clone() })
             });
             // Kalau tabelnya batal berganti, catatan lamanya dikembalikan.
-            if let (Err(_), Some(n)) = (&made, named) {
-                let _ = match old {
-                    Some(old) => app.store.origin_set(&old),
-                    None => app.store.origin_off(&n),
-                };
+            if made.is_err() {
+                for (n, was) in old.into_iter().rev() {
+                    let _ = was.map_or_else(|| app.store.origin_off(&n), |w| app.store.origin_set(&w));
+                }
             }
             made
         })
@@ -830,15 +856,17 @@ impl App {
         self.forget_results(Some(source)).await;
         // Mulai di sini datanya sudah berganti, jadi yang gagal bukan lagi pembacaan berkasnya.
         let (_, e) = self.engine(source)?;
-        if let Err(e) = sync::touch(&self.store, e, source, Some(&name), self.tz()).await {
-            eprintln!("  The table \"{name}\" could not be read yet: {e}");
-            self.sync_later(source);
+        for name in &names {
+            if let Err(e) = sync::touch(&self.store, e.clone(), source, Some(name), self.tz()).await {
+                eprintln!("  The table \"{name}\" could not be read yet: {e}");
+                self.sync_later(source);
+            }
         }
-        Ok(name)
+        Ok(names)
     }
 
     /// Gabungkan berkas di folder yang baru dipilih. Setiap kelompok menjadi satu tabel, dan `into` tabel lama yang isinya diganti.
-    /// Tidak ada tabel yang berubah sebelum semua kelompoknya selesai dibaca.
+    /// Semuanya tersimpan sekaligus, atau tidak ada yang berubah sama sekali.
     pub async fn keep_folder(self: &Arc<App>, f: Arc<Folder>, jobs: Vec<Join>, stop: Arc<AtomicBool>) -> Res<(Vec<String>, Vec<Skipped>)> {
         let mut todo = vec![];
         for j in jobs {
@@ -865,7 +893,7 @@ impl App {
                     o.at = Some(Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
                     let s = gather(part, &f.files, &o, &stop)?;
                     o.marks = s.marks;
-                    Ok((s.part, o, new, s.skipped))
+                    Ok((Move { part: s.part, o, new }, s.skipped))
                 })
                 .collect::<Res<Vec<_>>>();
             crate::desk::release_memory();
@@ -873,14 +901,9 @@ impl App {
         })
         .await
         .map_err(|e| Fail::with("The import stopped unexpectedly.", e))??;
-        let one = made.len() == 1;
-        let (mut names, mut skipped) = (vec![], vec![]);
-        for (part, o, new, skip) in made {
-            names.push(self.settle_file(part, o, new).await?);
-            if one {
-                skipped = skip;
-            }
-        }
+        let (moves, mut skips): (Vec<Move>, Vec<Vec<Skipped>>) = made.into_iter().unzip();
+        let skipped = if skips.len() == 1 { skips.remove(0) } else { vec![] };
+        let names = self.settle_files(moves).await?;
         Ok((names, skipped))
     }
 }
@@ -1021,6 +1044,52 @@ mod tests {
         // Nomor tabelnya tetap, jadi pertanyaan yang memakainya tidak rusak.
         assert_eq!(table(&app, "target").id, t.id);
         assert_eq!(app.origins_view().await.unwrap()[0]["state"], json!("same"));
+    }
+
+    #[tokio::test]
+    async fn another_sheet_is_never_used_silently() {
+        let (at, app) = place("sheet");
+        let p = at.put("buku.xlsx", book(&[("Jan", &[&["Kota", "Jumlah"], &["Medan", "1"]]), ("Feb", &[&["Kota", "Jumlah"], &["Ambon", "2"]])]));
+        let t = keep(&app, &p, |_| {}).await;
+        fresh(app.refresh_file(&t, None, false, false).await.unwrap());
+        // Lembar "Jan" dihapus, jadi sisanya cuma satu lembar yang isinya lain.
+        at.put("buku.xlsx", book(&[("Feb", &[&["Kota", "Jumlah"], &["Ambon", "2"]])]));
+        assert_eq!(ask(app.refresh_file(&t, None, false, false).await.unwrap()).0.sheet, Some(("Jan".into(), "Feb".into())));
+        assert_eq!(rows(&app, "SELECT * FROM target").await, json!([["Medan", 1]]));
+        fresh(app.refresh_file(&t, None, true, false).await.unwrap());
+        // Satu-satunya lembar boleh berganti nama, seperti ekspor yang memakai tanggal sebagai nama lembarnya.
+        at.put("buku.xlsx", book(&[("Mar", &[&["Kota", "Jumlah"], &["Palu", "3"]])]));
+        fresh(app.refresh_file(&t, None, false, false).await.unwrap());
+        assert_eq!(rows(&app, "SELECT * FROM target").await, json!([["Palu", 3]]));
+    }
+
+    #[tokio::test]
+    async fn several_tables_are_saved_together_or_not_at_all() {
+        let (at, app) = place("together");
+        let t = keep(&app, &at.put("Target.csv", "Kota,Target\nMedan,1\n"), |_| {}).await;
+        let before = app.store.origin("target").unwrap().unwrap();
+        let part = |sql: &str| {
+            let p = app.file_part();
+            duck::build(&p.0, |c| Ok(c.execute_batch(sql)?)).unwrap();
+            p
+        };
+        let to = |name: &str, new: bool, part: Part| Move { part, o: Origin { name: name.into(), file: "lain".into(), ..Default::default() }, new };
+        let good = "CREATE TABLE t AS SELECT 9 AS a";
+        assert!(app.settle_files(vec![to("target", false, part(good)), to("Baru", true, part(good)), to("Gagal", true, part("CREATE TABLE salah(a INT)"))]).await.is_err());
+        assert_eq!(rows(&app, "SELECT * FROM target").await, json!([["Medan", 1]]));
+        assert_eq!((app.store.origins().unwrap().len(), app.store.origin("target").unwrap().unwrap().file), (1, before.file));
+        assert_eq!(app.settle_files(vec![to("target", false, part(good)), to("Baru", true, part(good)), to("Baru", true, part(good))]).await.unwrap(), ["target", "baru", "baru_2"]);
+        assert_eq!((rows(&app, "SELECT * FROM target").await, rows(&app, "SELECT * FROM baru_2").await, table(&app, "target").id), (json!([[9]]), json!([[9]]), t.id));
+    }
+
+    #[tokio::test]
+    async fn sheets_that_are_not_used_are_listed() {
+        let (at, _app) = place("aside");
+        at.put("a.xlsx", book(&[("Data", &[&["Kota", "Jumlah"], &["Medan", "1"]]), ("Catatan", &[&["Isi"], &["x"]]), ("Kosong", &[&["Entah"]])]));
+        at.put("b.xlsx", book(&[("Data", &[&["Kota", "Jumlah"], &["Ambon", "2"]]), ("Lama", &[&["Kota", "Jumlah"], &["Palu", "3"]])]));
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        assert_eq!((f.groups.len(), f.groups[0].files, f.groups[0].rows, f.skipped.len()), (1, 2, 2, 0));
+        assert_eq!(f.aside.iter().map(|s| format!("{}: {}", s.file, s.why)).collect::<Vec<_>>(), ["a.xlsx, Catatan: Its columns are completely different.", "b.xlsx, Lama: Another sheet of this file is used."]);
     }
 
     #[tokio::test]
