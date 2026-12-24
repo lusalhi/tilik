@@ -10,6 +10,8 @@ mod history;
 mod import;
 mod insight;
 mod last;
+mod origin;
+mod pick;
 mod query;
 mod sample;
 mod starter;

@@ -1,8 +1,10 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
-use crate::app::{App, Extra};
+use crate::app::{App, Extra, Held};
 use crate::copies::{Copy, free_label};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
+use crate::origin::{self, Asked, Done, Folder, Found, Mark, Origin};
+use crate::pick::What;
 use crate::query::sql::Dialect;
 use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
 use crate::store::{Board, Card, Tile};
@@ -22,7 +24,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 type Ax = State<Arc<App>>;
 type Out = Result<Json<Value>, Fail>;
@@ -107,6 +110,8 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/sources/{id}/schema", get(source_schema))
         .route("/api/tables/{id}", get(table_one).put(table_edit).delete(table_drop))
         .route("/api/tables/{id}/insight", get(table_insight))
+        .route("/api/tables/{id}/update", post(file_update).delete(file_stop))
+        .route("/api/origins", get(origins))
         .route("/api/fields/{id}", put(field_edit))
         .route("/api/fields/{id}/values", get(field_values))
         .route("/api/run", post(run))
@@ -119,6 +124,8 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/image", post(image_save).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
+        .route("/api/pick", post(pick_new))
+        .route("/api/pick/{token}", post(pick_deep))
         .route("/api/library", get(library))
         .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
         .route("/api/versions/{kind}/{id}", get(versions))
@@ -332,6 +339,7 @@ async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     }
     if s.kind == "uploads" {
         a.store.copies_gone()?;
+        a.store.origins_gone()?;
     }
     drop(turn);
     // Pertanyaannya ikut terhapus bersama sumbernya, jadi salinannya juga.
@@ -399,6 +407,8 @@ async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     tokio::task::spawn_blocking(move || import::drop_table(&path, &name))
         .await
         .map_err(|e| Fail::with("The table could not be deleted.", e))??;
+    a.stop_file(&t.name);
+    a.store.origin_off(&t.name)?;
     a.forget_results(Some(t.db_id)).await;
     a.sync(t.db_id).await?;
     Ok(Json(json!({ "ok": true })))
@@ -719,26 +729,97 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
         let Some(name) = f.file_name().map(String::from) else { continue };
         let bytes = f.bytes().await.map_err(bad)?;
         let file = name.clone();
-        // Nama yang sudah memakai spasi berarti sudah ditulis untuk dibaca orang.
-        let tidy = crate::sync::humanize;
-        let (sheets, plans) = tokio::task::spawn_blocking(move || {
-            let out = import::read(bytes.to_vec(), &file).map(|s| {
-                let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.rows.len(), "cols": import::plan(x) })).collect();
-                (s, p)
-            });
-            drop(bytes);
-            desk::release_memory();
-            out
-        })
-        .await
-        .map_err(|e| Fail::with("This file can't be read.", e))??;
-        let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let token = format!("{:x}", Instant::now().elapsed().as_nanos() + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
-        a.hold(token.clone(), name.clone(), sheets);
-        return Ok(Json(json!({ "token": token, "file": name, "name": stem, "sheets": plans })));
+        return file_plan(&a, name, None, move || import::read(bytes.to_vec(), &file)).await;
     }
     Err(Fail::new("No file was chosen."))
 }
+
+/// Nomor sementara untuk isi yang ditahan.
+fn token() -> String {
+    format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos())
+}
+
+fn clock() -> String {
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// Baca berkasnya, tahan isinya, dan kirim susunan kolomnya untuk diperiksa.
+async fn file_plan(a: &Arc<App>, name: String, from: Option<Found>, read: impl FnOnce() -> Res<Vec<import::Sheet>> + Send + 'static) -> Out {
+    // Nama yang sudah memakai spasi berarti sudah ditulis untuk dibaca orang.
+    let tidy = crate::sync::humanize;
+    let at = clock();
+    let (sheets, plans) = tokio::task::spawn_blocking(move || {
+        let out = read().map(|s| {
+            let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.rows.len(), "cols": import::plan(x) })).collect();
+            (s, p)
+        });
+        desk::release_memory();
+        out
+    })
+    .await
+    .map_err(|e| Fail::with("This file can't be read.", e))??;
+    let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (token, known) = (token(), from.is_some());
+    a.hold(token.clone(), Held { file: name.clone(), sheets, at, from, folder: None });
+    Ok(Json(json!({ "token": token, "file": name, "name": stem, "known": known, "sheets": plans })))
+}
+
+/// Tanda berhenti yang menyala sendiri kalau permintaannya ditinggalkan.
+struct Halt(Arc<AtomicBool>);
+impl Drop for Halt {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Baca semua berkas di folder ini, dan kirim susunan gabungannya untuk diperiksa.
+async fn folder_plan(a: &Arc<App>, path: PathBuf, deep: bool, token: String) -> Out {
+    let halt = Halt(Arc::new(AtomicBool::new(false)));
+    let stop = halt.0.clone();
+    let f = tokio::task::spawn_blocking(move || {
+        let out = origin::survey(&path, deep, &stop);
+        desk::release_memory();
+        out
+    })
+    .await
+    .map_err(|e| Fail::with("This folder can't be read.", e))??;
+    let sheets: Vec<Value> = f.groups.iter().map(|g| json!({ "name": crate::sync::humanize(&g.name), "rows": g.rows, "files": g.files, "cols": g.cols })).collect();
+    let v = json!({ "token": token, "file": f.name(), "name": f.name(), "known": true, "folder": true, "deep": f.deep, "files": f.files.len(), "below": f.below, "sheets": sheets, "skipped": f.skipped });
+    a.hold(token, Held { file: f.name(), at: clock(), folder: Some(Arc::new(f)), ..Default::default() });
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct PickIn {
+    what: What,
+}
+
+/// Pilih berkas atau folder lewat jendela milik sistem. Lokasinya hanya datang dari jendela itu, tidak pernah dari halaman.
+async fn pick_new(State(a): Ax, Json(p): Json<PickIn>) -> Out {
+    let path = match a.ask_path(p.what, None).await? {
+        Asked::At(p) => p,
+        Asked::Cancelled => return Ok(Json(json!({ "cancelled": true }))),
+        Asked::Unable(why) => return Ok(Json(json!({ "unable": why }))),
+    };
+    if p.what == What::Folder {
+        return folder_plan(&a, path, false, token()).await;
+    }
+    let found = Found::at(&path)?;
+    file_plan(&a, found.name.clone(), Some(found), move || import::read_path(&path)).await
+}
+
+#[derive(Deserialize)]
+struct Deep {
+    deep: bool,
+}
+
+/// Baca ulang folder yang baru dipilih, dengan atau tanpa subfoldernya.
+async fn pick_deep(State(a): Ax, Path(token): Path<String>, Json(d): Json<Deep>) -> Out {
+    let f = a.held_folder(&token).ok_or_else(|| Fail::new(EXPIRED))?;
+    folder_plan(&a, f.path.clone(), d.deep, token).await
+}
+
+const EXPIRED: &str = "What you chose has expired. Choose it again.";
 
 #[derive(Deserialize)]
 struct CommitSheet {
@@ -764,31 +845,98 @@ async fn upload_drop(State(a): Ax, Path(token): Path<String>) -> Out {
     Ok(Json(json!({ "ok": true })))
 }
 
-fn store_sheets(app: &App, source: i64, sheets: &[import::Sheet], picks: &[CommitSheet]) -> Res<Vec<(String, String, Mode)>> {
-    let meta = app.store.meta();
+fn store_sheets(app: &App, source: i64, held: &Held, picks: &[CommitSheet]) -> Res<Vec<(String, String, Mode)>> {
     let mut jobs = vec![];
     for s in picks {
-        let sheet = sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
-        let want = match (s.mode, s.table_id) {
-            (Mode::New, _) => s.name.clone(),
-            (_, Some(id)) => {
-                let t = meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?;
-                if copy_of(app, t)?.is_some() {
-                    return Err(Fail::new(format!("\"{}\" is a copy of a question, so a file can't be saved into it. Pick another table.", t.label)));
-                }
-                t.name.clone()
-            }
-            _ => return Err(Fail::new("Pick the target table.")),
-        };
+        let sheet = held.sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
+        let want = target(app, source, s)?.unwrap_or_else(|| s.name.clone());
         jobs.push(import::Job { sheet, cols: &s.cols, want, mode: s.mode });
     }
-    let names = import::store(&app.uploads_path(), &jobs)?;
-    Ok(names.into_iter().zip(picks).map(|(n, s)| (n, s.name.clone(), s.mode)).collect())
+    // Catatan lama, untuk dikembalikan kalau tabelnya batal disimpan.
+    let mut old = vec![];
+    let made = import::store(&app.uploads_path(), &jobs, |names| {
+        for (j, name) in jobs.iter().zip(names) {
+            let was = app.store.origin(name)?;
+            old.push((name.clone(), was.clone()));
+            app.store.origin_set(&match j.mode {
+                // Isi yang ditambahkan ke isi lama tidak lagi bisa dibaca ulang dari satu berkas.
+                Mode::Append => Origin { name: name.clone(), many: true, file: held.file.clone(), at: Some(held.at.clone()), ..was.unwrap_or_default() },
+                _ => Origin {
+                    name: name.clone(),
+                    path: held.from.as_ref().map(|f| f.path.to_string_lossy().into_owned()),
+                    file: held.file.clone(),
+                    sheet: Some(j.sheet.name.clone()),
+                    cols: origin::wants(&j.sheet.head, j.cols),
+                    marks: held.from.iter().map(|f| f.mark(j.sheet.rows.len() as i64)).collect::<Vec<Mark>>(),
+                    at: Some(held.at.clone()),
+                    ..Default::default()
+                },
+            })?;
+        }
+        Ok(())
+    });
+    if made.is_err() {
+        for (name, was) in old {
+            let _ = was.map_or_else(|| app.store.origin_off(&name), |w| app.store.origin_set(&w));
+        }
+    }
+    Ok(made?.into_iter().zip(picks).map(|(n, s)| (n, s.name.clone(), s.mode)).collect())
+}
+
+/// Nama tabel lama yang akan diisi, atau None untuk tabel baru.
+fn target(app: &App, source: i64, s: &CommitSheet) -> Res<Option<String>> {
+    if s.mode == Mode::New {
+        return Ok(None);
+    }
+    let id = s.table_id.ok_or_else(|| Fail::new("Pick the target table."))?;
+    let meta = app.store.meta();
+    let t = meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?;
+    if copy_of(app, t)?.is_some() {
+        return Err(Fail::new(format!("\"{}\" is a copy of a question, so a file can't be saved into it. Pick another table.", t.label)));
+    }
+    Ok(Some(t.name.clone()))
+}
+
+/// Nomor tabel-tabel yang baru disimpan. Yang baru dibuat diberi judul dan keterangan asalnya.
+fn name_tables(a: &App, source: i64, made: Vec<(String, String, Mode)>, from: &str) -> Res<Vec<i64>> {
+    let mut ids = vec![];
+    for (name, label, mode) in made {
+        let meta = a.store.meta();
+        let id = meta.tables.values().find(|t| t.db_id == source && t.name == name).map(|t| t.id);
+        if let Some(id) = id {
+            if mode == Mode::New {
+                a.store.edit_table(id, &json!({ "label": free_label(&meta, source, id, &label), "description": from }))?;
+            }
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Gabungkan isi folder menjadi satu tabel. Yang ditahan baru dibuang setelah berhasil, supaya pilihannya bisa diperbaiki.
+async fn folder_commit(a: &Arc<App>, token: &str, f: Arc<Folder>, sheets: Vec<CommitSheet>) -> Out {
+    let source = a.uploads_source()?;
+    let halt = Halt(Arc::new(AtomicBool::new(false)));
+    let mut jobs = vec![];
+    for s in &sheets {
+        if s.mode == Mode::Append {
+            return Err(Fail::new("A folder can be saved as a new table, or replace an existing one."));
+        }
+        jobs.push(origin::Join { group: s.index, cols: s.cols.clone(), name: s.name.clone(), into: target(a, source, s)? });
+    }
+    let (names, skipped) = a.keep_folder(f.clone(), jobs, halt.0.clone()).await?;
+    a.drop_held(token);
+    let made = names.into_iter().zip(sheets).map(|(n, s)| (n, s.name, s.mode)).collect();
+    let ids = name_tables(a, source, made, &format!("Combined from the folder {}.", f.name()))?;
+    Ok(Json(json!({ "tables": ids, "source": source, "skipped": skipped })))
 }
 
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
+    if let Some(f) = a.held_folder(&token) {
+        return folder_commit(&a, &token, f, c.sheets).await;
+    }
     let _turn = a.uploads.lock().await;
-    let held = a.take_held(&token).ok_or_else(|| Fail::new("The uploaded file has expired. Choose the file again."))?;
+    let held = a.take_held(&token).ok_or_else(|| Fail::new(EXPIRED))?;
     // Kalau gagal, berkasnya dikembalikan supaya pilihan bisa diperbaiki tanpa unggah ulang.
     let source = match a.uploads_source() {
         Ok(s) => s,
@@ -798,7 +946,7 @@ async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Co
         }
     };
     let app = a.clone();
-    let made = tokio::task::spawn_blocking(move || match store_sheets(&app, source, &held.sheets, &c.sheets) {
+    let made = tokio::task::spawn_blocking(move || match store_sheets(&app, source, &held, &c.sheets) {
         Ok(out) => Ok((out, held.file)),
         Err(e) => {
             app.put_back(token, held);
@@ -810,19 +958,71 @@ async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Co
     let synced = a.sync(source).await;
     tokio::task::spawn_blocking(desk::release_memory);
     synced.map_err(|e| Fail::with("The file was saved, but its tables can't be read yet. Open \"My files\" on the Data page and choose \"Reread tables\".", e))?;
-    let mut ids = vec![];
-    for (name, label, mode) in made.0 {
-        let meta = a.store.meta();
-        let id = meta.tables.values().find(|t| t.db_id == source && t.name == name).map(|t| t.id);
-        if let Some(id) = id {
-            if mode == Mode::New {
-                let label = free_label(&meta, source, id, &label);
-                a.store.edit_table(id, &json!({ "label": label, "description": format!("From the file {}.", made.1) }))?;
+    let ids = name_tables(&a, source, made.0, &format!("From the file {}.", made.1))?;
+    Ok(Json(json!({ "tables": ids, "source": source })))
+}
+
+// Membaca ulang berkas asalnya
+
+async fn origins(State(a): Ax) -> Out {
+    Ok(Json(json!(a.origins_view().await?)))
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+#[derive(Default)]
+struct UpdateIn {
+    /// Buka jendela untuk memilih lokasinya.
+    pick: bool,
+    /// Hal yang meragukan sudah disetujui.
+    sure: bool,
+    /// Lewati kalau berkasnya belum berubah.
+    lazy: bool,
+}
+
+/// Ganti isi tabel dengan isi berkasnya yang sekarang. Selama ada yang meragukan, tidak ada yang diubah.
+async fn file_update(State(a): Ax, Path(id): Path<i64>, Json(u): Json<UpdateIn>) -> Out {
+    let t = a.file_table(id)?;
+    let o = a.origin_of(&t)?;
+    let slot = || a.watch.picked.lock().unwrap_or_else(|e| e.into_inner());
+    let path = if o.many {
+        None
+    } else if u.pick {
+        match a.ask_path(if o.folder { What::Folder } else { What::File }, o.path.clone().map(PathBuf::from)).await? {
+            Asked::At(p) => {
+                slot().insert(t.name.clone(), p.clone());
+                Some(p)
             }
-            ids.push(id);
+            Asked::Cancelled => return Ok(Json(json!({ "cancelled": true }))),
+            Asked::Unable(why) => return Ok(Json(json!({ "unable": why }))),
+        }
+    } else {
+        let p = slot().remove(&t.name);
+        p.filter(|_| u.sure)
+    };
+    if path.is_none() && !o.many {
+        let known = o.path.clone().map(PathBuf::from);
+        let there = tokio::task::spawn_blocking(move || known.is_some_and(|p| p.exists())).await.unwrap_or(false);
+        if !there {
+            return Ok(Json(json!({ "need": if o.folder { "folder" } else { "file" }, "gone": o.path, "file": o.file })));
         }
     }
-    Ok(Json(json!({ "tables": ids, "source": source })))
+    let moved = path.is_some();
+    Ok(Json(match a.refresh_file(&t, path, u.sure, u.lazy).await? {
+        Done::Same => json!({ "same": true }),
+        Done::Ask(doubt, added) => json!({ "check": doubt, "added": added, "folder": o.folder }),
+        Done::Fresh { rows, files, added, skipped } => {
+            if moved {
+                slot().remove(&t.name);
+            }
+            json!({ "rows": rows, "files": files, "added": added, "skipped": skipped })
+        }
+    }))
+}
+
+async fn file_stop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.stop_file(&a.file_table(id)?.name);
+    Ok(Json(json!({ "ok": true })))
 }
 
 // Koleksi

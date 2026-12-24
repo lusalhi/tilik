@@ -232,7 +232,7 @@ impl Shape {
 }
 
 /// Berkas sementara yang dihapus begitu tidak dipakai lagi.
-struct Part(PathBuf);
+pub struct Part(pub PathBuf);
 impl Drop for Part {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
@@ -354,19 +354,25 @@ impl App {
     /// Salinan yang dibaca sebuah hasil, supaya umur datanya bisa ditampilkan.
     pub async fn copies_read(&self, ask: &Ask, sql: &str) -> Vec<Value> {
         let files = self.files();
-        let mut all = self.store.copies().unwrap_or_default();
+        let (mut all, mut origins) = (self.store.copies().unwrap_or_default(), self.store.origins().unwrap_or_default());
         all.retain(|c| c.at.is_some());
-        if files != Some(ask.db()) || all.is_empty() {
+        origins.retain(|o| o.at.is_some());
+        if files != Some(ask.db()) || (all.is_empty() && origins.is_empty()) {
             return vec![];
         }
         let (path, sql) = (self.uploads_path(), sql.to_string());
         let names = tokio::task::spawn_blocking(move || duck::tables(&path, &sql)).await.unwrap_or_default();
-        all.retain(|c| c.name.as_ref().is_some_and(|n| names.iter().any(|x| x.eq_ignore_ascii_case(n))));
+        let read = |n: &str| names.iter().any(|x| x.eq_ignore_ascii_case(n));
+        all.retain(|c| c.name.as_deref().is_some_and(read));
+        let meta = self.store.meta();
+        let label = |n: &str| meta.tables.values().find(|t| Some(t.db_id) == files && t.name.eq_ignore_ascii_case(n)).map(|t| (t.id, &t.label));
+        let origins = origins.iter().filter(|o| read(&o.name)).filter_map(|o| label(&o.name).map(|(id, name)| json!({ "table": id, "name": name, "file": o.file, "at": o.at })));
         all.iter()
             .map(|c| {
                 let v = self.copy_view(c);
                 json!({ "card": c.card, "name": v["name"], "source": v["source"], "at": c.at })
             })
+            .chain(origins)
             .collect()
     }
 

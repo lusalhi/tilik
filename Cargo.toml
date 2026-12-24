@@ -52,6 +52,8 @@ muda = { version = "0.22", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+# Jendela pilih berkas. Versinya sama dengan yang sudah dipakai wry.
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 # Salinan yang mencari WebView2Loader.dll saat berjalan. Lihat catatan di dalamnya.
 [patch.crates-io]

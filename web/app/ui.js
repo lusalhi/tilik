@@ -140,7 +140,7 @@ export function Confirms() {
     const end = (v) => { asks.set((l) => l.filter((x) => x !== a)); a.done(v); };
     return html`<${Dialog} key=${a.key} title=${a.title} width=${420} onClose=${() => end(false)}
       foot=${html`<${Btn} kind="bare" onClick=${() => end(false)}>${a.no || "Cancel"}<//><${Btn} kind=${a.danger ? "danger" : "main"} autofocus onClick=${() => end(true)}>${a.yes || "Continue"}<//>`}>
-      <p>${a.text}</p>
+      ${a.body || html`<p>${a.text}</p>`}
     <//>`;
   });
 }
