@@ -80,10 +80,6 @@ pub fn button(kind: Kind, sign: &str, name: &'static str) -> View {
     };
     b.when(!sign.is_empty(), |b| b.child(icon(sign, 16.0))).child(say(name, 600, 13.5, 20.0))
 }
-/// Tautan di dalam kalimat.
-pub fn link(name: impl IntoReactive<SharedString> + Clone, go: impl Fn() + 'static) -> Text {
-    say(name, 600, 14.0, 21.0).text_color(LINK).cursor_pointer().on_press(move || go())
-}
 pub fn spinner(size: f64) -> View {
     view().w(p(size)).h(p(size)).flex_none().animate_spin().child(svg(ImageSrc::svg_markup(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M12 2.5A9.5 9.5 0 1 1 2.5 12"/></svg>"#)).w(p(size)).h(p(size)))
 }

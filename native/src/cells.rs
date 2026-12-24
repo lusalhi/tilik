@@ -163,7 +163,8 @@ impl Cells {
             let k = self.cells.iter().position(|c| c.0 as f64 == i && c.1 as f64 == j)?;
             let (v, vc) = (self.cells[k].2, &c2.res.cols[self.val]);
             let tip = Tip { title: self.full(&c2, k), rows: vec![TipRow::new(Some(self.ink(self.level(v))), value(v, vc, &c2.opts), &vc.label)], foot: String::new() };
-            Some(Hit { act: Act::mark(k, None), tip: Some(tip), toggle: None })
+            let dot = Dot { dims: vec![(self.row, self.ys[self.cells[k].0].clone()), (self.col, self.xs[self.cells[k].1].clone())], metric: Some((self.val, Some(v))) };
+            Some(Hit { act: Act::mark(k, None), tip: Some(tip), dot: Some(dot), toggle: None })
         });
         vec![Part { h, tall: tall.max(h.min(tall)), sketch: g, find: Some(find), ..Part::default() }, Part { y: h.min(tall), h: 18.0 + key_h, tall: 18.0 + key_h, sketch: foot, find: None }]
     }
@@ -172,6 +173,7 @@ impl Cells {
 const SIDE: usize = 6;
 #[derive(Clone)]
 struct End {
+    raw: Value,
     keys: Vec<String>,
     name: String,
     v: f64,
@@ -184,6 +186,8 @@ pub struct Streams {
     right: Vec<End>,
     links: Vec<(usize, usize, f64)>,
     total: f64,
+    x: usize,
+    by: usize,
     val: usize,
 }
 impl Streams {
@@ -199,14 +203,14 @@ impl Streams {
                 let key = key_of(&k);
                 match all.iter_mut().find(|e| e.keys[0] == key) {
                     Some(e) => e.v += v,
-                    None => all.push(End { keys: vec![key], name: c.opts.name(&k, &c.res.cols[i]), v, rest: false, slot: None }),
+                    None => all.push(End { raw: k.clone(), keys: vec![key], name: c.opts.name(&k, &c.res.cols[i]), v, rest: false, slot: None }),
                 }
             }
             let turn: Vec<String> = all.iter().map(|e| e.keys[0].clone()).collect();
             all.sort_by(|a, b| b.v.total_cmp(&a.v));
             if all.len() > SIDE {
                 let rest = all.split_off(SIDE - 1);
-                all.push(End { name: format!("Other ({})", rest.len()), v: rest.iter().map(|e| e.v).sum(), keys: rest.into_iter().flat_map(|e| e.keys).collect(), rest: true, slot: None });
+                all.push(End { raw: Value::Null, name: format!("Other ({})", rest.len()), v: rest.iter().map(|e| e.v).sum(), keys: rest.into_iter().flat_map(|e| e.keys).collect(), rest: true, slot: None });
             }
             (all, turn)
         };
@@ -230,7 +234,7 @@ impl Streams {
                 e.slot = s.slot;
             }
         }
-        Streams { total: rows.iter().map(|r| r.2).sum(), left, right, links, val }
+        Streams { total: rows.iter().map(|r| r.2).sum(), left, right, links, x, by, val }
     }
     fn path(&self, l: &(usize, usize, f64)) -> String {
         format!("{} to {}", self.left[l.0].name, self.right[l.1].name)
@@ -318,14 +322,15 @@ impl Streams {
         let c2 = c.clone();
         let find: Find = Rc::new(move |x, y| {
             let vc = &c2.res.cols[self.val];
-            let hit = |on: On, i: usize, title: String, v: f64, color: AdaptiveColor| Hit {
+            let hit = |on: On, i: usize, title: String, v: f64, color: AdaptiveColor, ends: &[(usize, &End)]| Hit {
                 act: Act { i, s: None, on },
                 tip: Some(Tip { title, rows: vec![TipRow::new(Some(color), value(v, vc, &c2.opts), &vc.label), TipRow::new(None, pct(v, self.total), "of total")], foot: String::new() }),
+                dot: ends.iter().all(|e| !e.1.rest).then(|| Dot { dims: ends.iter().map(|e| (e.0, e.1.raw.clone())).collect(), metric: Some((self.val, Some(v))) }),
                 toggle: None,
             };
             if let Some((.., on, i)) = zones.iter().find(|z| x >= z.0 && x < z.0 + z.1 && y >= z.2 && y < z.2 + z.3) {
                 let e = if *on == On::Left { &self.left[*i] } else { &self.right[*i] };
-                return Some(hit(*on, *i, e.name.clone(), e.v, if *on == On::Left { series(e.slot) } else { REST }));
+                return Some(hit(*on, *i, e.name.clone(), e.v, if *on == On::Left { series(e.slot) } else { REST }, &[(if *on == On::Left { self.x } else { self.by }, e)]));
             }
             if x < x0 || x > x1 {
                 return None;
@@ -339,7 +344,7 @@ impl Streams {
             }
             let i = ribbons.iter().rposition(|(y0, y1, t)| { let top = curve(lo, *y0, *y0, *y1, *y1); y >= top && y <= top + t })?;
             let l = &self.links[i];
-            Some(hit(On::Mark, i, self.path(l), l.2, series(self.left[l.0].slot)))
+            Some(hit(On::Mark, i, self.path(l), l.2, series(self.left[l.0].slot), &[(self.x, &self.left[l.0]), (self.by, &self.right[l.1])]))
         });
         vec![Part { h: room, tall: h, sketch: g, find: Some(find), ..Part::default() }]
     }
@@ -351,6 +356,8 @@ struct Slice {
     v: f64,
     slot: Option<usize>,
     rest: bool,
+    /// Letaknya di sumbu.
+    i: usize,
 }
 fn slices(c: &Chart, m: &Model, max: usize) -> (Vec<Slice>, f64) {
     let mut list: Vec<(usize, f64)> = m.series[0].values.iter().enumerate().map(|(i, v)| (i, v.unwrap_or(0.0).max(0.0))).filter(|p| p.1 > 0.0).collect();
@@ -365,11 +372,14 @@ fn slices(c: &Chart, m: &Model, max: usize) -> (Vec<Slice>, f64) {
     }
     let mut keys: Vec<Series> = list.iter().map(|p| Series { key: key_of(&m.x.keys[p.0]), ..Series::default() }).collect();
     paint(&mut keys, &mut c.slots.clone());
-    let mut out: Vec<Slice> = list.iter().zip(keys).map(|(p, s)| Slice { name: c.opts.name(&m.x.keys[p.0], &m.x.col), v: p.1, slot: s.slot, rest: false }).collect();
+    let mut out: Vec<Slice> = list.iter().zip(keys).map(|(p, s)| Slice { name: c.opts.name(&m.x.keys[p.0], &m.x.col), v: p.1, slot: s.slot, rest: false, i: p.0 }).collect();
     if rest.0 > 0 {
-        out.push(Slice { name: format!("Other ({})", rest.0), v: rest.1, slot: None, rest: true });
+        out.push(Slice { name: format!("Other ({})", rest.0), v: rest.1, slot: None, rest: true, i: 0 });
     }
     (out, total)
+}
+fn slice_dot(c: &Chart, m: &Model, p: &Slice) -> Option<Dot> {
+    Dot::at(c, m, p.i, m.series.first()).filter(|_| !p.rest)
 }
 fn slice_tip(c: &Chart, m: &Model, p: &Slice, total: f64) -> Tip {
     let col = &c.res.cols[m.series[0].ci];
@@ -483,7 +493,7 @@ pub fn share(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) -> 
     let (c2, m2) = (c.clone(), m.clone());
     let find: Find = Rc::new(move |x, y| {
         let i = zones.iter().find(|z| y >= top && y < top + bar && x >= z.0 && x < z.1)?.2;
-        Some(Hit { act: Act::mark(i, None), tip: Some(slice_tip(&c2, &m2, &parts[i], total)), toggle: None })
+        Some(Hit { act: Act::mark(i, None), tip: Some(slice_tip(&c2, &m2, &parts[i], total)), dot: slice_dot(&c2, &m2, &parts[i]), toggle: None })
     });
     (g, Some(find))
 }
@@ -571,7 +581,7 @@ pub fn pie(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) -> (S
             ang += std::f64::consts::TAU;
         }
         let i = ends.iter().position(|e| ang <= *e)?;
-        Some(Hit { act: Act::mark(i, None), tip: Some(slice_tip(&c2, &m2, &parts[i], total)), toggle: None })
+        Some(Hit { act: Act::mark(i, None), tip: Some(slice_tip(&c2, &m2, &parts[i], total)), dot: slice_dot(&c2, &m2, &parts[i]), toggle: None })
     });
     (g, Some(find))
 }

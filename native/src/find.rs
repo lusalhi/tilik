@@ -50,7 +50,7 @@ fn library(sh: Shell) -> Vec<Found> {
             hint: String::new(),
             icon: sign(x),
             goal: match kind {
-                "board" => Goal::Here(Page::Board(x.id)),
+                "board" => Goal::Here(Page::Board(x.id, Rc::default())),
                 "card" => Goal::Web(format!("/ask/{}", x.id)),
                 _ => Goal::Web(format!("/collection/{}", x.id)),
             },
@@ -82,7 +82,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
     let go = move |f: &Found| {
         open.set(false);
         match &f.goal {
-            Goal::Here(p) => sh.go(*p),
+            Goal::Here(p) => sh.go(p.clone()),
             Goal::Web(path) => sh.web(path),
         }
     };

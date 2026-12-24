@@ -65,7 +65,7 @@ pub fn home(sh: Shell) -> View {
     let open = move |x: &Item| {
         let (kind, id) = (x.kind.clone(), x.id);
         move || match kind.as_str() {
-            "board" => sh.go(Page::Board(id)),
+            "board" => sh.go(Page::Board(id, Rc::default())),
             "folder" => sh.web(&format!("/collection/{id}")),
             _ => sh.web(&format!("/ask/{id}")),
         }

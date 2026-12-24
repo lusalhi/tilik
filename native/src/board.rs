@@ -1,13 +1,15 @@
 //! Halaman dashboard: melihat, menyaring, dan memperbarui.
-use crate::app::{Shell, menu_at, slim};
-use crate::data::{Board, Fail, Picked, Tile, asked, filled, get, last, run};
+use crate::app::{Page, Shell, slim};
+use crate::data::{Board, Fail, Picked, Tile, asked, filled, get, last, post, run};
+use crate::drill::{ask_url, fills, leap, merged, pack, ways};
 use crate::format::{ago, count, date};
 use crate::look::*;
 use crate::model::{Chart, blocked, chart, is_kpi};
-use crate::plot::{Act, Find, Hit, Off, Part, draw};
+use crate::over::{Over, Row, choice, item};
+use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
 use crate::table::{pivot, table};
+use crate::tabs::{Tab, split};
 use crate::ui::*;
-use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -78,64 +80,88 @@ struct Cell {
     tile: Rc<Tile>,
     state: Signal<State>,
     turn: Signal<u32>,
+    /// Permintaan yang terakhir dijalankan, dan putaran penyegarannya.
+    ran: Rc<RefCell<Option<(u32, Value)>>>,
 }
 
-pub fn board(sh: Shell, path: String, id: Option<i64>) -> View {
+pub fn board(sh: Shell, path: String, id: Option<i64>, from: Rc<Picked>) -> View {
     let got: Signal<Option<Result<Rc<Board>, Fail>>> = signal(None);
     let load = move || {
         let path = path.clone();
         got.set(None);
-        spawn(async move { got.set(Some(get::<Board>(path).await.map(Rc::new))) });
+        spawn(async move { got.set(Some(get::<Board>(path).await.map(|mut b| {
+            b.tabs = split(&mut b);
+            Rc::new(b)
+        }))) });
     };
     load();
     view().flex_1().child(dynamic(move || match got.get() {
         None => loading(),
         Some(Err(e)) => empty("alert", "This dashboard could not be opened", &e.message).child(button(Kind::Soft, "refresh", "Try again").mt(p(9.0)).on_press(load.clone())),
-        Some(Ok(b)) => show(sh, b, id),
+        Some(Ok(b)) => show(sh, b, id, &from),
     }))
 }
 
-fn show(sh: Shell, b: Rc<Board>, id: Option<i64>) -> View {
+fn show(sh: Shell, b: Rc<Board>, id: Option<i64>, from: &Picked) -> View {
     let picked = signal(b.params.iter().filter(|p| !p["default"].is_null()).map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p["default"].clone())).collect::<Picked>());
+    // Yang dibawa dari dashboard sebelumnya menggantikan nilai bawaan. Yang dibawa kosong berarti memang kosong.
+    picked.update(|m| from.iter().for_each(|(k, v)| _ = if filled(v) { m.insert(k.clone(), v.clone()) } else { m.remove(k) }));
+    let tab = signal(b.tabs.first().map(|t| t.id.clone()));
     let tick = signal(0u32);
     let every = signal(0u64);
-    let cells: Rc<Vec<Cell>> = Rc::new(b.tiles.iter().map(|t| Cell { tile: Rc::new(t.clone()), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), turn: signal(0) }).collect());
+    let cells: Rc<Vec<Cell>> = Rc::new(b.tiles.iter().map(|t| Cell { tile: Rc::new(t.clone()), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), turn: signal(0), ran: Rc::default() }).collect());
     let (all, params) = (cells.clone(), b.clone());
     effect(move || {
-        tick.get();
-        refresh(&all, &params.params, &picked.get());
+        // Kartu di tab lain baru dihitung saat tabnya dibuka.
+        let at = tab.get();
+        refresh(all.iter().filter(|c| at.is_none() || c.tile.tab == at), tick.get(), &params.params, &picked.get());
     });
     effect(move || {
         if every.get() > 0 {
             set_interval(std::time::Duration::from_secs(every.get() * 60), move || tick.update(|n| *n += 1));
         }
     });
-    let spots = {
-        let b = b.clone();
-        computed(move || place(&b.tiles, (window().width.0 as f64).min(1680.0) - SIDE * 2.0))
+    let page = {
+        let (b, cells) = (b.clone(), cells.clone());
+        dynamic(move || {
+            let at = tab.get();
+            let here: Vec<Cell> = cells.iter().filter(|c| at.is_none() || c.tile.tab == at).cloned().collect();
+            if here.is_empty() {
+                return empty("board", if b.tabs.is_empty() { "This dashboard is empty" } else { "This tab is empty" }, "Press Edit to start adding cards.");
+            }
+            let tiles: Vec<Tile> = here.iter().map(|c| (*c.tile).clone()).collect();
+            let spots = computed(move || place(&tiles, (window().width.0 as f64).min(1680.0) - SIDE * 2.0));
+            view().w(move || p(window().width.0 as f64 - SIDE * 2.0)).max_w(p(1680.0 - SIDE * 2.0)).h(move || p(spots.with(|s| s.1)))
+                .children(here.iter().enumerate().map(|(i, c)| {
+                    let at = computed(move || spots.with(|s| s.0[i]));
+                    view().absolute().left(move || p(at.get().0)).top(move || p(at.get().1)).w(move || p(at.get().2)).h(move || p(at.get().3)).child(tile(sh, c.clone(), at, b.clone(), picked, id))
+                }))
+        })
     };
-    let grid = view().w(move || p(window().width.0 as f64 - SIDE * 2.0)).max_w(p(1680.0 - SIDE * 2.0)).h(move || p(spots.with(|s| s.1)))
-        .children(cells.iter().enumerate().map(|(i, c)| {
-            let at = computed(move || spots.with(|s| s.0[i]));
-            view().absolute().left(move || p(at.get().0)).top(move || p(at.get().1)).w(move || p(at.get().2)).h(move || p(at.get().3)).child(tile(sh, c.clone(), at, b.clone(), picked, id))
-        }));
     let note = b.description.clone().unwrap_or_default();
     view().flex_1()
-        .child(head(sh, b.clone(), id, cells.clone(), picked, tick, every))
+        .child(head(sh, b.clone(), id, cells.clone(), picked, tick, every, tab))
         .child(scroll().flex_1().on_scroll(move |_: &ScrollEvent| sh.hint.set(None)).child(
             view().w_full().px(p(SIDE)).pb(p(70.0)).items_center()
                 .pt(p(if note.is_empty() { 8.0 } else { 0.0 }))
                 .when(!note.is_empty(), |v| v.child(view().w(move || p((window().width.0 as f64).min(1680.0) - SIDE * 2.0)).child(say(note, 450, 14.0, 21.0).text_color(INK2)).mt(p(-6.0)).mb(p(14.0))))
-                .child(if b.tiles.is_empty() { empty("board", "This dashboard is empty", "Press Edit to start adding cards.") } else { grid }),
+                .child(page),
         ))
 }
 
 /// Jalankan lagi semua kartu yang permintaannya berubah. Hasil terakhir tetap tampil selama menunggu.
-fn refresh(cells: &Rc<Vec<Cell>>, params: &[Value], picked: &Picked) {
+fn refresh<'a>(cells: impl Iterator<Item = &'a Cell>, tick: u32, params: &[Value], picked: &Picked) {
     let mut waiting = Vec::new();
-    for c in cells.iter() {
+    for c in cells {
         let Some(card) = c.tile.card.as_ref().filter(|c| !c.trashed) else { continue };
         let (body, missed) = asked(&c.tile, params, picked);
+        // Filter yang tidak berpengaruh ke kartu ini tidak membuatnya dihitung lagi.
+        let now = Some((tick, body.clone()));
+        if *c.ran.borrow() == now {
+            c.state.update(|s| s.missed = missed);
+            continue;
+        }
+        *c.ran.borrow_mut() = now;
         let turn = untracked(|| c.turn.get()) + 1;
         c.turn.set(turn);
         let fresh = untracked(|| c.state.with(|s| s.chart.is_none()));
@@ -181,18 +207,18 @@ fn refresh(cells: &Rc<Vec<Cell>>, params: &[Value], picked: &Picked) {
     });
 }
 
-fn head(sh: Shell, b: Rc<Board>, id: Option<i64>, cells: Rc<Vec<Cell>>, picked: Signal<Picked>, tick: Signal<u32>, every: Signal<u64>) -> View {
+fn head(sh: Shell, b: Rc<Board>, id: Option<i64>, cells: Rc<Vec<Cell>>, picked: Signal<Picked>, tick: Signal<u32>, every: Signal<u64>, tab: Signal<Option<String>>) -> View {
     let star = move || id.is_some_and(|id| sh.starred("board", id));
     let web = move || sh.web(&id.map_or("/".into(), |id| format!("/dashboard/{id}")));
     let more = move |e: &PressEvent| {
-        let pace = |n: u64, name: &str| MenuItem::new(name).checked(every.get_untracked() == n).on_select(move || every.set(n));
-        menu_at(e, vec![
-            MenuItem::submenu("Auto-refresh", [pace(0, "Off"), pace(1, "Every minute"), pace(5, "Every 5 minutes"), pace(15, "Every 15 minutes"), pace(60, "Every hour")]),
-            MenuItem::separator(),
-            MenuItem::new("Open in browser").on_select(web),
+        let pace = |n: u64, name: &str| choice(name, every.get_untracked() == n, move || every.set(n));
+        sh.menu_under(e, 34.0, 34.0, true, vec![
+            Row::Title("Auto-refresh".into()), pace(0, "Off"), pace(1, "Every minute"), pace(5, "Every 5 minutes"), pace(15, "Every 15 minutes"), pace(60, "Every hour"),
+            Row::Line,
+            item("link", "Open in browser", web),
         ]);
     };
-    let chips: Vec<AnyElement> = b.params.iter().map(|x| filter(x.clone(), picked)).collect();
+    let chips: Vec<AnyElement> = b.params.iter().map(|x| filter(sh, x.clone(), picked)).collect();
     let any = !chips.is_empty();
     row().flex_wrap().px(p(SIDE)).pt(move || p(if slim() { 14.0 } else { 22.0 })).pb(p(8.0)).gap(p(8.0)).flex_none().bg(PAGE).w_full().max_w(p(1680.0)).self_center()
         .child(row().flex_grow(1.0).flex_shrink(1.0).basis(move || p(if slim() { window().width.0 as f64 - SIDE * 2.0 } else { 0.0 })).min_w(p(0.0)).gap(p(10.0)).child(say(b.name.clone(), 700, 23.0, 28.75).letter_spacing(p(-0.46)).truncate().flex_shrink(1.0).role(AccessibilityRole::Header)).child(progress(cells)))
@@ -210,6 +236,20 @@ fn head(sh: Shell, b: Rc<Board>, id: Option<i64>, cells: Rc<Vec<Cell>>, picked: 
                 tool(if on { "Exit full screen" } else { "Full screen" }, 34.0, icon(if on { "shrink" } else { "expand" }, 16.0)).on_press(move || sh.full.set(!on))
             }))
             .when(id.is_some(), |v| v.child(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))).child(button(Kind::Soft, "pencil", "Edit").ml(p(4.0)).on_press(web))))
+        .when(!b.tabs.is_empty(), |v| v.child(tabs(&b.tabs, tab)))
+}
+
+fn tabs(all: &[Tab], at: Signal<Option<String>>) -> View {
+    let one = |t: &Tab| {
+        let id = Some(t.id.clone());
+        let (mine, to) = (id.clone(), id);
+        let on = move || at.with(|a| *a == mine);
+        let (a, b) = (on.clone(), on);
+        view().flex_none().h(p(38.0)).border_b(p(2.0)).border_b_color(move || if a() { ACTION } else { fade(PAGE, 0.0, 0.0) }).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(t.text.clone())
+            .text_color(move || if b() { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || at.set(to.clone()))
+            .child(row().h(p(36.0)).px(p(12.0)).max_w(p(280.0)).child(say(t.text.clone(), 600, 14.0, 21.0).truncate()))
+    };
+    view().w_full().border_b(p(1.0)).border_b_color(LINE).child(scroll().horizontal().child(row().gap(p(4.0)).mb(p(-1.0)).children(all.iter().map(one))))
 }
 
 /// Tanda bahwa ada kartu yang sedang diperbarui atau yang gagal.
@@ -302,12 +342,12 @@ fn spoken(v: &Value) -> String {
 }
 
 /// Satu saringan dashboard. Pilihannya ditampilkan sebagai menu.
-fn filter(x: Value, picked: Signal<Picked>) -> AnyElement {
+fn filter(sh: Shell, x: Value, picked: Signal<Picked>) -> AnyElement {
     let (id, name) = (x["id"].as_str().unwrap_or_default().to_string(), x["name"].as_str().unwrap_or_default().to_string());
     let x = Rc::new(x);
     let list: Signal<Rc<Vec<Value>>> = signal(Rc::new(Vec::new()));
-    let choice = x["type"] != "date" && x["type"] != "unit";
-    if let (true, Some(f)) = (choice, x["field"].as_i64()) {
+    let listed = x["type"] != "date" && x["type"] != "unit";
+    if let (true, Some(f)) = (listed, x["field"].as_i64()) {
         spawn(async move {
             if let Ok(v) = get::<Value>(format!("/api/fields/{f}/values?q=")).await {
                 list.set(Rc::new(v["values"].as_array().cloned().unwrap_or_default()));
@@ -329,7 +369,7 @@ fn filter(x: Value, picked: Signal<Picked>) -> AnyElement {
             move |e: &PressEvent| {
                 let item = |name: String, on: bool, v: Option<Value>| {
                     let set = set.clone();
-                    MenuItem::new(name).checked(on).on_select(move || set(v.clone()))
+                    choice(name, on, move || set(v.clone()))
                 };
                 let mut items = Vec::new();
                 if x["type"] == "unit" {
@@ -337,7 +377,7 @@ fn filter(x: Value, picked: Signal<Picked>) -> AnyElement {
                 } else if x["type"] == "date" {
                     items.push(item("All time".into(), now.is_none(), None));
                     for group in QUICK {
-                        items.push(MenuItem::separator());
+                        items.push(Row::Line);
                         items.extend(group.iter().map(|(dir, n, unit)| {
                             let r = if *dir == "this" { json!({ "dir": dir, "unit": unit }) } else { json!({ "dir": dir, "n": n, "unit": unit }) };
                             let on = now.as_ref().is_some_and(|v| v["op"] == "rel" && relative(&v["args"][0]) == relative(&r));
@@ -347,14 +387,14 @@ fn filter(x: Value, picked: Signal<Picked>) -> AnyElement {
                 } else {
                     let had: Vec<Value> = now.as_ref().filter(|v| v["op"] == "=").and_then(|v| v["args"].as_array().cloned()).unwrap_or_default();
                     items.push(item("All".into(), now.is_none(), None));
-                    items.push(MenuItem::separator());
+                    items.push(Row::Line);
                     for v in untracked(|| list.get()).iter().take(60) {
                         let on = had.contains(v);
                         let next: Vec<Value> = if on { had.iter().filter(|h| *h != v).cloned().collect() } else { had.iter().cloned().chain([v.clone()]).collect() };
                         items.push(item(v.as_str().map_or(v.to_string(), str::to_string), on, (!next.is_empty()).then(|| json!({ "op": "=", "args": next }))));
                     }
                 }
-                menu_at(e, items);
+                sh.menu_under(e, 0.0, 34.0, false, items);
             }
         };
         let on = now.is_some();
@@ -397,19 +437,116 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
     let title = c.tile.opts["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&card.name).to_string();
     let state = c.state;
     // Pertanyaannya dibuka di browser dengan saringan yang sama hanya kalau memang tidak ada saringan yang dipakai.
-    let open = move || match (card.id, board) {
-        (Some(id), _) => sh.web(&format!("/ask/{id}")),
-        (None, Some(id)) => sh.web(&format!("/dashboard/{id}")),
-        _ => sh.web("/"),
+    let body = {
+        let (tile, b) = (c.tile.clone(), b.clone());
+        move || picked.with_untracked(|m| asked(&tile, &b.params, m).0)
+    };
+    // Dibuka dengan saringan yang sama seperti yang sedang tampil.
+    let open = {
+        let (card, body) = (card.clone(), body.clone());
+        move || {
+            let now = body();
+            let plain = now["filters"].as_array().is_none_or(Vec::is_empty) && now["vars"].as_object().is_none_or(|v| v.is_empty()) && now["unit"].is_null();
+            sh.web(&match card.id {
+                Some(id) if plain => format!("/ask/{id}"),
+                Some(id) if card.ask["native"].is_object() => format!("/ask/{id}#{}", pack(&json!({ "ask": card.ask, "viz": card.viz, "vars": now["vars"] }))),
+                _ => ask_url(&merged(&card, &now), &card.viz),
+            });
+        }
+    };
+    // Kartu yang diatur membuka dashboard lain langsung pindah ke sana, tanpa menu.
+    let jump = c.tile.opts["jump"].clone();
+    let goal = move || {
+        let to = jump["board"].as_i64()?;
+        sh.library.with(|l| match l {
+            None => Some((to, "the linked dashboard".to_string())),
+            Some(l) => l.iter().find(|x| x.kind == "board" && x.id == to && x.trashed_at.is_none()).map(|x| (to, x.name.clone())),
+        })
+    };
+    let go: Rc<dyn Fn(&Dot, Option<&[Value]>)> = {
+        let (tile, b) = (c.tile.clone(), b.clone());
+        Rc::new(move |dot, row| {
+            let jump = &tile.opts["jump"];
+            if let (Some(to), Some(chart)) = (jump["board"].as_i64(), state.with_untracked(|s| s.chart.clone())) {
+                let from = picked.with_untracked(|m| leap(jump, dot, row, &chart.res, &b.params, m));
+                sh.go(Page::Board(to, Rc::new(from)));
+            }
+        })
+    };
+    let click: Click = {
+        let (card, body, tile, b, goal, go) = (card.clone(), body.clone(), c.tile.clone(), b.clone(), goal.clone(), go.clone());
+        Rc::new(move |dot, row, (x, y)| {
+            if untracked(&goal).is_some() {
+                return go(dot, row);
+            }
+            let Some(chart) = state.with_untracked(|s| s.chart.clone()) else { return };
+            let (res, ask) = (&chart.res, merged(&card, &body()));
+            let list = ways(&ask, res, dot);
+            if list.is_empty() || dot.dims.is_empty() && row.is_none() {
+                return;
+            }
+            let told = |i: usize, v: &Value| if v.is_null() { "(empty)".into() } else { crate::format::show(v, &res.cols[i], &crate::format::Fmt::default()) };
+            let name = dot.dims.iter().map(|(i, v)| told(*i, v)).collect::<Vec<_>>().join(", ");
+            let value = dot.metric.and_then(|(i, v)| Some(format!("{}: {}", res.cols[i].label, crate::format::show(&Value::from(v?), &res.cols[i], chart.opts.fmt(&res.cols[i])))));
+            let mut rows = vec![match value {
+                Some(v) => Row::Head(name, v),
+                None => Row::Title(name),
+            }];
+            // Titik yang diklik bisa langsung jadi saringan seluruh dashboard.
+            let all = fills(&b.params, &tile.opts["maps"], res, dot);
+            let any = !all.is_empty();
+            rows.extend(all.into_iter().map(|(id, name, v)| item("filter", format!("Filter dashboard: {name}"), move || picked.update(|m| _ = m.insert(id.clone(), v.clone())))));
+            if any {
+                rows.push(Row::Line);
+            }
+            rows.extend(list.into_iter().map(|w| item(w.icon, w.name, move || sh.web(&ask_url(&w.ask, &w.viz)))));
+            sh.pop(x, y, false, rows);
+        })
+    };
+    // Tabel hasil SQL atau baris mentah tidak punya kelompok yang bisa ditelusuri.
+    let query = &card.ask["query"];
+    let some = |k: &str| query[k].as_array().is_some_and(|a| !a.is_empty());
+    let (drills, groups) = (query.is_object(), some("aggs") || some("groups"));
+    let menu: Rc<dyn Fn(&PressEvent, bool)> = {
+        let (card, body, title, open, goal, go) = (card.clone(), body.clone(), title.clone(), open.clone(), goal.clone(), go.clone());
+        Rc::new(move |e, kpi| {
+            let mut rows = Vec::new();
+            if let (true, Some((_, name))) = (kpi, untracked(&goal)) {
+                let go = go.clone();
+                rows.push(item("board", format!("Open \u{201c}{name}\u{201d}"), move || go(&Dot::default(), None)));
+            }
+            rows.push(item("expand", if card.id.is_none() || board.is_none() { "Open as question" } else { "Open question" }, open.clone()));
+            if card.ask["query"].is_object() {
+                let ask = merged(&card, &body());
+                rows.push(item("sql", "View SQL", move || {
+                    let ask = ask.clone();
+                    spawn(async move {
+                        match post::<Value>("/api/sql", json!({ "ask": ask })).await {
+                            Ok(v) => sh.over.set(Some(Over::Code { title: "SQL that runs".into(), text: v["sql"].as_str().unwrap_or_default().into() })),
+                            Err(e) => sh.failed(&e),
+                        }
+                    });
+                }));
+            }
+            rows.extend([Row::Line, Row::Title("Download all rows".into())]);
+            for (format, name) in [("xlsx", "Excel (.xlsx)"), ("csv", "CSV")] {
+                let mut ask = body();
+                (ask["format"], ask["name"]) = (format.into(), title.clone().into());
+                rows.push(item("download", name, move || save(sh, ask.clone())));
+            }
+            sh.menu_under(e, 28.0, 28.0, true, rows);
+        })
     };
     let info = card.description.clone().unwrap_or_default();
     let look = signal(false);
     let bar = {
-        let (title, open) = (title.clone(), open);
+        let (title, open, menu, goal) = (title.clone(), open.clone(), menu, goal.clone());
         move |w: Option<f64>, tiny: bool| {
             let missed = state.with(|s| s.missed.join(", "));
-            let more = move |e: &PressEvent| menu_at(e, vec![MenuItem::new("Open question").on_select(open)]);
             let kpi = w.is_none();
+            let (menu, open) = (menu.clone(), open.clone());
+            let more = move |e: &PressEvent| menu(e, kpi);
+            let to = goal().filter(|_| !kpi).map(|g| g.1);
             let name = if tiny { say(title.clone(), 650, 12.5, 14.0).number_of_lines(2u32) } else { say(title.clone(), 650, 14.0, if kpi { 22.0 } else { 21.0 }).truncate() };
             // Di kartu angka, tombolnya baru mengambil tempat saat kartunya ditunjuk.
             let seen = move || look.get();
@@ -417,19 +554,22 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
                 .child(name.flex_shrink(1.0).cursor_pointer().hover(|s| s.text_color(LINK)).on_press(open))
                 .when(!info.is_empty(), |v| v.child(view().text_color(INK3).tooltip(hint(&info)).child(icon("info", 14.0))))
                 .when(!missed.is_empty(), |v| v.child(view().text_color(WARN).tooltip(hint(&format!("Not affected by: {missed}"))).child(icon("eyeOff", 14.0))))
+                .when_some(to, |v, to| v.child(view().text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
                 .child(view().flex_grow(1.0))
                 .child(view().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
         }
     };
-    let _ = (b, picked);
-    let hover = Hover { sh, act: signal(None), off: signal(Rc::new(Off::new())) };
+    let hover = Hover { sh, act: signal(None), off: signal(Rc::new(Off::new())), click: signal_with(None, SignalEquals::Never) };
     frame().on_mouse_enter(move |_: &MouseEvent| look.set(true)).on_mouse_leave(move |_: &MouseEvent| look.set(false)).child(dynamic(move || {
         let s = state.get();
         let (_, _, w, h) = at.get();
+        let leaps = goal().is_some();
+        hover.click.set(Some(click.clone()).filter(|_| leaps || drills));
         let tiny = w <= 210.0;
         let kpi = s.chart.as_ref().filter(|c| is_kpi(&c.opts.kind) && !c.res.rows.is_empty()).cloned();
         if let Some(c) = kpi {
-            return figure(c, w, h, tiny, hover, &bar);
+            let go = go.clone();
+            return figure(c, w, h, tiny, hover, &bar, leaps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>));
         }
         let flat = !card.trashed && s.chart.as_ref().is_some_and(|c| c.opts.kind == "table" || c.opts.kind == "pivot" && !c.res.rows.is_empty());
         let body = match (&s.chart, &s.error) {
@@ -437,7 +577,7 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
             (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),
             (None, None) => loading(),
             // Tabel memakai seluruh lebar kartunya.
-            (Some(c), _) if flat => if c.opts.kind == "table" { table(sh, c, w - 2.0, h - 45.0) } else { pivot(sh, c, w - 2.0, h - 45.0) },
+            (Some(c), _) if flat => if c.opts.kind == "table" { table(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| leaps || groups)) } else { pivot(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| leaps || drills)) },
             (Some(c), _) => plotted(c, w - 32.0, h - 56.0, hover),
         };
         view().size_full()
@@ -446,12 +586,35 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
     })).into_element()
 }
 
+/// Simpan semua barisnya ke folder Downloads.
+fn save(sh: Shell, ask: Value) {
+    spawn(async move {
+        match post::<Value>("/api/export/save", ask).await {
+            Ok(v) => {
+                let (text, id) = (format!("Saved to {}: {}", v["folder"].as_str().unwrap_or("Downloads"), v["name"].as_str().unwrap_or_default()), v["id"].clone());
+                sh.toast(text, false, Some(("Show in folder", Rc::new(move || {
+                    let id = id.clone();
+                    spawn(async move {
+                        if let Err(e) = post::<Value>("/api/export/reveal", json!({ "id": id })).await {
+                            sh.failed(&e);
+                        }
+                    });
+                }))));
+            }
+            Err(e) => sh.failed(&e),
+        }
+    });
+}
+
+/// Yang diklik, baris tabelnya kalau ada, dan letaknya di jendela.
+pub type Click = Rc<dyn Fn(&Dot, Option<&[Value]>, (f64, f64))>;
 /// Apa yang sedang ditunjuk di satu kartu, dan deret mana yang disembunyikan.
 #[derive(Clone, Copy)]
 struct Hover {
     sh: Shell,
     act: Signal<Option<Act>>,
     off: Signal<Rc<Off>>,
+    click: Signal<Option<Click>>,
 }
 impl Hover {
     fn over(&self, find: &Option<Find>, e: &MouseEvent) {
@@ -465,7 +628,12 @@ impl Hover {
         self.sh.hint.set(None);
     }
     fn press(&self, find: &Option<Find>, e: &PressEvent) {
-        if let Some(key) = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64)).and_then(|h| h.toggle) {
+        let Some(hit) = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64)) else { return };
+        if let (Some(dot), Some(click)) = (&hit.dot, self.click.get_untracked()) {
+            self.leave();
+            click(dot, None, (e.page_position.x.0 as f64, e.page_position.y.0 as f64 + 4.0));
+        }
+        if let Some(key) = hit.toggle {
             self.off.update(|o| {
                 let mut next: HashSet<String> = (**o).clone();
                 if !next.remove(&key) {
@@ -529,7 +697,7 @@ fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover) -> View {
 }
 
 /// Kartu yang isinya satu angka. Ikon dan garis kecilnya sejajar dengan judul.
-fn figure(c: Rc<Chart>, w: f64, h: f64, tiny: bool, on: Hover, bar: &impl Fn(Option<f64>, bool) -> View) -> View {
+fn figure(c: Rc<Chart>, w: f64, h: f64, tiny: bool, on: Hover, bar: &impl Fn(Option<f64>, bool) -> View, go: Option<Rc<dyn Fn()>>) -> View {
     let (iw, ih) = (w - 32.0, h - 30.0);
     let k = crate::kpi::draw(&c, iw, ih, None);
     let (box_, gap) = (if k.low || iw <= 210.0 { 28.0 } else { 32.0 }, if iw <= 210.0 { 8.0 } else { 10.0 });
@@ -542,7 +710,7 @@ fn figure(c: Rc<Chart>, w: f64, h: f64, tiny: bool, on: Hover, bar: &impl Fn(Opt
     });
     let mark = iw > 180.0;
     let spark = k.spark.filter(|_| iw > 210.0);
-    view().size_full()
+    view().size_full().when_some(go, |v, go| v.cursor_pointer().on_press(move || go()))
         .child(view().absolute().left(p(15.0)).top(p(15.0)).child(area))
         .child(row().absolute().left(p(15.0)).top(p(15.0)).w(p(iw)).h(p(if k.low { 28.0 } else { 32.0 })).gap(p(gap))
             .when(mark, |v| v.child(row().w(p(box_)).h(p(box_)).flex_none().justify_center().rounded(p(8.0)).bg(NOOK).child(icon(&k.icon, 17.0))))

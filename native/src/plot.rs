@@ -49,10 +49,34 @@ pub struct Tip {
     pub rows: Vec<TipRow>,
     pub foot: String,
 }
+/// Nilai di balik bagian yang ditunjuk. Dipakai saat bagian itu diklik.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Dot {
+    /// Nomor kolom kelompoknya, dan isinya.
+    pub dims: Vec<(usize, Value)>,
+    /// Nomor kolom ukurannya, dan nilainya.
+    pub metric: Option<(usize, Option<f64>)>,
+}
+impl Dot {
+    /// Satu titik di sumbu, dan deretnya kalau yang ditunjuk memang satu deret.
+    pub fn at(c: &Chart, m: &Model, i: usize, s: Option<&Series>) -> Option<Dot> {
+        let mut dims = vec![(c.pick.x?, m.x.keys.get(i)?.clone())];
+        if let (Some(by), Some(raw)) = (c.pick.by, s.and_then(|s| s.raw.clone())) {
+            dims.push((by, raw));
+        }
+        Some(Dot { dims, metric: s.map(|s| (s.ci, s.values.get(i).copied().flatten())) })
+    }
+    /// Satu baris hasil.
+    pub fn row(c: &Chart, r: usize, metric: Option<usize>) -> Dot {
+        let r = &c.res.rows[r];
+        Dot { dims: c.pick.dims.iter().map(|&i| (i, r[i].clone())).collect(), metric: metric.map(|i| (i, crate::format::number(&r[i]))) }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub act: Act,
     pub tip: Option<Tip>,
+    pub dot: Option<Dot>,
     /// Deret yang disembunyikan atau ditampilkan lagi kalau bagian ini diklik.
     pub toggle: Option<String>,
 }
@@ -73,6 +97,16 @@ pub struct Part {
 pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut top = 0.0;
+    // Deret yang tidak ikut digambar disebut di bawah grafiknya.
+    let (left, some) = c.model.as_ref().map_or((0, 0), |m| (m.hidden, m.series.len()));
+    let mut foot = Sketch::default();
+    let full = h;
+    let h = if left > 0 {
+        let more = if left == 1 { "1 other is".to_string() } else { format!("{} others are", num(left as f64, 0, 0)) };
+        h - crate::steps::note(&mut foot, &format!("Only the {some} largest series are drawn, {more} in the table."), w, h)
+    } else {
+        h
+    };
     // Kartu yang pendek tidak menulis angka utama, supaya gambarnya tetap dapat tempat.
     let mut say = |of: &Say, parts: &mut Vec<Part>| {
         if h <= 200.0 {
@@ -139,6 +173,9 @@ pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<P
     // Yang ini letaknya dihitung dari bawah angka utama, yang lain sudah dari atas kartu.
     let below = if matches!(kind, "heat" | "flow" | "funnel" | "row") { top } else { 0.0 };
     parts.extend(more.into_iter().map(|p| Part { y: p.y + below, ..p }));
+    if left > 0 {
+        parts.insert(0, Part { h: full, tall: full, sketch: foot, ..Part::default() });
+    }
     parts
 }
 
@@ -311,8 +348,8 @@ pub fn legend(chips: &[Chip], lines: Option<usize>, w: f64, room: f64, trend: bo
         let (.., i) = *zones.iter().find(|(x, y, w, _)| px >= *x && px < x + w && py >= *y && py < y + high)?;
         let act = Act { i, s: None, on: On::Legend };
         match keys.get(i) {
-            Some(k) => can.then(|| Hit { act, tip: None, toggle: Some(k.clone()) }),
-            None => Some(Hit { act, tip: Some(rest.clone()), toggle: None }),
+            Some(k) => can.then(|| Hit { act, tip: None, dot: None, toggle: Some(k.clone()) }),
+            None => Some(Hit { act, tip: Some(rest.clone()), dot: None, toggle: None }),
         }
     });
     Some((s, find, y + high))
@@ -895,6 +932,7 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
     };
     let (line_pts, lit_glow) = (paths.iter().map(|l| (l.si, l.pts.clone())).collect::<Vec<_>>(), spot.then_some(glow));
     let model_past = m.past.clone();
+    let model = m.clone();
     let find: Find = Rc::new(move |px, py| {
         let i = if timed {
             (0..n).min_by(|a, b| (xs[*a] - px).abs().total_cmp(&(xs[*b] - px).abs()))?
@@ -951,7 +989,7 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
         let foot = if has_part == Some(i) { LIVE.to_string() } else { String::new() };
         // Yang nilainya sudah tertulis di atas batangnya tidak perlu keterangan lagi.
         let tip = (!spots_shown || past.is_some()).then(|| Tip { title: titles[i].clone(), rows, foot });
-        Some(Hit { act: Act::mark(i, si), tip, toggle: None })
+        Some(Hit { act: Act::mark(i, si), tip, dot: Dot::at(&chart, &model, i, si.map(|k| &shown[k]).or(shown.first().filter(|_| shown.len() == 1))), toggle: None })
     });
     let find = if top > 0.0 { stack_find(legend_find, Some(find), top) } else { Some(find) };
     (s, find, (own_l, own_r))

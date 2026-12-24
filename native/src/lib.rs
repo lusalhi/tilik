@@ -3,18 +3,21 @@ mod app;
 mod board;
 mod cells;
 mod data;
+mod drill;
 mod find;
 mod format;
 mod home;
 mod kpi;
 mod look;
 mod model;
+mod over;
 mod plot;
 mod rows;
 mod rules;
 mod sketch;
 mod steps;
 mod table;
+mod tabs;
 mod ui;
 
 #[cfg(target_os = "linux")]

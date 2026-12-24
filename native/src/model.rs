@@ -20,6 +20,8 @@ pub struct Series {
     pub values: Vec<Option<f64>>,
     pub rest: bool,
     pub slot: Option<usize>,
+    /// Isi kolom pemecahnya, kalau deretnya berasal dari sana.
+    pub raw: Option<Value>,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Axis {
@@ -149,7 +151,8 @@ pub fn shape(res: &Res, x: usize, ys: &[usize], by: Option<usize>, add: impl Fn(
         for r in rows {
             let k = key_of(&r[by]);
             let si = *at.entry(k.clone()).or_insert_with(|| {
-                series.push(make(k, if r[by].is_null() { "(empty)".into() } else { show(&r[by], &cols[by], &Fmt::default()) }, y, add));
+                let name = if r[by].is_null() { "(empty)".into() } else { show(&r[by], &cols[by], &Fmt::default()) };
+                series.push(Series { raw: Some(r[by].clone()), ..make(k, name, y, add) });
                 series.len() - 1
             });
             let Some(&i) = index.get(&key_of(&r[x])) else { continue };

@@ -1,22 +1,24 @@
 //! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
 use crate::board::board;
 use crate::Order;
-use crate::data::{Boot, Item, get, put};
+use crate::data::{Boot, Item, Picked, get, put};
 use crate::find::finder;
 use crate::format::set_prefs;
 use crate::home::home;
 use crate::look::*;
+use crate::over::{Over, Toast, item, overlay, toasts};
 use crate::ui::*;
-use nsh_core::element::desktop::{MenuItem, WindowRef, current_window, popup_menu_at, quit, window as app_window};
+use nsh_core::element::desktop::{WindowRef, current_window, quit, window as app_window};
 use nsh_core::prelude::*;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Page {
     Home,
-    Board(i64),
+    /// Dashboard, dan isi filter yang dibawa dari dashboard sebelumnya.
+    Board(i64, Rc<Picked>),
     Summary(i64),
 }
 
@@ -28,15 +30,18 @@ pub struct Shell {
     pub library: Signal<Option<Rc<Vec<Item>>>>,
     pub hint: Signal<Option<Hint>>,
     pub full: Signal<bool>,
+    pub over: Signal<Option<Over>>,
+    pub toast: Signal<Option<Toast>>,
     find: Signal<bool>,
     ready: Signal<Option<Result<(), crate::data::Fail>>>,
 }
 impl Shell {
     pub fn page(&self) -> Page {
-        self.trail.with(|(all, at)| all[*at])
+        self.trail.with(|(all, at)| all[*at].clone())
     }
     pub fn go(&self, to: Page) {
         self.hint.set(None);
+        self.over.set(None);
         if untracked(|| self.page()) != to {
             self.trail.update(|(all, at)| {
                 all.truncate(*at + 1);
@@ -98,12 +103,6 @@ impl Shell {
     }
 }
 
-/// Menu di bawah sebuah tombol.
-pub fn menu_at(e: &PressEvent, items: Vec<MenuItem>) {
-    let at = e.page_position;
-    drop(popup_menu_at(items, at));
-}
-
 /// Jendela yang sempit: menu tinggal ikonnya.
 pub fn slim() -> bool {
     window().width.0 <= 860.0
@@ -111,26 +110,23 @@ pub fn slim() -> bool {
 
 fn bar(sh: Shell) -> View {
     let small = |sign, name, by: isize| tool(name, 28.0, icon(sign, 16.0)).on_press(move || sh.turn(by));
-    let item = move |sign: &str, name: &'static str, on: Option<Page>, path: &'static str| {
-        let here = move || on.is_some_and(|p| p == Page::Home && sh.page() == p);
+    let link = move |sign: &str, name: &'static str, home: bool, path: &'static str| {
+        let here = move || home && sh.page() == Page::Home;
         row().h(p(34.0)).px(move || p(if slim() { 10.0 } else { 12.0 })).gap(p(7.0)).rounded(p(8.0)).flex_none().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name)
             .bg(move || if here() { WASH } else { fade(PAGE, 0.0, 0.0) })
             .text_color(move || if here() { INK } else { INK2 })
             .hover(|s| s.text_color(INK))
-            .on_press(move || match on {
-                Some(p) => sh.go(p),
-                None => sh.web(path),
-            })
+            .on_press(move || if home { sh.go(Page::Home) } else { sh.web(path) })
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
     let fresh = move |e: &PressEvent| {
-        let to = |name: &str, path: &'static str| MenuItem::new(name).on_select(move || sh.web(path));
-        menu_at(e, vec![to("Question", "/ask"), to("SQL", "/sql"), to("Dashboard", "/dashboard/new")]);
+        let to = |sign: &str, name: &str, path: &'static str| item(sign, name, move || sh.web(path));
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![to("search", "Question", "/ask"), to("sql", "SQL", "/sql"), to("board", "Dashboard", "/dashboard/new")]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
         .child(row().mr(move || p(if slim() { 2.0 } else { 14.0 })).cursor_pointer().accessible(true).label("Tilik, go to home").on_press(move || sh.go(Page::Home)).child(logo()))
-        .child(row().gap(p(2.0)).child(item("home", "Home", Some(Page::Home), "/")).child(item("database", "Data", None, "/data")).child(item("folder", "Collection", None, "/collection")))
+        .child(row().gap(p(2.0)).child(link("home", "Home", true, "/")).child(link("database", "Data", false, "/data")).child(link("folder", "Collection", false, "/collection")))
         .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
             .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say("Ctrl K", 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
@@ -153,12 +149,14 @@ fn page(sh: Shell) -> impl IntoElement {
             Some(Err(e)) => empty("power", "Tilik's engine is not answering", &e.message).child(button(Kind::Soft, "refresh", "Try again").mt(p(9.0)).on_press(move || sh.start())),
             Some(Ok(())) => view().flex_1().child(dynamic(move || match sh.page() {
                 Page::Home => home(sh),
-                Page::Board(id) => board(sh, format!("/api/boards/{id}"), Some(id)),
-                Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None),
+                Page::Board(id, from) => board(sh, format!("/api/boards/{id}"), Some(id), from),
+                Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
             })),
         }))
         .child(finder(sh, sh.find))
         .child(hints(sh.hint))
+        .child(overlay(sh))
+        .child(toasts(sh))
 }
 
 /// Perintah dari mesin. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
@@ -184,9 +182,9 @@ fn obey(me: WindowRef) {
 #[component]
 pub fn App() -> impl IntoElement {
     let first = FIRST.with(|f| f.get());
-    let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), hint: signal(None), full: signal(false), find: signal(false), ready: signal(None) };
+    let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), ready: signal(None) };
     if let Some(id) = first {
-        sh.go(Page::Board(id));
+        sh.go(Page::Board(id, Rc::default()));
     }
     sh.start();
     app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true).content(move || page(sh))

@@ -17,7 +17,7 @@ fn value(v: f64, c: &Col, f: &Fmt) -> String {
     show(&Value::from(v), c, f)
 }
 /// Catatan di bawah grafik. Hasilnya tinggi yang dipakai.
-fn note(s: &mut Sketch, t: &str, w: f64, h: f64) -> f64 {
+pub fn note(s: &mut Sketch, t: &str, w: f64, h: f64) -> f64 {
     if t.is_empty() {
         return 0.0;
     }
@@ -264,7 +264,7 @@ impl Falls {
             }
             let i = fr.slot(px, slots);
             let act = Act::mark(i, None);
-            let Some(s) = self.list.iter().find(|s| self.at(s) == i) else { return Some(Hit { act, tip: None, toggle: None }) };
+            let Some(s) = self.list.iter().find(|s| self.at(s) == i) else { return Some(Hit { act, tip: None, dot: None, toggle: None }) };
             let col = &c2.res.cols[m2.series[0].ci];
             let f = c2.opts.fmt(col);
             let step = signed(s.to - s.from, s.whole, |v| value(v, col, f));
@@ -283,7 +283,7 @@ impl Falls {
             };
             let title = s.i.map_or(last.to_string(), |i| self.name(&c2, &m2, i));
             let foot = if s.i.is_some() && s.i == self.live { LIVE.to_string() } else { String::new() };
-            Some(Hit { act, tip: Some(Tip { title, rows, foot }), toggle: None })
+            Some(Hit { act, tip: Some(Tip { title, rows, foot }), dot: s.i.and_then(|i| Dot::at(&c2, &m2, i, m2.series.first())), toggle: None })
         });
         (g, if top > 0.0 { stack_find(legend_find, Some(find), top) } else { Some(find) })
     }
@@ -490,7 +490,11 @@ impl Boxes {
                     Tip { title: self.name(&c2, &s.key), rows, foot: count(s.n as i64, "value") + &per + if s.few { ". Too few for a box." } else { "" } }
                 }
             };
-            Some(Hit { act: Act::mark(i, dot), tip: Some(tip), toggle: None })
+            let from = match dot.map(|k| s.dots[k].1) {
+                Some(r) => Dot::row(&c2, r, Some(self.y)),
+                None => Dot { dims: vec![(self.x, s.key.clone())], metric: None },
+            };
+            Some(Hit { act: Act::mark(i, dot), tip: Some(tip), dot: Some(from), toggle: None })
         });
         (g, Some(find))
     }
@@ -576,7 +580,7 @@ pub fn scatter(c: &Rc<Chart>, m: &Rc<Model>, w: f64, full: f64, act: Option<Act>
             None => String::new(),
         };
         let rows = vec![TipRow::new(Some(series(m2.series[pts[i].2].slot)), told(y), &cols[y].label), TipRow::new(None, told(x), &cols[x].label)];
-        Some(Hit { act: Act::mark(i, None), tip: Some(Tip { title, rows, foot: String::new() }), toggle: None })
+        Some(Hit { act: Act::mark(i, None), tip: Some(Tip { title, rows, foot: String::new() }), dot: Some(Dot::row(&c2, pts[i].3, Some(y))), toggle: None })
     });
     (g, if top > 0.0 { stack_find(legend_find, Some(find), top) } else { Some(find) })
 }

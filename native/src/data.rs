@@ -121,6 +121,9 @@ pub struct Col {
     pub bucket: Option<String>,
     pub bin_width: Option<f64>,
     pub of: Option<String>,
+    pub field_id: Option<i64>,
+    /// Rujukan ke kolom asalnya, seperti di pertanyaan.
+    pub r: Value,
 }
 impl Col {
     pub fn role(&self, r: &str) -> bool {
@@ -186,6 +189,8 @@ pub struct Tile {
     pub w: i32,
     pub h: i32,
     pub opts: Value,
+    #[serde(skip)]
+    pub tab: Option<String>,
     pub card: Option<Card>,
 }
 
@@ -196,6 +201,9 @@ pub struct Board {
     pub name: String,
     pub description: Option<String>,
     pub params: Vec<Value>,
+    /// Diisi dari kotaknya setelah dibaca.
+    #[serde(skip)]
+    pub tabs: Vec<crate::tabs::Tab>,
     pub tiles: Vec<Tile>,
 }
 

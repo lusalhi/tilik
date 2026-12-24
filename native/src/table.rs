@@ -1,17 +1,19 @@
 //! Tabel dan tabel silang. Hanya sel yang terlihat yang digambar, jadi tetap ringan untuk ribuan baris. Pasangannya di web: grid.js.
 use crate::app::Shell;
+use crate::board::Click;
 use crate::data::{Col, Res};
 use crate::format::{Fmt, is_pct, num, number, show};
 use crate::look::*;
 use crate::model::*;
-use crate::plot::mood_colors;
+use crate::plot::{Dot, mood_colors};
 use crate::rules;
 use crate::ui::*;
 use nsh_base::text_view::PartStyle;
-use nsh_base::{DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement, DataTableEvent, DataTableHeaderCell, DataTableRange, DataTableRows, DataTableStyles, data_table};
+use nsh_base::{DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement, DataTableEvent, DataTableHeaderCell, DataTablePress, DataTableRange, DataTableRows, DataTableStyles, data_table};
 use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 use serde_json::Value;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -70,6 +72,11 @@ fn columns(size: &[f64], right: &[bool]) -> Vec<DataTableColumn> {
 }
 fn bare() -> DataTableElement {
     data_table().row_selectable(false).column_selectable(false).resizable_columns(false).movable_columns(false).font_family(Some(SharedString::from(SANS))).bounces(false)
+}
+
+/// Ingat letak tetikusnya, karena tabel hanya menyebut baris dan kolom yang diklik.
+fn follow(v: View, spot: Rc<Cell<(f64, f64)>>) -> View {
+    v.on_mouse_move(move |e: &MouseEvent| spot.set((e.page_position.x.0 as f64, e.page_position.y.0 as f64 + 4.0)))
 }
 
 /// Urutan "2" sebelum "10", tanpa membedakan huruf besar dan kecil.
@@ -144,7 +151,7 @@ fn shown(res: &Res, viz: &Value) -> Vec<usize> {
 }
 
 /// Tabel biasa. Klik judul kolom mengurutkan hasilnya di layar.
-pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64) -> View {
+pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> View {
     let (res, size) = (c.res.clone(), 12.5);
     let vis = shown(&res, &c.viz);
     let titles = c.viz["formats"].clone();
@@ -224,8 +231,16 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64) -> View {
     let heads: Rc<Vec<(String, bool, bool)>> = Rc::new(vis.iter().zip(&align).map(|(&i, r)| (title(&res.cols[i]), *r, res.cols[i].is_num())).collect());
     let presses = heads.clone();
     let none = res.rows.is_empty();
-    view().w(p(w)).h(p(h)).child(
-        bare().w(p(w)).h(p(h)).row_height(p(ROW)).header_height(Some(p(HEAD))).font_size(p(size)).styles(styles(size, 33.0)).columns(cols).data(data)
+    let (chart, spot) = (c.clone(), Rc::new(Cell::new((0.0, 0.0))));
+    let at = spot.clone();
+    let press = click.map(|click| move |e: &DataTablePress| {
+        let (Some(&r), Some(&i)) = (order.with_untracked(|o| o.get(e.row as usize).copied()).as_ref(), e.column.and_then(|k| vis.get(k as usize))) else { return };
+        let (cols, row) = (&chart.res.cols, &chart.res.rows[r]);
+        let dims = (0..cols.len()).filter(|&i| cols[i].role("dim")).map(|i| (i, row[i].clone())).collect();
+        click(&Dot { dims, metric: cols[i].role("metric").then(|| (i, number(&row[i]))) }, Some(row), at.get());
+    });
+    follow(view(), spot).w(p(w)).h(p(h)).child(
+        bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(h)).row_height(p(ROW)).header_height(Some(p(HEAD))).font_size(p(size)).styles(styles(size, 33.0)).columns(cols).data(data)
             .render_header_cell(move |at: &DataTableHeaderCell| {
                 let k = at.column as usize;
                 let (t, right, _) = heads[k].clone();
@@ -306,9 +321,9 @@ impl Cross {
 }
 
 /// Tabel silang. Jumlahnya hanya ditulis kalau nilainya memang boleh dijumlahkan.
-pub fn pivot(sh: Shell, c: &Rc<Chart>, w: f64, h: f64) -> View {
+pub fn pivot(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> View {
     let x = Rc::new(Cross::new(c));
-    let (vc, cols) = (&c.res.cols[x.val], &c.res.cols);
+    let cols = &c.res.cols;
     let total = c.viz["totals"].as_bool().unwrap_or(additive(&c.ask, cols, x.val));
     let (heat, side) = (c.on("heat", true) && x.hi > x.lo, x.rows.len());
     let (n, m) = (x.lines.len().min(MOST_ROWS), x.heads.len().min(MOST_COLS));
@@ -370,16 +385,24 @@ pub fn pivot(sh: Shell, c: &Rc<Chart>, w: f64, h: f64) -> View {
     let body = (head + n as f64 * TALL).min(h - foot_h - if cut { 40.0 } else { 0.0 }).max(head);
     let slid = signal(0.0_f64);
     let across: f64 = size.iter().sum();
-    let _ = vc;
     let bottom = move || {
         let one = |t: &str, k: usize| view().w(p(size[k])).h(p(TALL - 1.0)).flex_none().bg(TILE).child(cell(say(t.to_string(), 650, 13.0, 33.5).text_color(INK), None, k >= side));
         view().w(p(w)).h(p(TALL)).flex_none().border_t(p(1.0)).border_color(LINE).bg(TILE).overflow_hidden()
             .child(row().absolute().top(p(0.0)).left(move || p(-slid.get())).w(p(across)).children(foot.iter().enumerate().map(|(k, t)| one(t, k))))
             .child(view().absolute().top(p(0.0)).left(p(0.0)).child(one(&foot[0], 0)))
     };
-    view().w(p(w)).h(p(h))
+    let spot = Rc::new(Cell::new((0.0, 0.0)));
+    let (x2, at) = (x.clone(), spot.clone());
+    let press = click.map(|click| move |e: &DataTablePress| {
+        let (Some(l), Some(k)) = (x2.lines.get(e.row as usize), e.column.map(|k| k as usize)) else { return };
+        let Some(&(ref head, _)) = k.checked_sub(side).and_then(|k| x2.heads.get(k)).filter(|_| k < side + m) else { return };
+        let Some(v) = l.cells.get(&(k - side)) else { return };
+        let dims = x2.rows.iter().copied().zip(l.keys.iter().cloned()).chain([(x2.col, head.clone())]).collect();
+        click(&Dot { dims, metric: Some((x2.val, *v)) }, None, at.get());
+    });
+    follow(view(), spot).w(p(w)).h(p(h))
         .child(
-            bare().w(p(w)).h(p(body)).flex_none().row_height(p(TALL)).header_height(Some(p(head))).font_size(p(13.0)).styles(styles(13.0, 33.5)).columns(made).data(data)
+            bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(body)).flex_none().row_height(p(TALL)).header_height(Some(p(head))).font_size(p(13.0)).styles(styles(13.0, 33.5)).columns(made).data(data)
                 .render_header_cell(move |at: &DataTableHeaderCell| cell(say(titles[at.column as usize].clone(), 650, 12.5, 32.75).text_color(INK), Some(TILE), at.column as usize >= side).pb(p(3.0)))
                 .on_scroll(move |e: &DataTableEvent| {
                     if let DataTableEvent::Scroll(at, ..) = e {

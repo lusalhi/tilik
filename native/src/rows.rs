@@ -21,14 +21,14 @@ fn most(it: impl Iterator<Item = f64>) -> f64 {
     it.fold(0.0, f64::max)
 }
 /// Pencari untuk daftar yang barisnya sama tinggi.
-fn by_row(n: usize, each: f64, gap: f64, tip: impl Fn(usize, f64) -> (Option<usize>, Tip) + 'static) -> Find {
+fn by_row(n: usize, each: f64, gap: f64, tip: impl Fn(usize, f64) -> (Option<usize>, Tip, Option<Dot>) + 'static) -> Find {
     Rc::new(move |x, y| {
         let i = (y / (each + gap)).floor();
         if i < 0.0 || i >= n as f64 || y - i * (each + gap) > each {
             return None;
         }
-        let (s, tip) = tip(i as usize, x);
-        Some(Hit { act: Act::mark(i as usize, s), tip: Some(tip), toggle: None })
+        let (s, tip, dot) = tip(i as usize, x);
+        Some(Hit { act: Act::mark(i as usize, s), tip: Some(tip), dot, toggle: None })
     })
 }
 
@@ -143,7 +143,7 @@ pub fn ranking(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) -
                 rows.push(TipRow::new(None, format!("{}{}", if d < 0.0 { "\u{2212}" } else { "+" }, grew(d)), &m.title));
             },
         }
-        (None, Tip { title: names[i].clone(), rows, foot: String::new() })
+        (None, Tip { title: names[i].clone(), rows, foot: String::new() }, Dot::at(&c2, &m2, i, Some(s)))
     });
     let y = if stack { 0.0 } else { 23.0 };
     parts.push(Part { y, h: lh, tall, sketch: g, find: Some(find) });
@@ -225,7 +225,7 @@ pub fn bars(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>, off:
         }
         segments.push(row);
     }
-    let c2 = c.clone();
+    let (c2, m2) = (c.clone(), m.clone());
     let find = by_row(n, each, 0.0, move |i, px| {
         let on = segments[i].iter().find(|s| px >= s.0 && px < s.1).map(|s| s.2);
         let rows = shown.iter().enumerate().map(|(k, s)| {
@@ -236,7 +236,8 @@ pub fn bars(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>, off:
             }
             TipRow { on: on == Some(k) && shown.len() > 1, ..TipRow::new(Some(series(s.slot)), value, &s.name) }
         });
-        (on, Tip { title: names[i].clone(), rows: rows.collect(), foot: String::new() })
+        let dot = Dot::at(&c2, &m2, i, on.map(|k| &shown[k]).or(shown.first().filter(|_| shown.len() == 1)));
+        (on, Tip { title: names[i].clone(), rows: rows.collect(), foot: String::new() }, dot)
     });
     parts.push(Part { y: top, h, tall, sketch: g, find: Some(find) });
     parts
@@ -263,6 +264,7 @@ pub fn funnel(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) ->
     let lit = |i: usize| act.is_some_and(|a| a.i == i);
     let mut g = Sketch::default();
     let (c2, names2, vs2, name) = (c.clone(), names.clone(), vs.clone(), s.name.clone());
+    let (c3, m3) = (c.clone(), m.clone());
     let ci = s.ci;
     let tip = move |i: usize| {
         let (col, f) = (&c2.res.cols[ci], c2.opts.fmt(&c2.res.cols[ci]));
@@ -298,7 +300,7 @@ pub fn funnel(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) ->
         g.line(0.0, floor + 0.5, w, floor + 0.5, EDGE);
         let find: Find = Rc::new(move |x, _| {
             let i = (x / (5.0 * u)).floor().clamp(0.0, nf - 1.0) as usize;
-            Some(Hit { act: Act::mark(i, None), tip: Some(tip(i)), toggle: None })
+            Some(Hit { act: Act::mark(i, None), tip: Some(tip(i)), dot: Dot::at(&c3, &m3, i, m3.series.first()), toggle: None })
         });
         return vec![Part { h, tall: h, sketch: g, find: Some(find), ..Part::default() }];
     }
@@ -355,7 +357,7 @@ pub fn funnel(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) ->
         g.text(&show(&Value::from(*v), col, f), w - 7.0, mid - 4.0, 650, 14.0, INK, Side::Right);
         g.text(&share, w - 7.0, mid + 14.0, 450, 12.0, INK2, Side::Right);
     }
-    let rows = by_row(n, each, gap, move |i, _| (None, tip(i)));
+    let rows = by_row(n, each, gap, move |i, _| (None, tip(i), Dot::at(&c3, &m3, i, m3.series.first())));
     let find: Find = Rc::new(move |x, y| rows(x, y - start));
     vec![Part { h, tall: h.max(used), sketch: g, find: Some(find), ..Part::default() }]
 }
