@@ -3,6 +3,7 @@ import { html, useState, useMemo, useEffect, useSize, cls } from "./kit.js";
 import { show, isNum, num } from "./format.js";
 import { textWidth } from "./charts.js";
 import { Icon } from "./ui.js";
+import { ready, fits, ruleText } from "./rules.js";
 import { typeIcon } from "./model.js";
 
 const ROW = 34, HEAD = 36;
@@ -37,8 +38,9 @@ export function sortRows(rows, i, desc, col) {
 /**
  * res: {cols, rows}. hide: nama kolom yang disembunyikan. order: urutan nama kolom.
  * onHead(col, el), onCell({col, value, row, el}), onRow(row): semuanya opsional.
+ * rules: aturan warna sel. Kalau beberapa cocok untuk satu sel, yang paling atas yang dipakai.
  */
-export function Table({ res, formats = {}, hide = [], order, sort, onHead, onCell, onRow, mini, widths, onWidth }) {
+export function Table({ res, formats = {}, hide = [], order, rules, sort, onHead, onCell, onRow, mini, widths, onWidth }) {
   const { cols, rows } = res;
   const [box, { w, h }] = useSize();
   const [top, setTop] = useState(0);
@@ -52,17 +54,19 @@ export function Table({ res, formats = {}, hide = [], order, sort, onHead, onCel
     }
     return idx;
   }, [cols, hide, order]);
-  // Lebar kolom dikira dari isi 80 baris pertama.
+  const tones = useMemo(() => cols.map((c) => (rules || []).filter((r) => r.col === c.name && ready(r, c))), [cols, rules]);
+  // Lebar kolom dikira dari isi 80 baris pertama. Sel berwarna ditebalkan, jadi butuh tempat lebih.
   const size = useMemo(() => vis.map((i) => {
     const c = cols[i], f = formats[c.name] || {};
     if (widths?.[c.name]) return widths[c.name];
+    const font = `${tones[i].length ? 600 : 450} 13px 'Hanken Grotesk'`;
     let m = textWidth(c.label, "650 12.5px 'Hanken Grotesk'") + 48;
     for (let r = 0; r < Math.min(80, rows.length); r++) {
       const v = rows[r][i];
-      if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), "450 13px 'Hanken Grotesk'") + 28);
+      if (v !== null && v !== undefined) m = Math.max(m, textWidth(String(show(v, c, f)).slice(0, 80), font) + 28);
     }
     return Math.round(Math.max(64, Math.min(320, m)));
-  }), [vis, rows, formats, widths]);
+  }), [vis, rows, formats, widths, tones]);
   const live = drag ? size.map((s, k) => (k === drag.k ? drag.w : s)) : size;
   const lead = onRow ? 34 : 0;
   const total = live.reduce((a, b) => a + b, lead);
@@ -107,8 +111,8 @@ export function Table({ res, formats = {}, hide = [], order, sort, onHead, onCel
         return html`<div class="tr" role="row" aria-rowindex=${ri + 2} key=${ri} style=${{ gridTemplateColumns: grid, transform: `translateY(${ri * ROW}px)` }}>
           ${lead ? html`<button type="button" class="lead" tabindex="-1" aria-label="Open row details" title="Open row details" onClick=${() => onRow(r)}><${Icon} n="expand" size=${12} /></button>` : null}
           ${vis.map((i, k) => {
-            const c = cols[i], f = formats[c.name] || {}, v = r[i];
-            return html`<div role="gridcell" key=${c.name} class=${cls("td", right(c, f) && "num", onCell && "hot", cur?.r === ri && cur.k === k && "cur")} title=${v === null || v === undefined ? "Empty" : String(v).slice(0, 600)} onClick=${onCell && ((e) => { setCur({ r: ri, k }); onCell({ col: c, value: v, row: r, x: e.clientX || e.currentTarget.getBoundingClientRect().left + 20, y: e.clientY || e.currentTarget.getBoundingClientRect().bottom }); })}><${Cell} v=${v} c=${c} f=${f} /></div>`;
+            const c = cols[i], f = formats[c.name] || {}, v = r[i], tone = tones[i].find((t) => fits(t, v, c));
+            return html`<div role="gridcell" key=${c.name} class=${cls("td", right(c, f) && "num", onCell && "hot", tone && "tone tone-" + tone.tone, cur?.r === ri && cur.k === k && "cur")} title=${(v === null || v === undefined ? "Empty" : String(v).slice(0, 600)) + (tone ? "\n" + ruleText(tone, c, f) : "")} onClick=${onCell && ((e) => { setCur({ r: ri, k }); onCell({ col: c, value: v, row: r, x: e.clientX || e.currentTarget.getBoundingClientRect().left + 20, y: e.clientY || e.currentTarget.getBoundingClientRect().bottom }); })}><${Cell} v=${v} c=${c} f=${f} /></div>`;
           })}<span></span>
         </div>`;
       })}

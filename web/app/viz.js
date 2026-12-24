@@ -1,11 +1,12 @@
 // Memilih bentuk tampilan yang pas, menggambarnya, dan panel pengaturannya.
-import { html, useState, useMemo, cls } from "./kit.js";
-import { isNum, isTime, show, count } from "./format.js";
-import { Cartesian, Duo, RowBars, Share, Pie, Scatter, BigNumber, Trend, Meter, Headline, COLORS, color, headline, keyOf, peak, shape, small } from "./charts.js";
+import { html, useState, useEffect, useMemo, cls } from "./kit.js";
+import { isNum, isTime, show, count, prefs, readNum } from "./format.js";
+import { Cartesian, Duo, RowBars, Share, Pie, Scatter, BigNumber, Trend, Meter, Headline, COLORS, color, headline, keyOf, peak, shape, small, timely } from "./charts.js";
 import { Ranking, Funnel, Heat, Flow, ranked } from "./plots.js";
 import { Table, Pivot, sortRows } from "./grid.js";
 import { additive } from "./model.js";
-import { Icon, Select, Input, Field, Switch, Seg, Empty, Note } from "./ui.js";
+import { TONES, kindOf, opsOf, needs, ruleText } from "./rules.js";
+import { Btn, Icon, Select, Input, Field, Switch, Seg, Empty, Note } from "./ui.js";
 
 export const SHAPES = [
   ["table", "Table", "table"], ["number", "Number", "number"], ["trend", "Trend", "trend"], ["gauge", "Gauge", "gauge"], ["line", "Line", "line"], ["area", "Area", "area"], ["bar", "Bar", "bar"], ["combo", "Bar + line", "combo"], ["row", "Horizontal bar", "row"],
@@ -135,7 +136,7 @@ export function Viz({ res, viz = {}, ask, id, mini, head, onDrill, table = {}, s
     if (viz.decimals !== undefined) for (const i of pick.ys) f[cols[i].name] = { decimals: viz.decimals, ...f[cols[i].name] };
     return f;
   }, [viz.formats, viz.decimals, cols, pick]);
-  const opts = { type, cols, formats, stack: viz.stack === true ? "stack" : viz.stack || "none", labels: viz.labels || "auto", goal: viz.goal?.value !== undefined && viz.goal.value !== "" ? { ...viz.goal, value: Number(viz.goal.value) } : null, zero: viz.zero, missing: viz.missing || "line", slots: slots(id, painter(type, cols, pick), viz.colors), paint: viz.paint, min: viz.min, max: viz.max, label: viz.label, good: viz.good, exact: viz.exact, spot: viz.spot, icon: viz.icon, head: viz.head !== false };
+  const opts = { type, cols, formats, stack: viz.stack === true ? "stack" : viz.stack || "none", labels: viz.labels || "auto", goal: viz.goal?.value !== undefined && viz.goal.value !== "" ? { ...viz.goal, value: Number(viz.goal.value) } : null, trendline: viz.trendline, zero: viz.zero, missing: viz.missing || "line", slots: slots(id, painter(type, cols, pick), viz.colors), paint: viz.paint, min: viz.min, max: viz.max, label: viz.label, good: viz.good, exact: viz.exact, spot: viz.spot, icon: viz.icon, head: viz.head !== false };
   for (const [k, n] of Object.entries(viz.paint || {})) opts.slots.set(k, n);
   const adds = pick.ys.length > 0 && pick.ys.every((i) => additive(ask, i - (cols.length - pick.nums.length)));
   const model = useMemo(() => {
@@ -186,7 +187,7 @@ export function Viz({ res, viz = {}, ask, id, mini, head, onDrill, table = {}, s
   const local = !table.onHead;
   const i = own ? cols.findIndex((c) => c.name === own.name) : -1;
   const shown = local && i >= 0 ? { ...res, rows: sortRows(rows, i, own.desc, cols[i]) } : res;
-  return html`<${Table} res=${shown} formats=${formats} hide=${viz.hide} order=${viz.order} widths=${viz.widths} mini=${mini}
+  return html`<${Table} res=${shown} formats=${formats} hide=${viz.hide} order=${viz.order} rules=${viz.rules} widths=${viz.widths} mini=${mini}
     sort=${table.sort || ((c) => (own?.name === c.name ? (own.desc ? "desc" : "asc") : null))} onHead=${table.onHead || ((c) => setOwn((o) => (o?.name !== c.name ? { name: c.name, desc: isNum(c.ty) } : o.desc === isNum(c.ty) ? { name: c.name, desc: !o.desc } : null)))}
     onCell=${table.onCell} onRow=${table.onRow} onWidth=${setViz && ((name, w) => setViz({ ...viz, widths: { ...(viz.widths || {}), [name]: w } }))} />`;
 }
@@ -210,6 +211,49 @@ function FormatBox({ c, f, set }) {
       <${Field} label="Suffix"><${Input} value=${f.suffix} onInput=${(v) => up("suffix", v)} placeholder="e.g. kg" /><//></div>`}
     ${f.style === "image" && html`<${Note} icon="alert">Images are loaded from their original address on the internet.<//>`}
   </div>`;
+}
+
+/** Angka yang diketik bebas. Selama belum terbaca sebagai angka, aturannya menunggu. */
+function NumBox({ label, value, pct, onValue }) {
+  const plain = (v) => (v === undefined ? "" : String(pct ? Number((v * 100).toPrecision(12)) : v).replace(".", prefs.number_style === "id" ? "," : "."));
+  const [text, set] = useState(() => plain(value));
+  const read = (t) => { const n = readNum(t); return n === null || Number.isNaN(n) ? undefined : pct ? n / 100 : n; };
+  useEffect(() => { if (read(text) !== value) set(plain(value)); }, [value, pct]);
+  return html`<${Field} label=${label} error=${text.trim() && read(text) === undefined && "Type a number."}><${Input} value=${text} inputmode="decimal" onInput=${(t) => { set(t); onValue(read(t)); }} /><//>`;
+}
+
+/** Penyunting satu aturan warna sel. */
+function RuleBox({ rule, cols, formats, set, onUp, onDrop }) {
+  const c = cols.find((o) => o.name === rule.col), kind = kindOf(c), n = needs(rule.op), pct = kind === "num" && formats?.[c.name]?.style === "percent";
+  const move = (name) => { const to = cols.find((o) => o.name === name); set(kindOf(to) === kind ? { ...rule, col: name } : { col: name, op: opsOf(to)[0][0], tone: rule.tone }); };
+  const box = (k, label) => { const on = (v) => set({ ...rule, [k]: v }); return kind === "num" ? html`<${NumBox} key=${rule.col + k} label=${label + (pct ? " (%)" : "")} value=${rule[k]} pct=${pct} onValue=${on} />` : html`<${Field} key=${rule.col + k} label=${label}><${Input} type=${kind === "time" ? "date" : "text"} value=${rule[k]} onInput=${(v) => on(v || undefined)} /><//>`; };
+  return html`<div class="fmt">
+    <${Field} label="Column"><${Select} value=${rule.col} options=${cols.map((o) => ({ value: o.name, label: o.label }))} onChange=${move} /><//>
+    <${Field} label="Condition"><${Select} value=${rule.op} options=${opsOf(c).map(([value, label]) => ({ value, label }))} onChange=${(op) => set({ ...rule, op })} /><//>
+    ${n === 1 && box("a", kind === "time" ? "Date" : "Value")}
+    ${n === 2 && html`<div class="two">${box("a", "From")}${box("b", "To")}</div>`}
+    <div class="field"><span class="field-label">Color</span><div class="tones" role="radiogroup" aria-label="Color">${TONES.map(([t, name]) => html`<button type="button" role="radio" key=${t} class=${"tone-" + t} aria-checked=${rule.tone === t} aria-label=${name} title=${name} onClick=${() => set({ ...rule, tone: t })}></button>`)}</div></div>
+    <div class="rule-foot">${onUp && html`<${Btn} small icon="arrowUp" onClick=${onUp}>Move up<//>`}<${Btn} small icon="trash" onClick=${onDrop}>Remove<//></div>
+  </div>`;
+}
+
+/** Daftar aturan warna sel. Aturan untuk kolom yang sedang tidak ada tetap disimpan, hanya tidak ditampilkan. */
+function Rules({ cols, hide = [], list = [], formats, save }) {
+  const [open, setOpen] = useState(null);
+  const shown = list.map((r, i) => i).filter((i) => cols.some((c) => c.name === list[i].col));
+  const put = (l) => save(l.length ? l : undefined);
+  const add = () => {
+    const free = cols.filter((c) => !hide.includes(c.name)), c = free.find((o) => kindOf(o) === "num" && !isKey(o)) || free[0] || cols[0];
+    put([...list, { col: c.name, op: opsOf(c)[0][0], tone: "bad" }]);
+    setOpen(list.length);
+  };
+  const twice = shown.some((i, k) => shown.slice(k + 1).some((j) => list[i].col === list[j].col));
+  return html`<section><h4>Cell colors</h4>
+    ${shown.length > 0 && html`<ul class="fmts">${shown.map((i, k) => { const r = list[i], c = cols.find((o) => o.name === r.col); return html`<li key=${i}><button type="button" class="menu-item" aria-expanded=${open === i} onClick=${() => setOpen(open === i ? null : i)}><i class=${"swatch tone-" + r.tone}></i><span class="grow">${ruleText(r, c, formats?.[c.name])}</span><${Icon} n=${open === i ? "chevUp" : "chevDown"} size=${14} /></button>
+      ${open === i && html`<${RuleBox} rule=${r} cols=${cols} formats=${formats} set=${(n) => put(list.map((o, j) => (j === i ? n : o)))} onDrop=${() => { put(list.filter((_, j) => j !== i)); setOpen(null); }}
+        onUp=${k > 0 && (() => { const to = shown[k - 1], l = [...list]; [l[to], l[i]] = [l[i], l[to]]; put(l); setOpen(to); })} />`}</li>`; })}</ul>`}
+    ${twice && html`<p class="field-hint">If several rules fit a cell, the top one is used.</p>`}
+    <div><${Btn} small icon="plus" onClick=${add}>Add a rule<//></div></section>`;
 }
 
 const HUES = ["Blue", "Orange", "Teal", "Yellow", "Plum", "Sky"];
@@ -259,6 +303,7 @@ export function VizPanel({ res, viz, setViz, ask, id }) {
       ${type !== "line" && !duo && (r.by !== null || r.ys.length > 1) && html`<div class="field"><span class="field-label">Stacking</span><${Seg} label="Stacking" value=${viz.stack === true || (type === "row" && !viz.stack) || (viz.stack === "change" && !shift) ? "stack" : viz.stack || "none"} options=${[...(type === "row" ? [] : [{ value: "none", label: "None" }]), { value: "stack", label: "Stacked" }, { value: "full", label: "100%" }, ...(type === "row" && over ? [{ value: "change", label: "Change" }] : [])]} onChange=${(v) => up({ stack: v })} /></div>`}
       <div class="field"><span class="field-label">Numbers on chart</span><${Seg} label="Numbers on chart" value=${viz.labels || "auto"} options=${[{ value: "auto", label: "Automatic" }, { value: "all", label: "All" }, { value: "none", label: "None" }]} onChange=${(v) => up({ labels: v })} /></div>
       ${type === "line" && html`<${Switch} on=${!!viz.zero} onChange=${(v) => up({ zero: v || undefined })} label="Always start the axis at zero" />`}
+      ${plot && timely(cols[r.x]) && (type === "line" || duo || viz.stack !== "full") && html`<${Switch} on=${!!viz.trendline} onChange=${(v) => up({ trendline: v || undefined })} label="Trend line" />`}
       ${plot && type !== "bar" && html`<${Field} label="Times with no data"><${Select} value=${viz.missing || ""} options=${[{ value: "", label: "Zero for sums, connected for the rest" }, { value: "gap", label: "Leave a gap" }]} onChange=${(v) => up({ missing: v || undefined })} /><//>`}
       ${plot && html`<div class="two"><${Field} label="Goal line"><${Input} type="number" value=${viz.goal?.value} placeholder="None" onInput=${(v) => up({ goal: v === "" ? undefined : { ...(viz.goal || {}), value: v } })} /><//>${viz.goal && html`<${Field} label="Goal name"><${Input} value=${viz.goal.label} placeholder="Target" onInput=${(v) => up({ goal: { ...viz.goal, label: v } })} /><//>`}</div>`}
     </section>`}
@@ -272,6 +317,7 @@ export function VizPanel({ res, viz, setViz, ask, id }) {
     ${type === "heat" && html`<section><h4>Heatmap</h4><${Field} label="Columns across"><${Select} value=${viz.pivotCol || cols[r.dims[r.dims.length - 1]].name} options=${names(r.dims)} onChange=${(v) => up({ pivotCol: v })} /><//></section>`}
     ${type === "pivot" && html`<section><h4>Pivot table</h4><${Field} label="Columns across"><${Select} value=${viz.pivotCol || cols[r.dims[r.dims.length - 1]].name} options=${names(r.dims)} onChange=${(v) => up({ pivotCol: v })} /><//><${Switch} on=${viz.heat !== false} onChange=${(v) => up({ heat: v ? undefined : false })} label="Color cells by value" /></section>`}
     ${type === "table" && html`<section><h4>Visible columns</h4><ul class="colset">${all.map((i) => { const c = cols[i], on = !(viz.hide || []).includes(c.name); return html`<li key=${c.name}><label class="check"><input type="checkbox" checked=${on} onChange=${(e) => up({ hide: e.target.checked ? (viz.hide || []).filter((n) => n !== c.name) : [...(viz.hide || []), c.name] })} /><span>${c.label}</span></label></li>`; })}</ul></section>`}
+    ${type === "table" && cols.length > 0 && html`<${Rules} cols=${cols} hide=${viz.hide} list=${viz.rules} formats=${viz.formats} save=${(rules) => up({ rules })} />`}
     <section><h4>Value format</h4><ul class="fmts">${(type === "table" ? all : [...new Set([...r.ys, ...(plot || type === "row" ? [] : [])])]).map(fmtFor)}</ul></section>
   </div>`;
 }
