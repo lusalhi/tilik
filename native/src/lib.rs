@@ -7,11 +7,13 @@ mod connect;
 mod data;
 mod display;
 mod drill;
+mod edit;
 mod filter;
 mod find;
 mod folder;
 mod format;
 mod formula;
+mod grid;
 mod home;
 mod hunt;
 mod kpi;
@@ -31,9 +33,11 @@ mod sql;
 mod steps;
 mod table;
 mod tabs;
+mod tile;
 mod ui;
 mod upload;
 mod vars;
+mod wire;
 
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;

@@ -92,7 +92,7 @@ pub fn home(sh: Shell) -> View {
                     "/data" => sh.go(Page::Data),
                     "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),
-                    _ => sh.web(path),
+                    _ => sh.go(Page::NewBoard),
                 })
                     .child(icon(mark, 20.0).text_color(INK2).mb(p(9.0)))
                     .child(say(name, 650, 14.5, 21.75))

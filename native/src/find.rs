@@ -12,7 +12,6 @@ use std::rc::Rc;
 #[derive(Clone, PartialEq)]
 enum Goal {
     Here(Page),
-    Web(String),
 }
 #[derive(Clone, PartialEq)]
 struct Found {
@@ -82,7 +81,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
             "/trash" => Goal::Here(Page::Trash),
             "/data" => Goal::Here(Page::Data),
             "/settings" => Goal::Here(Page::Settings),
-            _ => Goal::Web(path.into()),
+            _ => Goal::Here(Page::NewBoard),
         } });
         let all = [library(sh), tables.get().to_vec(), pages.to_vec()].concat();
         Rc::new(q.with(|q| pick(&all, q)))
@@ -91,7 +90,6 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         open.set(false);
         match &f.goal {
             Goal::Here(p) => sh.go(p.clone()),
-            Goal::Web(path) => sh.web(path),
         }
     };
     let list = element_ref();
@@ -167,7 +165,7 @@ mod tests {
 
     #[test]
     fn every_typed_word_must_match() {
-        let f = |name: &str, group| Found { group, name: name.into(), more: String::new(), hint: String::new(), icon: "table", goal: Goal::Web(String::new()) };
+        let f = |name: &str, group| Found { group, name: name.into(), more: String::new(), hint: String::new(), icon: "table", goal: Goal::Here(Page::Home) };
         let all = [f("Orders", "Tables"), f("Orders by month", "Questions"), f("Branches", "Tables")];
         let names = |q: &str| pick(&all, q).iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         assert_eq!(names("ord"), ["Orders", "Orders by month"]);

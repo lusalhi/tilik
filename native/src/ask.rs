@@ -1,6 +1,6 @@
 //! Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan. Pasangannya di web: ask.js.
 use crate::app::{Page, Shell, slim};
-use crate::board::{Hover, plotted, save};
+use crate::tile::{Hover, plotted, save};
 use crate::data::{Card, Col, Fail, Res, Schema, Wire, get, post, put, run_on};
 use crate::display::display;
 use crate::drill::{pin, pinned, same_ref, ways};
@@ -544,7 +544,7 @@ impl Desk {
     fn save_new(&self) {
         let (d, card) = (*self, self.card.get_untracked());
         let name = card.as_ref().map_or_else(|| untracked(|| self.title()), |c| format!("{} (copy)", c.name));
-        save_form(self.sh, "Save question", Meta { name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id) }, move |m| {
+        save_form(self.sh, "Save question", Meta { what: "question", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id) }, move |m| {
             d.work(async move {
                 match d.store(m, None).await {
                     Ok(()) => d.sh.dialog.set(None),
@@ -671,7 +671,7 @@ impl Desk {
             rows.extend([item("board", "Add to dashboard", move || d.to_board()), item("copy", "Save as new", move || d.save_new())]);
             if !old {
                 let c = c.clone();
-                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id) }, move |m| d.meta(m))));
+                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "question", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id) }, move |m| d.meta(m))));
             }
             rows.extend([item("folder", "Move", move || d.sh.move_to(&m)), item("history", "Version history", move || history(d.sh, "card", id, move |v| d.look_at(v)))]);
             if changed && !old {
@@ -1000,7 +1000,7 @@ fn desk(d: Desk) -> View {
     let above = |v: View| v.absolute().top(p(0.0)).h_full().shadow(float());
     view().flex_1().min_h(p(0.0)).px(p(18.0)).pt(p(14.0)).pb(p(16.0)).gap(p(12.0))
         .child(head(d, flip))
-        .child(dynamic(move || Some(old_bar(d.sh, &d.old.get()?.at, move || d.back_to_now()))))
+        .child(dynamic(move || Some(old_bar(&d.old.get()?.at, "", move || d.back_to_now()))))
         .child(view().flex_row().flex_1().min_h(p(0.0)).gap(p(12.0))
             .child(when(move || side.get() && !slim(), left))
             .child(frame().flex_1().min_w(p(0.0)).child(when(move || d.hand.get(), move || sql::pane(d))).child(when(move || d.hand.get(), move || vars::chips(d))).child(result(d)).child(foot(d)))
@@ -1165,9 +1165,10 @@ fn hooks(d: Desk, c: &Rc<Chart>) -> Hooks {
 }
 
 /// Bilah di atas halaman yang sedang menampilkan versi lama.
-pub fn old_bar(_: Shell, at: &str, back: impl Fn() + 'static) -> View {
+/// lost: kalimat tambahan tentang yang tidak bisa dikembalikan.
+pub fn old_bar(at: &str, lost: &str, back: impl Fn() + 'static) -> View {
     row().gap(p(10.0)).pl(p(14.0)).pr(p(10.0)).py(p(8.0)).flex_none().rounded(p(12.0)).bg(NOTE_WASH)
-        .child(icon("history", 16.0).text_color(LINK)).child(say(format!("Version from {}.", clock(at)), 600, 13.5, 20.25).flex_1()).child(small("chevLeft", "Back to current").on_press(back))
+        .child(icon("history", 16.0).text_color(LINK)).child(say(format!("Version from {}.{lost}", clock(at)), 600, 13.5, 20.25).flex_1()).child(small("chevLeft", "Back to current").on_press(back))
 }
 
 #[cfg(test)]

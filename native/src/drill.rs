@@ -103,7 +103,7 @@ pub fn fills(params: &[Value], maps: &Value, res: &Res, dot: &Dot) -> Vec<(Strin
 }
 
 /// Tanggal dari hasil SQL. Banyak database menulisnya sebagai teks, misalnya "2026-12" atau "2026-12-24".
-fn day_of(v: &Value) -> Option<String> {
+pub fn day_of(v: &Value) -> Option<String> {
     let s = v.as_str()?;
     let digits = |from: usize, to: usize| s.get(from..to).is_some_and(|t| t.bytes().all(|b| b.is_ascii_digit()));
     if !(digits(0, 4) && s.get(4..5) == Some("-") && digits(5, 7)) {

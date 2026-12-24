@@ -1,6 +1,6 @@
 //! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
 use crate::ask::{Draft, ask};
-use crate::board::board;
+use crate::board::{board, new_board};
 use crate::Order;
 use crate::data::{Boot, Fail, Item, Picked, Source, get, put};
 use crate::find::finder;
@@ -25,6 +25,8 @@ pub enum Page {
     Home,
     /// Dashboard, dan isi filter yang dibawa dari dashboard sebelumnya.
     Board(i64, Rc<Picked>),
+    /// Dashboard baru yang belum disimpan.
+    NewBoard,
     Summary(i64),
     /// Pertanyaan: nomornya kalau sudah tersimpan, dan isi yang belum disimpan. Halamannya terus memperbarui catatan ini,
     /// jadi tombol kembali membukanya persis seperti saat ditinggalkan.
@@ -248,8 +250,7 @@ fn bar(sh: Shell) -> View {
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
     let fresh = move |e: &PressEvent| {
-        let to = |sign: &str, name: &str, path: &'static str| item(sign, name, move || sh.web(path));
-        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), to("board", "Dashboard", "/dashboard/new")]);
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard))]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
@@ -291,6 +292,7 @@ fn page(sh: Shell) -> impl IntoElement {
                 Page::Table(id) => table(sh, id),
                 Page::Settings => settings(sh),
                 Page::Ask(draft) => ask(sh, draft),
+                Page::NewBoard => new_board(sh),
                 Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
             })),
         }))

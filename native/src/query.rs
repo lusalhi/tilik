@@ -2,8 +2,10 @@
 use crate::data::{Card, Col, Field, Schema, Source, Table};
 use crate::drill::same_ref;
 use crate::format::{date, num, number, part, stamp};
+use crate::wire::Within;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Isi satu sumber data, dan pertanyaan tersimpan yang dipakai sebagai sumber.
 #[derive(Clone, Default)]
@@ -36,10 +38,12 @@ pub struct Pick {
     pub ty: String,
     pub semantic: Option<String>,
     pub field: Option<Field>,
+    /// Filter lain yang menyempitkan pilihan isinya.
+    pub within: Option<Rc<Within>>,
 }
 impl Pick {
     pub fn of(r: Value, f: &Field) -> Pick {
-        Pick { r, label: f.label.clone(), ty: if f.coerce.is_some() { "datetime".into() } else { f.ty.clone() }, semantic: f.semantic.clone(), field: Some(f.clone()) }
+        Pick { r, label: f.label.clone(), ty: if f.coerce.is_some() { "datetime".into() } else { f.ty.clone() }, semantic: f.semantic.clone(), field: Some(f.clone()), within: None }
     }
     /// Untuk menulis nilainya sesuai jenis kolomnya.
     pub fn col(&self) -> Col {
@@ -119,7 +123,7 @@ pub fn columns_of(q: &Value, b: &Book, types: &Types) -> Vec<Group> {
                 out.push(Group { title, sub: format!("through {}", f.label), linked: true, dup, own: false, items: to.fields.iter().filter(|k| !k.hidden).map(|k| Pick::of(with(json!({ "field": k.id, "via": f.id })), k)).collect() });
             }
         } else if let Some(c) = source["card"].as_i64().and_then(|c| b.cards.get(&c)) {
-            let items = c.cols.iter().map(|k| Pick { r: with(json!({ "src": k.name })), label: k.label.clone(), ty: k.ty.clone(), semantic: k.semantic.clone().filter(|s| s != "pk" && s != "fk"), field: None }).collect();
+            let items = c.cols.iter().map(|k| Pick { r: with(json!({ "src": k.name })), label: k.label.clone(), ty: k.ty.clone(), semantic: k.semantic.clone().filter(|s| s != "pk" && s != "fk"), ..Pick::default() }).collect();
             out.push(Group { title: join.unwrap_or(&c.name).into(), items, ..Group::default() });
         }
     };

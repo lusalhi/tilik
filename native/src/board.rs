@@ -1,204 +1,685 @@
-//! Halaman dashboard: melihat, menyaring, dan memperbarui.
+//! Halaman dashboard: melihat, menyaring, dan menyimpan. Isi kotaknya di tile.rs, dan alat menyusunnya di edit.rs.
 use crate::app::{Page, Shell, slim};
-use crate::data::{Board, Fail, Picked, Tile, asked, filled, get, last, post, run};
-use crate::ask::{book_of, db_of, paths};
-use crate::drill::{fills, leap, merged};
+use crate::ask::{book_of, db_of, old_bar};
+use crate::data::{Board, Card, Fail, Item, Picked, Res, Tile, asked, filled, get, last, post, put, run};
+use crate::edit::{gear, tabs, toolbar};
+use crate::filter::load_values;
 use crate::format::{ago, count};
-use crate::hunt::link;
+use crate::grid::{GAP, COLS, NARROW, ROW, Spot, drag, nudge, place};
+use crate::hunt::{link, tap};
 use crate::look::*;
-use crate::model::{Chart, blocked, chart, is_kpi};
-use crate::over::{Row, choice, item};
-use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
-use crate::query::{Pick, cond_text};
-use crate::table::{pivot, table};
-use crate::tabs::{Tab, split};
+use crate::model::{Chart, chart};
+use crate::over::{Row, choice, item, risky};
+use crate::query::{Pick, both, cond_text};
+use crate::saves::{Meta, history, save_form, work};
+use crate::tabs::{join, split};
+use crate::tile::{grab, tile};
 use crate::ui::*;
 use crate::vars::{fill, param};
+use crate::wire::{Books, Within, like, within};
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell as Slot, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
-const COLS: i32 = 24;
-const ROW: f64 = 44.0;
-const GAP: f64 = 12.0;
 /// Jarak isi halaman dari tepi jendela.
 const SIDE: f64 = 24.0;
-
-type Spot = (f64, f64, f64, f64);
-/// Letak tiap kotak di halaman selebar w, dan tinggi semuanya.
-fn place(tiles: &[Tile], w: f64) -> (Vec<Spot>, f64) {
-    let least = |t: &Tile| match t.kind.as_str() {
-        "heading" => 1,
-        "text" => 2,
-        _ if t.card.as_ref().is_some_and(|c| is_kpi(c.viz["type"].as_str().unwrap_or_default())) => 3,
-        _ => 4,
-    };
-    let foot = |spots: &[Spot]| spots.iter().map(|s| s.1 + s.3).fold(0.0, f64::max);
-    if w >= 720.0 {
-        let cw = (w + GAP) / COLS as f64;
-        let at = |n: i32| (n as f64 * cw).round();
-        // Dihitung dari kedua tepi yang sudah dibulatkan, supaya kartu paling kanan pas di tepi dan jaraknya selalu sama.
-        let spots: Vec<Spot> = tiles.iter().map(|t| (at(t.x), t.y as f64 * ROW, at(t.x + t.w) - at(t.x) - GAP, t.h as f64 * ROW - GAP)).collect();
-        let tall = foot(&spots);
-        return (spots, tall);
-    }
-    // Jendela sempit: dua kolom untuk kartu kecil, yang lain selebar halaman.
-    let mut order: Vec<usize> = (0..tiles.len()).collect();
-    order.sort_by_key(|i| (tiles[*i].y, tiles[*i].x));
-    let half = ((w - GAP) / 2.0).floor();
-    let mut spots = vec![(0.0, 0.0, 0.0, 0.0); tiles.len()];
-    let (mut y, mut left): (f64, Option<f64>) = (0.0, None);
-    for i in order {
-        let t = &tiles[i];
-        let h = t.h.max(least(t)) as f64 * ROW - GAP;
-        if t.kind != "card" || t.w > 8 {
-            y += left.take().map_or(0.0, |h| h + GAP);
-            spots[i] = (0.0, y, w, h);
-            y += h + GAP;
-        } else if let Some(other) = left.take() {
-            spots[i] = (w - half, y, half, h);
-            y += other.max(h) + GAP;
-        } else {
-            spots[i] = (0.0, y, half, h);
-            left = Some(h);
-        }
-    }
-    let tall = foot(&spots);
-    (spots, tall)
-}
+const WIDEST: f64 = 1680.0;
 
 #[derive(Clone, Default)]
-struct State {
-    busy: bool,
-    chart: Option<Rc<Chart>>,
+pub struct State {
+    pub busy: bool,
+    pub chart: Option<Rc<Chart>>,
     /// Kapan hasil yang tampil dihitung, kalau bukan baru saja.
-    at: Option<String>,
-    error: Option<Fail>,
-    missed: Vec<String>,
+    pub at: Option<String>,
+    pub error: Option<Fail>,
+    pub missed: Vec<String>,
 }
-/// Satu kotak dan keadaannya. Disimpan di luar tampilannya, supaya mengubah ukuran jendela tidak menjalankan kuerinya lagi.
+/// Satu kotak dan keadaannya. Disimpan di luar tampilannya, supaya memindahkan kotak tidak menjalankan kuerinya lagi.
 #[derive(Clone)]
-struct Cell {
-    tile: Rc<Tile>,
-    state: Signal<State>,
+pub struct Cell {
+    pub k: u32,
+    pub tile: Signal<Rc<Tile>>,
+    pub state: Signal<State>,
     turn: Signal<u32>,
     /// Permintaan yang terakhir dijalankan, dan putaran penyegarannya.
     ran: Rc<RefCell<Option<(u32, Value)>>>,
 }
+impl PartialEq for Cell {
+    fn eq(&self, o: &Cell) -> bool {
+        self.k == o.k
+    }
+}
+impl Cell {
+    fn new(t: &Tile) -> Cell {
+        Cell { k: t.k, tile: signal(Rc::new(t.clone())), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), turn: signal(0), ran: Rc::default() }
+    }
+    /// Hitung lagi kartu yang tadi gagal.
+    pub fn again(&self, b: &Bench) {
+        *self.ran.borrow_mut() = None;
+        untracked(|| refresh(b.home, std::iter::once(self), b.tick.get(), &b.params.get(), &b.picked.get()));
+    }
+}
 
+/// Kotak yang sedang digeser atau diubah ukurannya.
+#[derive(Clone)]
+pub struct Hold {
+    pub k: u32,
+    pub size: bool,
+    /// Letak kotaknya, gulungan halamannya, dan letak semua kotak saat mulai digeser.
+    spot: Spot,
+    from: f64,
+    base: Rc<Vec<Tile>>,
+    /// Sejauh apa tetikusnya bergerak, dan tingginya di jendela sekarang.
+    by: (f64, f64),
+    y: f64,
+    /// Susunan kalau dilepas sekarang.
+    to: Rc<Vec<Tile>>,
+}
+/// Versi lama yang sedang dilihat. Isinya jadi suntingan yang belum disimpan.
+struct Old {
+    at: String,
+    lost: Vec<String>,
+    body: Value,
+    /// Filter dan tab sebelum versinya dibuka, dan filter tepat setelahnya.
+    back: (Picked, Option<String>),
+    start: Picked,
+}
+
+/// Satu dashboard yang sedang terbuka, dan suntingannya.
+#[derive(Clone, Copy)]
+pub struct Bench {
+    pub sh: Shell,
+    /// Kosong: belum pernah disimpan.
+    pub id: Option<i64>,
+    /// Ringkasan otomatis sebuah tabel.
+    pub auto: bool,
+    saved: Signal<Rc<Board>>,
+    draft: Signal<Option<Rc<Board>>>,
+    old: Signal<Option<Rc<Old>>>,
+    pub now: Memo<Rc<Board>>,
+    pub params: Memo<Vec<Value>>,
+    pub edit: Memo<bool>,
+    changed: Memo<bool>,
+    cells: Signal<Rc<Vec<Cell>>>,
+    /// Isi database yang dipakai kartunya. Baru dibaca saat menyusun, atau kalau ada filter yang saling menyempitkan.
+    pub books: Signal<Rc<Books>>,
+    within: Memo<HashMap<String, Rc<Within>>>,
+    pub picked: Signal<Picked>,
+    pub tab: Signal<Option<String>>,
+    /// Tab yang namanya sedang diketik.
+    pub naming: Signal<Option<String>>,
+    pub hold: Signal<Option<Rc<Hold>>>,
+    /// Halaman yang bergulir, sejauh apa, dan tingginya.
+    list: ElementRef,
+    down: Signal<f64>,
+    tall: Signal<f64>,
+    pub tick: Signal<u32>,
+    every: Signal<u64>,
+    busy: Signal<bool>,
+    home: Owner,
+}
+
+thread_local! { static LAST: Slot<u32> = const { Slot::new(0) }; }
+/// Pengenal untuk kotak baru.
+pub fn key() -> u32 {
+    LAST.set(LAST.get() + 1);
+    LAST.get()
+}
+/// Siapkan isi yang baru dibaca: tabnya dipisahkan, dan tiap kotak diberi pengenal.
+fn opened(mut b: Board) -> Board {
+    b.tabs = split(&mut b);
+    for t in &mut b.tiles {
+        t.k = key();
+        if !t.opts.is_object() {
+            t.opts = json!({});
+        }
+    }
+    b
+}
+/// Isi yang dikirim saat disimpan. Kartu yang pertanyaannya belum tersimpan dikirim lengkap.
+fn body(b: &Board) -> Value {
+    let tiles: Vec<Value> = join(b).iter().map(|t| {
+        let mut v = json!({ "kind": t.kind, "card_id": t.card_id, "x": t.x, "y": t.y, "w": t.w, "h": t.h, "opts": t.opts });
+        if let (None, Some(c)) = (t.card_id, &t.card) {
+            v["card"] = json!({ "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz });
+        }
+        v
+    }).collect();
+    json!({ "name": b.name, "description": b.description, "folder_id": b.folder_id, "params": b.params, "tiles": tiles })
+}
+/// Yang dibutuhkan untuk menghitung letak, tanpa isi kartunya.
+fn slight(t: &Tile) -> Tile {
+    let card = t.card.as_ref().map(|c| Card { viz: json!({ "type": c.viz["type"] }), ..Card::default() });
+    Tile { k: t.k, kind: t.kind.clone(), x: t.x, y: t.y, w: t.w, h: t.h, card, ..Tile::default() }
+}
+/// Isi filter saat dashboardnya baru dibuka.
+fn defaults(params: &[Value]) -> Picked {
+    params.iter().filter(|p| filled(&p["default"])).map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p["default"].clone())).collect()
+}
+fn lay(m: &mut Picked, id: &str, v: &Value) {
+    if filled(v) { _ = m.insert(id.into(), v.clone()) } else { _ = m.remove(id) }
+}
+
+impl Bench {
+    fn new(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> Bench {
+        let fresh = id.is_none() && !auto;
+        let b = Rc::new(b);
+        let picked = signal(defaults(&b.params));
+        // Yang dibawa dari dashboard sebelumnya menggantikan nilai bawaan. Yang dibawa kosong berarti memang kosong.
+        picked.update(|m| from.iter().for_each(|(k, v)| lay(m, k, v)));
+        // Dashboard yang dibuka lagi lewat tombol kembali memakai filter dan tab yang tadi.
+        let stay = sh.stay();
+        if let Some(m) = stay.borrow().picked.clone() {
+            picked.set(m);
+        }
+        let tab = signal(stay.borrow().tab.clone().filter(|t| b.tabs.iter().any(|x| x.id == *t)).or_else(|| b.tabs.first().map(|t| t.id.clone())));
+        let (saved, draft) = (signal_with(b.clone(), SignalEquals::Never), signal_with(fresh.then(|| b.clone()), SignalEquals::Never));
+        let now = computed(move || draft.get().unwrap_or_else(|| saved.get()));
+        let params = computed(move || now.with(|b| b.params.clone()));
+        let books = signal_with(Rc::new(Books::new()), SignalEquals::Never);
+        Bench {
+            sh, id, auto, saved, draft, now, params, books, picked, tab,
+            old: signal_with(None, SignalEquals::Never),
+            edit: computed(move || draft.with(Option::is_some)),
+            changed: computed(move || draft.with(|d| d.as_ref().is_some_and(|d| saved.with(|s| body(d) != body(s))))),
+            cells: signal(Rc::new(b.tiles.iter().map(Cell::new).collect())),
+            within: computed(move || {
+                let all = params.get();
+                if all.iter().all(|p| p["by"].is_null()) { HashMap::new() } else { now.with(|b| books.with(|s| within(&all, &picked.get(), s, &like(&b.tiles)))) }
+            }),
+            naming: signal(None),
+            hold: signal_with(None, SignalEquals::Never),
+            list: element_ref(),
+            down: signal(0.0), tall: signal(0.0), tick: signal(0), every: signal(0), busy: signal(false),
+            home: Owner::current(),
+        }
+    }
+    /// Ganti suntingannya. Kosong: kembali ke yang tersimpan. Kotak yang tetap ada mempertahankan hasilnya.
+    fn put(&self, draft: Option<Rc<Board>>) {
+        batch(|| {
+            let b = draft.clone().unwrap_or_else(|| self.saved.get_untracked());
+            let was = self.cells.get_untracked();
+            let next: Vec<Cell> = b.tiles.iter().map(|t| match was.iter().find(|c| c.k == t.k) {
+                Some(c) => {
+                    if c.tile.with_untracked(|o| **o != *t) {
+                        c.tile.set(Rc::new(t.clone()));
+                    }
+                    c.clone()
+                }
+                None => self.home.run(|| Cell::new(t)),
+            }).collect();
+            let at = self.tab.get_untracked();
+            if b.tabs.iter().all(|x| Some(&x.id) != at.as_ref()) {
+                self.tab.set(b.tabs.first().map(|x| x.id.clone()));
+            }
+            self.draft.set(draft);
+            if next != *was {
+                self.cells.set(Rc::new(next));
+            }
+        });
+    }
+    /// Ubah isi yang sedang disunting.
+    pub fn change(&self, f: impl FnOnce(&mut Board)) {
+        let mut b = (*self.now.get_untracked()).clone();
+        f(&mut b);
+        self.put(Some(Rc::new(b)));
+    }
+    pub fn change_tile(&self, k: u32, f: impl FnOnce(&mut Tile)) {
+        self.change(|b| if let Some(t) = b.tiles.iter_mut().find(|t| t.k == k) {
+            f(t);
+        });
+    }
+    pub fn home(&self) -> Owner {
+        self.home
+    }
+    /// Hasil terakhir satu kartu.
+    pub fn result(&self, k: u32) -> Option<Rc<Res>> {
+        self.cells.with_untracked(|l| l.iter().find(|c| c.k == k)?.state.with_untracked(|s| s.chart.as_ref().map(|c| c.res.clone())))
+    }
+    /// Kotak di tab yang terbuka.
+    pub fn here(&self) -> Vec<Tile> {
+        let at = self.tab.get_untracked();
+        self.now.with_untracked(|b| b.tiles.iter().filter(|t| at.is_none() || t.tab == at).cloned().collect())
+    }
+    fn start(&self) {
+        self.put(Some(self.saved.get_untracked()));
+        self.read_books();
+    }
+    /// Baca isi database yang dipakai kartunya, kalau belum.
+    pub fn read_books(&self) {
+        let me = *self;
+        let asks: Vec<Value> = self.now.with_untracked(|b| b.tiles.iter().filter_map(|t| t.card.as_ref().map(|c| c.ask.clone())).collect());
+        self.home.run(|| spawn(async move {
+            for ask in asks {
+                if let Err(e) = me.book_for(&ask).await {
+                    return me.sh.failed(&e);
+                }
+            }
+        }));
+    }
+    pub async fn book_for(self, ask: &Value) -> Result<(), Fail> {
+        let db = db_of(ask);
+        let had = self.books.with_untracked(|b| b.get(&db).cloned());
+        let got = book_of(had.clone(), ask).await?;
+        if !had.is_some_and(|h| Rc::ptr_eq(&h, &got)) {
+            self.books.update(|b| _ = Rc::make_mut(b).insert(db, got));
+        }
+        Ok(())
+    }
+    /// Versi lama yang belum diubah.
+    fn looking(&self) -> bool {
+        self.old.with(|o| o.as_ref().is_some_and(|o| self.now.with(|b| body(b) == o.body)))
+    }
+    pub fn cancel(&self) {
+        let me = *self;
+        let go = move || match me.old.get_untracked() {
+            Some(o) => {
+                // Filter yang diubah selama melihat versi lama ikut dibawa kembali. Yang lain tetap seperti sebelumnya.
+                let (mut to, now) = (o.back.0.clone(), me.picked.get_untracked());
+                for id in me.params.get_untracked().iter().filter_map(|p| p["id"].as_str()) {
+                    if now.get(id) != o.start.get(id) {
+                        lay(&mut to, id, now.get(id).unwrap_or(&Value::Null));
+                    }
+                }
+                batch(|| {
+                    me.old.set(None);
+                    me.put(None);
+                    me.picked.set(to);
+                    me.tab.set(o.back.1.clone().filter(|t| me.saved.with_untracked(|b| b.tabs.iter().any(|x| x.id == *t))).or_else(|| me.saved.with_untracked(|b| b.tabs.first().map(|t| t.id.clone()))));
+                });
+            }
+            None if me.id.is_none() && !me.auto => me.sh.swap(Page::Home),
+            None => me.put(None),
+        };
+        if untracked(|| self.changed.get() && !self.looking()) {
+            self.sh.confirm("Discard changes?", "Your recent layout and settings changes will be lost.", "Discard changes", go);
+        } else {
+            go();
+        }
+    }
+    fn save(&self) {
+        let me = *self;
+        if self.busy.get_untracked() || !untracked(|| self.edit.get() || self.auto) {
+            return;
+        }
+        if self.id.is_some() {
+            if untracked(|| self.changed.get()) {
+                self.send(Value::Null);
+            }
+            return;
+        }
+        let (name, about) = self.now.with_untracked(|b| (b.name.clone(), b.description.clone()));
+        save_form(self.sh, "Save dashboard", Meta { what: "dashboard", name, about: about.filter(|_| !self.auto), folder: None }, move |m| me.send(m));
+    }
+    /// Simpan. meta: nama, keterangan, dan folder yang baru.
+    fn send(&self, meta: Value) {
+        let (me, now) = (*self, self.now.get_untracked());
+        let mut b = (*now).clone();
+        if let Some(m) = meta.as_object() {
+            b.name = m["name"].as_str().unwrap_or_default().into();
+            b.description = m["description"].as_str().map(String::from);
+            b.folder_id = m["folder_id"].as_i64();
+        } else if let Some(x) = self.item() {
+            // Dashboardnya bisa saja sudah dipindah sejak halaman ini dibuka.
+            b.folder_id = x.folder_id;
+        }
+        self.busy.set(true);
+        work(async move {
+            let mut out = body(&b);
+            let got = async {
+                if me.auto {
+                    out["folder_id"] = post::<Value>("/api/folders", json!({ "name": b.name, "parent_id": b.folder_id })).await?["id"].clone();
+                }
+                match me.id {
+                    Some(id) => put(format!("/api/boards/{id}"), out).await,
+                    None => post::<Value>("/api/boards", out).await,
+                }
+            }.await;
+            let here = me.home.is_live();
+            if here {
+                me.busy.set(false);
+            }
+            let id = match got {
+                Ok(v) => v["id"].as_i64().unwrap_or(0),
+                Err(e) => return me.sh.failed(&e),
+            };
+            me.sh.load_library();
+            if !here {
+                return;
+            }
+            if me.id.is_none() {
+                me.sh.swap(Page::Board(id, Rc::default()));
+                return me.sh.toast("Dashboard saved.", false, None);
+            }
+            // Pertanyaan yang baru dibuatkan mesin perlu dibaca nomornya.
+            if b.tiles.iter().any(|t| t.kind == "card" && t.card_id.is_none())
+                && let Ok(new) = get::<Board>(format!("/api/boards/{id}")).await {
+                b = opened(new);
+            }
+            let old = me.old.with_untracked(Option::is_some);
+            batch(|| {
+                me.saved.set(Rc::new(b));
+                me.old.set(None);
+                me.put(None);
+            });
+            me.sh.dialog.set(None);
+            me.sh.toast(if old { "Version restored." } else { "Changes saved." }, false, None);
+        });
+    }
+    /// Catatan dashboard ini di koleksi.
+    fn item(&self) -> Option<Item> {
+        let id = self.id?;
+        self.sh.library.with_untracked(|l| l.iter().flat_map(|l| l.iter()).find(|x| x.kind == "board" && x.id == id).cloned())
+    }
+    /// Lihat satu versi lama.
+    fn visit(&self, v: Value) {
+        let text = |k: &str| v[k].as_str().map(String::from);
+        let Ok(b) = serde_json::from_value::<Board>(json!({ "params": v["params"], "tiles": v["tiles"] })) else { return };
+        let was = self.saved.get_untracked();
+        let b = opened(Board { id: was.id, name: text("name").unwrap_or_default(), description: text("description"), folder_id: was.folder_id, ..b });
+        let (now, mut start) = (self.picked.get_untracked(), defaults(&b.params));
+        for id in b.params.iter().filter(|p| was.params.iter().any(|x| x["id"] == p["id"])).filter_map(|p| p["id"].as_str()) {
+            lay(&mut start, id, now.get(id).unwrap_or(&Value::Null));
+        }
+        let lost = v["lost"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+        let old = Old { at: text("at").unwrap_or_default(), lost, body: body(&b), back: (now, self.tab.get_untracked()), start: start.clone() };
+        batch(|| {
+            self.old.set(Some(Rc::new(old)));
+            self.picked.set(start);
+            self.put(Some(Rc::new(b)));
+        });
+        self.sh.dialog.set(None);
+        self.read_books();
+    }
+
+    // Menggeser kotak
+
+    fn column(&self) -> f64 {
+        (untracked(broad) + GAP) / COLS as f64
+    }
+    pub fn lift(&self, k: u32, size: bool) {
+        let base: Vec<Tile> = self.here().iter().map(slight).collect();
+        let Some(i) = base.iter().position(|t| t.k == k) else { return };
+        let (spot, base) = (place(&base, untracked(broad)).0[i], Rc::new(base));
+        self.sh.shut();
+        self.hold.set(Some(Rc::new(Hold { k, size, spot, from: self.down.get_untracked(), to: base.clone(), base, by: (0.0, 0.0), y: 0.0 })));
+    }
+    /// at: sejauh apa tetikusnya bergerak, dan tingginya di jendela. Kosong: hanya halamannya yang bergulir.
+    pub fn carry(&self, at: Option<(f64, f64, f64)>) {
+        let Some(h) = self.hold.get_untracked() else { return };
+        let ((x, y), high) = at.map_or((h.by, h.y), |a| ((a.0, a.1), a.2));
+        let (cols, rows) = ((x / self.column()).round() as i32, ((y + self.down.get_untracked() - h.from) / ROW).round() as i32);
+        let to = Rc::new(drag(&h.base, h.k, h.size, cols, rows));
+        self.hold.set(Some(Rc::new(Hold { by: (x, y), y: high, to, ..(*h).clone() })));
+    }
+    pub fn land(&self, keep: bool) {
+        let Some(h) = self.hold.get_untracked() else { return };
+        batch(|| {
+            self.hold.set(None);
+            if keep {
+                self.arrange(&h.to);
+            }
+        });
+    }
+    pub fn step(&self, k: u32, size: bool, x: i32, y: i32) {
+        self.arrange(&nudge(&self.here().iter().map(slight).collect::<Vec<_>>(), k, size, x, y));
+    }
+    fn arrange(&self, to: &[Tile]) {
+        self.change(|b| for t in &mut b.tiles {
+            if let Some(n) = to.iter().find(|n| n.k == t.k) {
+                (t.x, t.y, t.w, t.h) = (n.x, n.y, n.w, n.h);
+            }
+        });
+    }
+    /// Gulirkan halamannya sampai sebuah kotak terlihat.
+    pub fn show_tile(&self, k: u32) {
+        let me = *self;
+        self.home.run(|| set_timeout(Duration::from_millis(60), move || {
+            let here = me.here();
+            let Some(i) = here.iter().position(|t| t.k == k) else { return };
+            let (_, y, _, h) = place(&here, untracked(broad)).0[i];
+            let (down, tall) = (me.down.get_untracked(), me.tall.get_untracked());
+            if y < down || y + h + 90.0 > down + tall {
+                me.list.scroll_to(point(px(0.0), p((y + h / 2.0 - tall / 2.0).max(0.0))), true);
+            }
+        }));
+    }
+}
+/// Lebar tempat kotak-kotaknya.
+fn broad() -> f64 {
+    (window().width.0 as f64).min(WIDEST) - SIDE * 2.0
+}
+/// Halamannya cukup lebar untuk menggeser kotak.
+pub fn roomy() -> bool {
+    broad() >= NARROW
+}
+
+/// path: asal isinya. id kosong: ringkasan otomatis sebuah tabel, belum disimpan.
 pub fn board(sh: Shell, path: String, id: Option<i64>, from: Rc<Picked>) -> View {
     let got: Signal<Option<Result<Rc<Board>, Fail>>> = signal(None);
     let load = move || {
         let path = path.clone();
         got.set(None);
-        spawn(async move { got.set(Some(get::<Board>(path).await.map(|mut b| {
-            b.tabs = split(&mut b);
-            Rc::new(b)
-        }))) });
+        spawn(async move {
+            let read = get::<Value>(path).await.and_then(|mut v| {
+                // Ringkasan otomatis menyebut kolom waktunya sekali saja, untuk semua kartu.
+                if let (Some(when), Some(id)) = (v["when"].as_i64(), v["params"][0]["id"].as_str().map(String::from)) {
+                    for t in v["tiles"].as_array_mut().into_iter().flatten().filter(|t| t["kind"] == "card") {
+                        t["opts"]["maps"][&id] = json!({ "col": { "field": when } });
+                    }
+                }
+                serde_json::from_value::<Board>(v).map_err(|e| Fail { message: "This dashboard could not be read.".into(), detail: Some(e.to_string()), code: 0 })
+            });
+            got.set(Some(read.map(|b| Rc::new(opened(b)))));
+        });
     };
     load();
     view().flex_1().child(dynamic(move || match got.get() {
         None => loading(),
-        Some(Err(e)) => empty("alert", "This dashboard could not be opened", &e.message).child(button(Kind::Soft, "refresh", "Try again").mt(p(9.0)).on_press(load.clone())),
-        Some(Ok(b)) => show(sh, b, id, &from),
+        Some(Err(e)) if e.code == 404 => empty(if id.is_some() { "board" } else { "table" }, if id.is_some() { "Dashboard not found" } else { "Table not found" }, "It may have been deleted, or the address is wrong."),
+        Some(Err(e)) => {
+            let load = load.clone();
+            view().p(p(24.0)).child(problem(&e, Some(Box::new(load))))
+        }
+        Some(Ok(b)) => show(sh, (*b).clone(), id, id.is_none(), &from),
     }))
 }
-
-/// Isi filter saat dashboardnya baru dibuka.
-fn defaults(b: &Board) -> Picked {
-    b.params.iter().filter(|p| filled(&p["default"])).map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p["default"].clone())).collect()
+pub fn new_board(sh: Shell) -> View {
+    show(sh, Board { name: "New dashboard".into(), ..Board::default() }, None, false, &Picked::new())
 }
-fn show(sh: Shell, b: Rc<Board>, id: Option<i64>, from: &Picked) -> View {
-    let picked = signal(defaults(&b));
-    // Yang dibawa dari dashboard sebelumnya menggantikan nilai bawaan. Yang dibawa kosong berarti memang kosong.
-    picked.update(|m| from.iter().for_each(|(k, v)| _ = if filled(v) { m.insert(k.clone(), v.clone()) } else { m.remove(k) }));
-    // Dashboard yang dibuka lagi lewat tombol kembali memakai filter dan tab yang tadi.
-    let stay = sh.stay();
-    if let Some(m) = stay.borrow().picked.clone() {
-        picked.set(m);
-    }
-    let tab = signal(stay.borrow().tab.clone().filter(|t| b.tabs.iter().any(|x| x.id == *t)).or_else(|| b.tabs.first().map(|t| t.id.clone())));
-    let (kept, moved, down) = (stay.clone(), stay.clone(), stay.borrow().down);
+
+fn show(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> View {
+    let b = Bench::new(sh, b, id, auto, from);
+    let (kept, back) = (sh.stay(), sh.stay().borrow().down);
+    let moved = kept.clone();
     effect(move || {
         let mut s = kept.borrow_mut();
-        (s.picked, s.tab) = (Some(picked.get()), tab.get());
+        (s.picked, s.tab) = (Some(b.picked.get()), b.tab.get());
     });
-    let tick = signal(0u32);
-    let every = signal(0u64);
-    let cells: Rc<Vec<Cell>> = Rc::new(b.tiles.iter().map(|t| Cell { tile: Rc::new(t.clone()), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), turn: signal(0), ran: Rc::default() }).collect());
-    let (all, params) = (cells.clone(), b.clone());
+    sh.guard.set(Some(Rc::new(move || b.changed.get() && !b.looking())));
+    cleanup(move || sh.full.set(false));
+    on_key_with("mod+s", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| if b.edit.get_untracked() && sh.dialog.with_untracked(Option::is_none) {
+        b.save();
+    });
+    on_key("escape", move |_| if b.hold.with_untracked(Option::is_some) { b.land(false) } else { sh.full.set(false) });
     effect(move || {
         // Kartu di tab lain baru dihitung saat tabnya dibuka.
-        let at = tab.get();
-        refresh(all.iter().filter(|c| at.is_none() || c.tile.tab == at), tick.get(), &params.params, &picked.get());
+        let (at, all, params, picked) = (b.tab.get(), b.cells.get(), b.params.get(), b.picked.get());
+        refresh(b.home, all.iter().filter(|c| at.is_none() || c.tile.with(|t| t.tab == at)), b.tick.get(), &params, &picked);
     });
     effect(move || {
-        if every.get() > 0 {
-            set_interval(std::time::Duration::from_secs(every.get() * 60), move || tick.update(|n| *n += 1));
+        if b.every.get() > 0 {
+            set_interval(Duration::from_secs(b.every.get() * 60), move || b.tick.update(|n| *n += 1));
         }
     });
-    let page = {
-        let (b, cells) = (b.clone(), cells.clone());
-        dynamic(move || {
-            let at = tab.get();
-            let here: Vec<Cell> = cells.iter().filter(|c| at.is_none() || c.tile.tab == at).cloned().collect();
-            if here.is_empty() {
-                return empty("board", if b.tabs.is_empty() { "This dashboard is empty" } else { "This tab is empty" }, "Press Edit to start adding cards.");
+    let related = computed(move || b.params.with(|p| p.iter().any(|p| !p["by"].is_null())));
+    effect(move || if related.get() {
+        b.read_books();
+    });
+    prune(b);
+    // Halaman ikut bergulir kalau kotaknya didekatkan ke tepinya.
+    let held = computed(move || b.hold.with(Option::is_some));
+    effect(move || if held.get() {
+        set_interval(Duration::from_millis(16), move || {
+            let (Some(h), low) = (b.hold.get_untracked(), untracked(|| window().height.0 as f64)) else { return };
+            let by = if h.y == 0.0 { 0.0 } else if h.y > low - 56.0 { 12.0 } else if h.y < low - b.tall.get_untracked() + 40.0 { -12.0 } else { 0.0 };
+            if by != 0.0 {
+                b.list.scroll_by(point(px(0.0), p(by)));
             }
-            let tiles: Vec<Tile> = here.iter().map(|c| (*c.tile).clone()).collect();
-            let spots = computed(move || place(&tiles, (window().width.0 as f64).min(1680.0) - SIDE * 2.0));
-            view().w(move || p(window().width.0 as f64 - SIDE * 2.0)).max_w(p(1680.0 - SIDE * 2.0)).h(move || p(spots.with(|s| s.1)))
-                .children(here.iter().enumerate().map(|(i, c)| {
-                    let at = computed(move || spots.with(|s| s.0[i]));
-                    view().absolute().left(move || p(at.get().0)).top(move || p(at.get().1)).w(move || p(at.get().2)).h(move || p(at.get().3)).child(tile(sh, c.clone(), at, b.clone(), picked, id))
+        });
+    });
+    let (list, first) = (b.list, Slot::new(true));
+    let about = computed(move || b.now.with(|b| b.description.clone().filter(|d| !d.is_empty())));
+    let old = move || b.old.with(Option::is_some);
+    let scrolls = scroll().element_ref(&list).flex_1().on_scroll(move |e: &ScrollEvent| {
+        sh.hint.set(None);
+        let down = e.offset.y.0 as f64;
+        moved.borrow_mut().down = down;
+        b.down.set(down);
+        b.carry(None);
+    }).on_layout(move |r: &Bounds<Points>| b.tall.set(r.size.height.0 as f64)).child(
+        view().on_layout(move |_: &Bounds<Points>| if first.replace(false) && back > 0.0 {
+            list.scroll_to(point(px(0.0), p(back)), false);
+        }).w_full().px(p(SIDE)).pb(p(70.0)).items_center().pt(move || p(if about.with(Option::is_some) && !old() { 0.0 } else { 8.0 }))
+            .child(view().w(move || p(broad()))
+                .child(dynamic(move || {
+                    let o = b.old.get()?;
+                    let lost = match &o.lost[..] {
+                        [] => String::new(),
+                        l => format!(" {} {} deleted, so {} can't come back.", if l.len() > 3 { format!("{} cards", l.len()) } else { both(&l.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>()) }, if l.len() > 1 { "were" } else { "was" }, if l.len() > 1 { "they" } else { "it" }),
+                    };
+                    Some(old_bar(&o.at, &lost, move || b.cancel()).mb(p(12.0)))
                 }))
-        })
+                .child(dynamic(move || Some(say(about.get()?, 450, 14.0, 21.0).text_color(INK2).max_w(p(640.0)).mt(p(if untracked(old) { 0.0 } else { -6.0 })).mb(p(14.0)))))
+                .child(when(move || b.edit.get(), move || toolbar(b)))
+                .child(cards(b))),
+    );
+    view().flex_1().child(head(b)).child(scrolls)
+}
+
+/// Kotak-kotaknya.
+fn cards(b: Bench) -> View {
+    let here = computed(move || {
+        let (at, edit) = (b.tab.get(), b.edit.get());
+        b.cells.get().iter().filter(|c| at.is_none() || c.tile.with(|t| t.tab == at)).map(|c| (c.clone(), edit)).collect::<Vec<_>>()
+    });
+    let spots = computed(move || {
+        let tiles: Vec<Tile> = match b.hold.get() {
+            Some(h) => h.to.to_vec(),
+            None => here.get().iter().map(|(c, _)| c.tile.with(|t| slight(t))).collect(),
+        };
+        let (spots, tall) = place(&tiles, broad());
+        (tiles.iter().map(|t| t.k).zip(spots).collect::<HashMap<u32, Spot>>(), tall)
+    });
+    let of = move |k: u32| spots.with(|s| s.0.get(&k).copied().unwrap_or_default());
+    let none = computed(move || here.with(Vec::is_empty));
+    let ghost = move || {
+        let at = move || b.hold.with(|h| h.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |h| of(h.k)));
+        view().absolute().left(move || p(at().0)).top(move || p(at().1)).w(move || p(at().2)).h(move || p(at().3)).rounded(p(12.0)).bg(fade(LINK, 0.17, 0.17))
     };
-    let note = b.description.clone().unwrap_or_default();
-    let (me, first) = (element_ref(), std::cell::Cell::new(true));
-    let list = me.clone();
-    view().flex_1()
-        .child(head(sh, b.clone(), id, cells.clone(), picked, tick, every, tab))
-        .child(scroll().element_ref(&me).flex_1().on_scroll(move |e: &ScrollEvent| {
-            sh.hint.set(None);
-            moved.borrow_mut().down = e.offset.y.0 as f64;
-        }).child(
-            view().on_layout(move |_: &Bounds<Points>| if first.replace(false) && down > 0.0 {
-                list.scroll_to(point(px(0.0), p(down)), false);
-            }).w_full().px(p(SIDE)).pb(p(70.0)).items_center()
-                .pt(p(if note.is_empty() { 8.0 } else { 0.0 }))
-                .when(!note.is_empty(), |v| v.child(view().w(move || p((window().width.0 as f64).min(1680.0) - SIDE * 2.0)).child(say(note, 450, 14.0, 21.0).text_color(INK2)).mt(p(-6.0)).mb(p(14.0))))
-                .child(page),
-        ))
+    view().child(dynamic(move || none.get().then(|| {
+        let note = if b.edit.get() { "Add cards from saved questions, headings, or notes with the buttons above." } else { "Press Edit to start adding cards." };
+        empty("board", if b.tab.with(Option::is_none) { "This dashboard is empty" } else { "This tab is empty" }, note)
+    })))
+        .child(view().h(move || p(if none.get() { 0.0 } else { spots.with(|s| s.1) + if b.edit.get() { ROW * 2.0 } else { 0.0 } }))
+            .child(when(move || b.hold.with(Option::is_some), ghost))
+            .child(each(here, |x| (x.0.k, x.1), move |x, _| {
+                let (c, edit) = x.get_untracked();
+                let k = c.k;
+                let lifted = computed(move || b.hold.with(|h| h.as_ref().is_some_and(|h| h.k == k)));
+                let at = computed(move || match b.hold.get().filter(|h| h.k == k && !h.size) {
+                    Some(h) => (h.spot.0 + h.by.0, h.spot.1 + h.by.1 + b.down.get() - h.from, h.spot.2, h.spot.3),
+                    None => of(k),
+                });
+                let size = computed(move || {
+                    let s = at.get();
+                    (s.2, s.3)
+                });
+                view().absolute().left(move || p(at.get().0)).top(move || p(at.get().1)).w(move || p(at.get().2)).h(move || p(at.get().3))
+                    .z_index(move || if lifted.get() { 5 } else { 0 }).opacity(move || if lifted.get() { 0.94f32 } else { 1.0 })
+                    .child(when(move || lifted.get(), || view().absolute().inset(p(0.0)).rounded(p(12.0)).shadow(float())))
+                    .child(tile(b, c, size, edit))
+                    .when(edit, |v| v.child(when(roomy, move || grab(b, k, true, row().absolute().right(p(2.0)).bottom(p(2.0)).w(p(22.0)).h(p(22.0)).justify_center().rounded(p(5.0)).text_color(INK3).hover(|s| s.text_color(LINK)).tooltip(hint("Drag to resize")).child(icon("grip", 12.0))))))
+            })))
+}
+
+/// Pilihan filter yang tidak cocok lagi dilepas begitu filter yang menyempitkannya diganti. Yang dibawa saat dashboard dibuka dibiarkan.
+fn prune(b: Bench) {
+    let last: RefCell<Option<HashMap<String, Rc<Within>>>> = RefCell::default();
+    effect(move || {
+        let now = b.within.get();
+        if b.books.with(|s| s.is_empty()) {
+            return;
+        }
+        let Some(was) = last.replace(Some(now.clone())) else { return };
+        let picked = b.picked.get_untracked();
+        for x in b.params.get_untracked() {
+            let id = x["id"].as_str().unwrap_or_default().to_string();
+            let (Some(w), Some(v), Some(field)) = (now.get(&id).cloned(), picked.get(&id).cloned().filter(|v| v["op"] == "="), x["field"].as_i64()) else { continue };
+            if was.get(&id).is_some_and(|o| o.from == w.from) {
+                continue;
+            }
+            let mut from = w.from.clone();
+            let only = json!({ "col": from["col"], "op": "=", "args": v["args"] });
+            from["filters"].as_array_mut().into_iter().for_each(|l| l.push(only.clone()));
+            let name = x["name"].as_str().unwrap_or_default().to_string();
+            spawn(async move {
+                let Ok((have, false)) = load_values(field, "", Some(&from)).await else { return };
+                // Database yang tidak membedakan huruf besar bisa menjawab dengan tulisan yang sedikit lain dari pilihannya.
+                let low = |v: &Value| v.as_str().map_or_else(|| v.to_string(), String::from).to_lowercase();
+                let (stay, gone): (Vec<Value>, Vec<Value>) = v["args"].as_array().cloned().unwrap_or_default().into_iter().partition(|a| have.iter().any(|h| low(h) == low(a)));
+                // Jawabannya bisa datang setelah pilihannya diganti lagi.
+                if gone.is_empty() || b.picked.with_untracked(|m| m.get(&id) != Some(&v)) || b.within.with_untracked(|m| m.get(&id) != Some(&w)) {
+                    return;
+                }
+                let next = if stay.is_empty() { Value::Null } else { json!({ "op": "=", "args": stay }) };
+                b.picked.update(|m| lay(m, &id, &next));
+                let names = both(&w.names);
+                b.sh.toast(match &gone[..] {
+                    [one] => format!("Removed \"{}\" from {name} because it doesn't match {names}.", one.as_str().map_or_else(|| one.to_string(), String::from)),
+                    l => format!("Removed {} choices from {name} that don't match {names}.", l.len()),
+                }, false, None);
+            });
+        }
+    });
 }
 
 /// Jalankan lagi semua kartu yang permintaannya berubah. Hasil terakhir tetap tampil selama menunggu.
-fn refresh<'a>(cells: impl Iterator<Item = &'a Cell>, tick: u32, params: &[Value], picked: &Picked) {
+/// Permintaannya milik halaman, bukan milik perubahan yang memicunya, supaya perubahan berikutnya tidak memutus yang masih berjalan.
+fn refresh<'a>(home: Owner, cells: impl Iterator<Item = &'a Cell>, tick: u32, params: &[Value], picked: &Picked) {
     let mut waiting = Vec::new();
     for c in cells {
-        let Some(card) = c.tile.card.as_ref().filter(|c| !c.trashed) else { continue };
-        let (body, missed) = asked(&c.tile, params, picked);
+        let t = c.tile.get();
+        let Some(card) = t.card.clone().filter(|c| !c.trashed) else { continue };
+        let (body, missed) = asked(&t, params, picked);
+        let other = c.state.with_untracked(|s| s.missed != missed);
         // Filter yang tidak berpengaruh ke kartu ini tidak membuatnya dihitung lagi.
         let now = Some((tick, body.clone()));
         if *c.ran.borrow() == now {
-            c.state.update(|s| s.missed = missed);
+            if other {
+                c.state.update(|s| s.missed = missed);
+            }
             continue;
         }
         *c.ran.borrow_mut() = now;
-        let turn = untracked(|| c.turn.get()) + 1;
+        let turn = c.turn.get_untracked() + 1;
         c.turn.set(turn);
-        let fresh = untracked(|| c.state.with(|s| s.chart.is_none()));
+        let fresh = c.state.with_untracked(|s| s.chart.is_none());
         c.state.update(|s| {
             s.busy = true;
             s.missed = missed;
         });
+        let name: Rc<str> = card.id.map_or(format!("t{}", c.k), |id| id.to_string()).into();
+        let card = Rc::new(card);
         if fresh {
-            waiting.push((c.clone(), body.clone(), turn));
+            waiting.push((c.clone(), card.clone(), name.clone(), body.clone(), turn));
         }
-        let (cell, name) = (c.clone(), card.id.map_or(format!("t{}", c.tile.id), |id| id.to_string()));
-        spawn(async move {
+        let cell = c.clone();
+        home.run(|| spawn(async move {
             let got = run(body).await;
             if cell.turn.get_untracked() != turn {
                 return;
@@ -207,133 +688,223 @@ fn refresh<'a>(cells: impl Iterator<Item = &'a Cell>, tick: u32, params: &[Value
                 s.busy = false;
                 match got {
                     Ok(res) => {
-                        s.chart = cell.tile.card.as_ref().map(|card| Rc::new(chart(Rc::new(res), card, &name)));
+                        s.chart = Some(Rc::new(chart(Rc::new(res), &card, &name)));
                         (s.at, s.error) = (None, None);
                     }
                     Err(e) => s.error = Some(e),
                 }
             });
-        });
+        }));
     }
     if waiting.is_empty() {
         return;
     }
     // Hasil terakhir langsung tampil. Hitungan barunya tetap jalan dan menggantikannya.
-    spawn(async move {
-        let got = last(waiting.iter().map(|w| w.1.clone()).collect()).await;
-        for ((cell, _, turn), had) in waiting.into_iter().zip(got) {
-            let (Some(had), Some(card)) = (had, &cell.tile.card) else { continue };
-            if cell.turn.get_untracked() == turn && cell.state.with(|s| s.chart.is_none()) {
-                let name = card.id.map_or(format!("t{}", cell.tile.id), |id| id.to_string());
-                let made = Rc::new(chart(Rc::new(had.res), card, &name));
+    home.run(|| spawn(async move {
+        let got = last(waiting.iter().map(|w| w.3.clone()).collect()).await;
+        for ((cell, card, name, _, turn), had) in waiting.into_iter().zip(got) {
+            let Some(had) = had else { continue };
+            if cell.turn.get_untracked() == turn && cell.state.with_untracked(|s| s.chart.is_none()) {
+                let made = Rc::new(chart(Rc::new(had.res), &card, &name));
                 cell.state.update(|s| (s.chart, s.at) = (Some(made), Some(had.at)));
             }
         }
-    });
+    }));
 }
 
-fn head(sh: Shell, b: Rc<Board>, id: Option<i64>, cells: Rc<Vec<Cell>>, picked: Signal<Picked>, tick: Signal<u32>, every: Signal<u64>, tab: Signal<Option<String>>) -> View {
-    let star = move || id.is_some_and(|id| sh.starred("board", id));
-    let web = move || sh.web(&id.map_or("/".into(), |id| format!("/dashboard/{id}")));
-    let more = move |e: &PressEvent| {
-        let pace = |n: u64, name: &str| choice(name, every.get_untracked() == n, move || every.set(n));
-        sh.menu_under(e, 34.0, 34.0, true, vec![
-            Row::Title("Auto-refresh".into()), pace(0, "Off"), pace(1, "Every minute"), pace(5, "Every 5 minutes"), pace(15, "Every 15 minutes"), pace(60, "Every hour"),
-            Row::Line,
-            item("link", "Open in browser", web),
-        ]);
+fn head(b: Bench) -> View {
+    let (sh, name) = (b.sh, move || b.now.with(|b| b.name.clone()));
+    let title = move || match b.edit.get() {
+        true => rename(name, "Untitled", (700, 23.0, 28.75), move |t| b.change(|b| b.name = t)).ml(p(-9.0)).into_element(),
+        false => say(move || SharedString::from(name()), 700, 23.0, 28.75).letter_spacing(p(-0.46)).truncate().flex_shrink(1.0).role(AccessibilityRole::Header).into_element(),
     };
-    let chips: Vec<View> = b.params.iter().map(|x| filter(sh, x.clone(), picked, b.clone())).collect();
-    let (any, plain) = (!chips.is_empty(), defaults(&b));
-    let back = plain.clone();
-    row().flex_wrap().px(p(SIDE)).pt(move || p(if slim() { 14.0 } else { 22.0 })).pb(p(8.0)).gap(p(8.0)).flex_none().bg(PAGE).w_full().max_w(p(1680.0)).self_center()
-        .child(row().flex_grow(1.0).flex_shrink(1.0).basis(move || p(if slim() { window().width.0 as f64 - SIDE * 2.0 } else { 0.0 })).min_w(p(0.0)).gap(p(10.0)).child(say(b.name.clone(), 700, 23.0, 28.75).letter_spacing(p(-0.46)).truncate().flex_shrink(1.0).role(AccessibilityRole::Header)).child(progress(cells)))
-        .child(row().flex_wrap().gap(p(8.0)).children(chips).child(when(move || picked.with(|m| *m != plain), move || {
-            let back = back.clone();
-            link("", "Reset", move || picked.set(back.clone()))
-        })))
+    let chips = move || {
+        let edit = b.edit.get();
+        b.params.get().into_iter().map(|x| chip(b, x, edit)).collect::<Vec<View>>()
+    };
+    let plain = computed(move || b.params.with(|p| defaults(p)));
+    let any = computed(move || b.params.with(|p| !p.is_empty()));
+    row().flex_wrap().px(p(SIDE)).pt(move || p(if slim() { 14.0 } else { 22.0 })).pb(p(8.0)).gap(p(8.0)).flex_none().bg(PAGE).w_full().max_w(p(WIDEST)).self_center()
+        .child(row().flex_grow(1.0).flex_shrink(1.0).basis(move || p(if slim() { window().width.0 as f64 - SIDE * 2.0 } else { 0.0 })).min_w(p(0.0)).gap(p(10.0)).child(dynamic(title)).child(progress(b)))
+        .child(row().flex_wrap().gap(p(8.0)).child(dynamic(chips)).child(when(move || !b.edit.get() && b.picked.with(|m| plain.with(|p| m != p)), move || link("", "Reset", move || b.picked.set(plain.get_untracked())))))
         .child(row().gap(p(4.0)).flex_none()
-            .when(any, |v| v.child(when(move || !slim(), || view().w(p(1.0)).h(p(20.0)).mx(p(6.0)).bg(LINE))))
-            .child(tool("Refresh all", 34.0, icon("refresh", 16.0)).on_press(move || tick.update(|n| *n += 1)))
-            .when_some(id, |v, id| v.child(dynamic(move || {
-                let on = star();
-                let mark = if on { icon_full("star", 16.0).text_color(KUNYIT) } else { icon("star", 16.0) };
-                tool(if on { "Remove star" } else { "Star" }, 34.0, mark).w(p(44.0)).on_press(move || sh.star("board", id))
-            })))
-            .child(dynamic(move || {
-                let on = sh.full.get();
-                tool(if on { "Exit full screen" } else { "Full screen" }, 34.0, icon(if on { "shrink" } else { "expand" }, 16.0)).on_press(move || sh.full.set(!on))
-            }))
-            .when(id.is_some(), |v| v.child(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))).child(button(Kind::Soft, "pencil", "Edit").ml(p(4.0)).on_press(web))))
-        .when(!b.tabs.is_empty(), |v| v.child(tabs(&b.tabs, tab)))
+            .child(when(move || any.get() && !slim(), || view().w(p(1.0)).h(p(20.0)).mx(p(6.0)).bg(LINE)))
+            .child(dynamic(move || if b.edit.get() { editing(b) } else { viewing(b, sh) })))
+        .child(dynamic(move || b.now.with(|b| !b.tabs.is_empty()).then(|| tabs(b))))
 }
-
-fn tabs(all: &[Tab], at: Signal<Option<String>>) -> View {
-    let one = |t: &Tab| {
-        let id = Some(t.id.clone());
-        let (mine, to) = (id.clone(), id);
-        let on = move || at.with(|a| *a == mine);
-        let (a, b) = (on.clone(), on);
-        view().flex_none().h(p(38.0)).border_b(p(2.0)).border_b_color(move || if a() { ACTION } else { fade(PAGE, 0.0, 0.0) }).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(t.text.clone())
-            .text_color(move || if b() { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || at.set(to.clone()))
-            .child(row().h(p(36.0)).px(p(12.0)).max_w(p(280.0)).child(say(t.text.clone(), 600, 14.0, 21.0).truncate()))
+fn editing(b: Bench) -> Vec<View> {
+    let old = b.old.with(Option::is_some);
+    let ready = move || b.id.is_none() || b.changed.get();
+    let mut out = Vec::new();
+    if !old {
+        out.push(button(Kind::Bare, "", "Cancel").on_press(move || b.cancel()));
+    }
+    out.push(wait(button(Kind::Main, "save", if old { "Restore" } else { "Save" }), move || ready() && !b.busy.get()).on_press(move || b.save()));
+    out
+}
+fn viewing(b: Bench, sh: Shell) -> Vec<View> {
+    let again = tool("Refresh all", 34.0, icon("refresh", 16.0)).on_press(move || b.tick.update(|n| *n += 1));
+    let edit = button(Kind::Soft, "pencil", "Edit").ml(p(4.0)).on_press(move || b.start());
+    let Some(id) = b.id else {
+        return vec![again, edit, button(Kind::Main, "save", "Save dashboard").ml(p(4.0)).on_press(move || b.save())];
     };
-    view().w_full().border_b(p(1.0)).border_b_color(LINE).child(scroll().horizontal().child(row().gap(p(4.0)).mb(p(-1.0)).children(all.iter().map(one))))
+    let star = view().child(dynamic(move || {
+        let on = sh.starred("board", id);
+        let mark = if on { icon_full("star", 16.0).text_color(KUNYIT) } else { icon("star", 16.0) };
+        tool(if on { "Remove star" } else { "Star" }, 34.0, mark).w(p(44.0)).on_press(move || sh.star("board", id))
+    }));
+    let full = view().child(dynamic(move || {
+        let on = sh.full.get();
+        tool(if on { "Exit full screen" } else { "Full screen" }, 34.0, icon(if on { "shrink" } else { "expand" }, 16.0)).on_press(move || sh.full.set(!on))
+    }));
+    vec![again, star, full, tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, more(b, id))), edit]
 }
-
-/// Tanda bahwa ada kartu yang sedang diperbarui atau yang gagal.
-fn progress(cells: Rc<Vec<Cell>>) -> AnyElement {
-    let now = computed(move || {
-        let (mut busy, mut bad, mut kept, mut old) = (0, 0, false, None::<String>);
-        for c in cells.iter() {
-            c.state.with(|s| {
-                if s.busy && s.chart.is_some() {
-                    busy += 1;
-                    old = old.take().into_iter().chain(s.at.clone()).min();
-                }
-                if !s.busy && s.error.is_some() {
-                    bad += 1;
-                    kept |= s.chart.is_some();
+fn more(b: Bench, id: i64) -> Vec<Row> {
+    let sh = b.sh;
+    let pace = |n: u64, name: &str| choice(name, b.every.get_untracked() == n, move || b.every.set(n));
+    vec![
+        Row::Title("Auto-refresh".into()), pace(0, "Off"), pace(1, "Every minute"), pace(5, "Every 5 minutes"), pace(15, "Every 15 minutes"), pace(60, "Every hour"),
+        Row::Line,
+        item("pencil", "Edit details", move || {
+            let s = b.saved.get_untracked();
+            let folder = b.item().map_or(s.folder_id, |x| x.folder_id);
+            save_form(sh, "Name and description", Meta { what: "dashboard", name: s.name.clone(), about: s.description.clone(), folder: Some(folder) }, move |m| b.send(m));
+        }),
+        item("copy", "Duplicate", move || {
+            let mut copy = body(&b.saved.get_untracked());
+            copy["name"] = format!("{} (copy)", copy["name"].as_str().unwrap_or_default()).into();
+            copy["folder_id"] = b.item().map_or(copy["folder_id"].clone(), |x| x.folder_id.into());
+            work(async move {
+                match post::<Value>("/api/boards", copy).await {
+                    Ok(v) => {
+                        sh.load_library();
+                        sh.go(Page::Board(v["id"].as_i64().unwrap_or(0), Rc::default()));
+                        sh.toast("Copy created.", false, None);
+                    }
+                    Err(e) => sh.failed(&e),
                 }
             });
+        }),
+        item("folder", "Move", move || if let Some(x) = b.item() {
+            sh.move_to(&x);
+        }),
+        item("history", "Version history", move || history(sh, "board", id, move |v| b.visit(v))),
+        item("link", "Open in browser", move || sh.web(&format!("/dashboard/{id}"))),
+        Row::Line,
+        risky("trash", "Move to trash", move || if let Some(x) = b.item() {
+            sh.trash(&x, move || sh.swap(Page::Folder(None)));
+        }),
+    ]
+}
+
+/// Keadaan semua kartu di tab yang terbuka: nama, sedang dihitung, dan kegagalannya.
+struct Note {
+    k: u32,
+    name: String,
+    busy: bool,
+    had: bool,
+    at: Option<String>,
+    error: Option<String>,
+}
+fn notes(b: Bench) -> Vec<Note> {
+    let at = b.tab.get();
+    let mut all: Vec<(i32, i32, Note)> = b.cells.get().iter().filter_map(|c| {
+        let t = c.tile.get();
+        let card = t.card.as_ref().filter(|c| !c.trashed && (at.is_none() || t.tab == at))?;
+        let name = t.opts["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&card.name).to_string();
+        Some((t.y, t.x, c.state.with(|s| Note { k: c.k, name, busy: s.busy, had: s.chart.is_some(), at: s.at.clone(), error: s.error.as_ref().filter(|_| !s.busy).map(|e| e.message.clone()) })))
+    }).collect();
+    all.sort_by_key(|x| (x.0, x.1));
+    all.into_iter().map(|x| x.2).collect()
+}
+/// Tanda bahwa ada kartu yang sedang diperbarui atau yang gagal. Rinciannya terbuka saat diklik.
+fn progress(b: Bench) -> AnyElement {
+    let now = computed(move || {
+        let all = notes(b);
+        let busy: Vec<&Note> = all.iter().filter(|n| n.busy).collect();
+        let bad: Vec<&Note> = all.iter().filter(|n| n.error.is_some()).collect();
+        if busy.is_empty() && !bad.is_empty() {
+            return Some((false, format!("{} could not be {}", count(bad.len() as i64, "card"), if bad.iter().any(|n| n.had) { "updated" } else { "loaded" })));
         }
-        let age = old.map(|t| ago(&t)).filter(|a| !a.is_empty() && a != "just now");
-        match (busy, bad) {
-            (0, 0) => None,
-            (0, n) => Some((false, format!("{} could not be {}", count(n, "card"), if kept { "updated" } else { "loaded" }))),
-            _ => Some((true, age.map_or("Updating".into(), |a| format!("Updating results from {a}")))),
+        // Kartu yang belum punya isi sudah menampilkan tanda memuatnya sendiri.
+        if !busy.iter().any(|n| n.had) {
+            return None;
         }
+        let age = busy.iter().filter_map(|n| n.at.as_ref()).min().map(|t| ago(t)).filter(|a| !a.is_empty() && a != "just now");
+        Some((true, age.map_or("Updating".into(), |a| format!("Updating results from {a}"))))
     });
     // Yang selesai dengan cepat tidak perlu disebut.
     let late = signal(false);
     effect(move || {
         late.set(false);
-        if now.with(|n| n.is_some()) {
-            set_timeout(std::time::Duration::from_millis(400), move || late.set(true));
+        if now.with(Option::is_some) {
+            set_timeout(Duration::from_millis(400), move || late.set(true));
         }
     });
     dynamic(move || {
         let (busy, t) = now.get().filter(|_| late.get())?;
-        Some(row().h(p(28.0)).px(p(8.0)).gap(p(7.0)).flex_none().text_color(if busy { INK2 } else { WARN }).child(if busy { spinner(12.0).into_element() } else { icon("alert", 14.0).into_element() }).child(say(t, 550, 12.5, 18.75)))
+        let me = element_ref();
+        Some(row().element_ref(&me).h(p(28.0)).px(p(8.0)).gap(p(7.0)).flex_none().rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(t.clone()).text_color(if busy { INK2 } else { WARN })
+            .on_press(move || b.sh.panel_by(&me, 330.0, move || view().p(p(5.0)).child(dynamic(move || listed(b)))))
+            .child(if busy { spinner(12.0).into_element() } else { icon("alert", 14.0).into_element() }).child(say(t, 550, 12.5, 18.75)))
     })
 }
-
-const UNITS: [(&str, &str); 6] = [("", "Card default"), ("day", "Day"), ("week", "Week"), ("month", "Month"), ("quarter", "Quarter"), ("year", "Year")];
-
-/// Satu saringan dashboard. home: kartu-kartunya, untuk mencari kolom asal pilihannya.
-fn filter(sh: Shell, x: Value, picked: Signal<Picked>, home: Rc<Board>) -> View {
-    let (id, kind) = (x["id"].as_str().unwrap_or_default().to_string(), x["type"].as_str().unwrap_or_default().to_string());
-    let now = {
-        let id = id.clone();
-        computed(move || picked.with(|m| m.get(&id).cloned().unwrap_or_default()))
+fn listed(b: Bench) -> Vec<AnyElement> {
+    let all = notes(b);
+    let title = |t: &'static str, warn: bool| row().h(p(31.0)).px(p(10.0)).child(say(t, 650, 12.0, 18.0).text_color(if warn { WARN } else { INK2 })).into_element();
+    let why = |t: String| say(t, 450, 12.5, 18.75).text_color(INK2).px(p(10.0)).pb(p(8.0)).into_element();
+    let one = |n: &Note| {
+        let (k, tip) = (n.k, n.at.as_ref().map_or(if n.had { String::new() } else { "No results yet".into() }, |t| ago(t)));
+        tap("", n.name.clone(), None, move || {
+            b.sh.shut();
+            b.show_tile(k);
+        }).child(say(tip, 500, 12.0, 18.0).text_color(INK3).flex_none()).into_element()
     };
-    let put: Rc<dyn Fn(Value)> = Rc::new(move |v| picked.update(|m| if filled(&v) { _ = m.insert(id.clone(), v) } else { _ = m.remove(&id) }));
-    let (unit, numeric, save) = (kind == "unit", kind == "number", put.clone());
+    let (busy, bad): (Vec<&Note>, Vec<&Note>) = (all.iter().filter(|n| n.busy).collect(), all.iter().filter(|n| n.error.is_some()).collect());
+    let mut out = Vec::new();
+    if !busy.is_empty() {
+        out.push(title("Updating now", false));
+        out.extend(busy.iter().map(|n| one(n)));
+    }
+    if !bad.is_empty() {
+        out.push(title("Could not update", true));
+        let mut told: Vec<&String> = Vec::new();
+        for m in bad.iter().filter_map(|n| n.error.as_ref()) {
+            if !told.contains(&m) {
+                told.push(m);
+                out.push(why(m.clone()));
+                out.extend(bad.iter().filter(|n| n.error.as_ref() == Some(m)).map(|n| one(n)));
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(say("All cards are up to date.", 450, 13.0, 19.5).text_color(INK2).p(p(10.0)).into_element());
+    }
+    out
+}
+
+pub const UNITS: [(&str, &str); 6] = [("", "Card default"), ("day", "Day"), ("week", "Week"), ("month", "Month"), ("quarter", "Quarter"), ("year", "Year")];
+
+/// Satu saringan dashboard.
+fn chip(b: Bench, x: Value, edit: bool) -> View {
+    let id = x["id"].as_str().unwrap_or_default().to_string();
+    let (mine, set) = (id.clone(), id.clone());
+    let now = computed(move || b.picked.with(|m| m.get(&mine).cloned().unwrap_or_default()));
+    let put: Rc<dyn Fn(Value)> = Rc::new(move |v| b.picked.update(|m| lay(m, &set, &v)));
+    let clear = put.clone();
+    let shown = value_chip(b, &x, (x["name"].as_str().unwrap_or_default().to_string(), true), now, put, move || clear(Value::Null));
+    shown.when(edit, |v| v.child(tool("Edit filter", 26.0, icon("sliders", 13.0)).mr(p(3.0)).on_press(move || gear(b, id.clone()))))
+}
+/// Isian untuk satu saringan, dengan penyunting yang sesuai jenisnya. calm: tanpa bingkai.
+pub fn value_chip(b: Bench, x: &Value, (name, calm): (String, bool), now: Memo<Value>, save: Rc<dyn Fn(Value)>, clear: impl Fn() + 'static) -> View {
+    let (sh, x) = (b.sh, Rc::new(x.clone()));
+    let kind = x["type"].as_str().unwrap_or_default().to_string();
+    let (unit, numeric) = (kind == "unit", kind == "number");
     let told = move |v: &Value| match v.as_str() {
         Some(u) => UNITS.iter().find(|x| x.0 == u).map_or(u.into(), |x| x.1.to_lowercase()),
         None => cond_text(v["op"].as_str().unwrap_or_default(), v["args"].as_array().map_or(&[], Vec::as_slice), numeric),
     };
-    param(x["name"].as_str().unwrap_or_default().to_string(), true, now, told, move |me| {
+    param(name, calm, now, told, move |me| {
         let was = now.get_untracked();
         if unit {
             let one = |(k, l): (&'static str, &str)| {
@@ -342,353 +913,44 @@ fn filter(sh: Shell, x: Value, picked: Signal<Picked>, home: Rc<Board>) -> View 
             };
             return sh.menu_by(&me, UNITS.map(one).into());
         }
-        let (save, home, kind, field) = (save.clone(), home.clone(), kind.clone(), x["field"].as_i64());
+        let save = save.clone();
         let apply: Rc<dyn Fn(Value)> = Rc::new(move |v| {
             sh.shut();
             save(v);
         });
-        // Kolomnya baru dicari saat isiannya dibuka.
-        let col = signal((kind != "text" || field.is_none()).then(|| Pick { ty: match kind.as_str() { "date" => "datetime", "number" => "float", _ => "text" }.into(), ..Pick::default() }));
-        if let (None, Some(f)) = (col.get_untracked(), field) {
-            spawn(async move {
-                let mut dbs: Vec<i64> = home.tiles.iter().filter_map(|t| t.card.as_ref()).map(|c| db_of(&c.ask)).collect();
-                dbs.sort();
-                dbs.dedup();
-                for db in dbs {
-                    if let Some((_, f)) = book_of(None, &json!({ "query": { "db": db } })).await.ok().as_ref().and_then(|b| b.field(f)) {
-                        return col.set(Some(Pick::of(Value::Null, f)));
-                    }
-                }
-                col.set(Some(Pick { ty: "text".into(), ..Pick::default() }));
-            });
-        }
+        let col = column(b, &x);
         sh.panel_by(&me, 320.0, move || {
             let (was, apply) = (was.clone(), apply.clone());
             view().child(dynamic(move || col.get().map_or_else(|| loading().h(p(160.0)), |c| fill(sh, c, was.clone(), apply.clone()))))
         });
-    }, move || put(Value::Null))
+    }, clear)
 }
-
-/// Satu kotak: judul bagian, catatan, atau kartu.
-fn tile(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>, board: Option<i64>) -> AnyElement {
-    let t = c.tile.clone();
-    let words = t.opts["text"].as_str().unwrap_or_default().to_string();
-    match t.kind.as_str() {
-        "heading" => row().size_full().child(say(words, 700, 17.0, 23.0).letter_spacing(p(-0.17)).truncate()).into_element(),
-        "text" => frame().child(scroll().flex_1().child(view().px(p(16.0)).py(p(13.0)).gap(p(8.0)).children(note(&words)))).into_element(),
-        _ => card(sh, c, at, b, picked, board),
-    }
-}
-/// Catatan. Yang dikenali hanya judul, daftar, dan paragraf; tanda lainnya dibuang.
-fn note(words: &str) -> Vec<Text> {
-    words.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
-        let plain = |s: &str| s.replace("**", "").replace("__", "").replace('`', "");
-        match (l.trim_start_matches('#'), l.strip_prefix("- ").or(l.strip_prefix("* "))) {
-            (rest, _) if rest.len() < l.len() => say(plain(rest.trim()), 700, 16.0, 22.0),
-            (_, Some(rest)) => say(format!("\u{2022} {}", plain(rest)), 450, 14.0, 21.0),
-            _ => say(plain(l), 450, 14.0, 21.0),
-        }
-    }).collect()
-}
-fn frame() -> View {
-    view().size_full().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).overflow_hidden()
-}
-
-fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>, board: Option<i64>) -> AnyElement {
-    let Some(card) = c.tile.card.clone() else { return frame().into_element() };
-    let title = c.tile.opts["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&card.name).to_string();
-    let state = c.state;
-    // Pertanyaannya dibuka dengan saringan yang sama hanya kalau memang tidak ada saringan yang dipakai.
-    let body = {
-        let (tile, b) = (c.tile.clone(), b.clone());
-        move || picked.with_untracked(|m| asked(&tile, &b.params, m).0)
+/// Kolom asal pilihan sebuah saringan. Baru dicari saat isiannya dibuka.
+fn column(b: Bench, x: &Value) -> Signal<Option<Pick>> {
+    let plain = |ty: &str| Pick { ty: ty.into(), ..Pick::default() };
+    let within = b.within.with_untracked(|w| w.get(x["id"].as_str().unwrap_or_default()).cloned());
+    let field = match (x["type"].as_str(), x["field"].as_i64()) {
+        (Some("text"), Some(f)) => f,
+        (Some("date"), _) => return signal(Some(plain("datetime"))),
+        (Some("number"), _) => return signal(Some(plain("float"))),
+        _ => return signal(Some(plain("text"))),
     };
-    // Dibuka dengan saringan yang sama seperti yang sedang tampil.
-    let open = {
-        let (card, body) = (card.clone(), body.clone());
-        move || {
-            let now = body();
-            let plain = now["filters"].as_array().is_none_or(Vec::is_empty) && now["vars"].as_object().is_none_or(|v| v.is_empty()) && now["unit"].is_null();
-            match card.id {
-                Some(id) if plain => sh.hop(Page::card(id)),
-                Some(id) if card.ask["native"].is_object() => sh.hop(Page::draft(json!({ "id": id, "vars": now["vars"] }))),
-                _ => sh.hop(Page::query(merged(&card, &now), card.viz.clone())),
-            }
-        }
-    };
-    // Kartu yang diatur membuka dashboard lain langsung pindah ke sana, tanpa menu.
-    let jump = c.tile.opts["jump"].clone();
-    let goal = move || {
-        let to = jump["board"].as_i64()?;
-        sh.library.with(|l| match l {
-            None => Some((to, "the linked dashboard".to_string())),
-            Some(l) => l.iter().find(|x| x.kind == "board" && x.id == to && x.trashed_at.is_none()).map(|x| (to, x.name.clone())),
-        })
-    };
-    let go: Rc<dyn Fn(&Dot, Option<&[Value]>)> = {
-        let (tile, b) = (c.tile.clone(), b.clone());
-        Rc::new(move |dot, row| {
-            let jump = &tile.opts["jump"];
-            if let (Some(to), Some(chart)) = (jump["board"].as_i64(), state.with_untracked(|s| s.chart.clone())) {
-                let from = picked.with_untracked(|m| leap(jump, dot, row, &chart.res, &b.params, m));
-                sh.go(Page::Board(to, Rc::new(from)));
-            }
-        })
-    };
-    let click: Click = {
-        let (card, body, tile, b, goal, go) = (card.clone(), body.clone(), c.tile.clone(), b.clone(), goal.clone(), go.clone());
-        Rc::new(move |dot, row, (x, y)| {
-            if untracked(&goal).is_some() {
-                return go(dot, row);
-            }
-            let Some(chart) = state.with_untracked(|s| s.chart.clone()) else { return };
-            let (res, ask) = (&chart.res, merged(&card, &body()));
-            let mut rows = paths(sh, ask, &chart, dot, (x, y));
-            if rows.is_empty() || dot.dims.is_empty() && row.is_none() {
-                return;
-            }
-            // Titik yang diklik bisa langsung jadi saringan seluruh dashboard.
-            let all = fills(&b.params, &tile.opts["maps"], res, dot);
-            let mut own: Vec<Row> = all.into_iter().map(|(id, name, v)| item("filter", format!("Filter dashboard: {name}"), move || picked.update(|m| _ = m.insert(id.clone(), v.clone())))).collect();
-            if !own.is_empty() {
-                own.push(Row::Line);
-                rows.splice(1..1, own);
-            }
-            sh.pop(x, y, false, rows);
-        })
-    };
-    // Tabel hasil SQL atau baris mentah tidak punya kelompok yang bisa ditelusuri.
-    let query = &card.ask["query"];
-    let some = |k: &str| query[k].as_array().is_some_and(|a| !a.is_empty());
-    let (drills, groups) = (query.is_object(), some("aggs") || some("groups"));
-    let menu: Rc<dyn Fn(&PressEvent, bool)> = {
-        let (card, body, title, open, goal, go) = (card.clone(), body.clone(), title.clone(), open.clone(), goal.clone(), go.clone());
-        Rc::new(move |e, kpi| {
-            let mut rows = Vec::new();
-            if let (true, Some((_, name))) = (kpi, untracked(&goal)) {
-                let go = go.clone();
-                rows.push(item("board", format!("Open \u{201c}{name}\u{201d}"), move || go(&Dot::default(), None)));
-            }
-            rows.push(item("expand", if card.id.is_none() || board.is_none() { "Open as question" } else { "Open question" }, open.clone()));
-            if card.ask["query"].is_object() {
-                let ask = merged(&card, &body());
-                rows.push(item("sql", "View SQL", move || {
-                    let ask = ask.clone();
-                    spawn(async move {
-                        match post::<Value>("/api/sql", json!({ "ask": ask })).await {
-                            Ok(v) => sh.sql("SQL that runs", v["sql"].as_str().unwrap_or_default().into()),
-                            Err(e) => sh.failed(&e),
-                        }
-                    });
-                }));
-            }
-            rows.extend([Row::Line, Row::Title("Download all rows".into())]);
-            for (format, name) in [("xlsx", "Excel (.xlsx)"), ("csv", "CSV")] {
-                let mut ask = body();
-                (ask["format"], ask["name"]) = (format.into(), title.clone().into());
-                rows.push(item("download", name, move || save(sh, ask.clone())));
-            }
-            sh.menu_under(e, 28.0, 28.0, true, rows);
-        })
-    };
-    let info = card.description.clone().unwrap_or_default();
-    let look = signal(false);
-    let bar = {
-        let (title, open, menu, goal) = (title.clone(), open.clone(), menu, goal.clone());
-        move |w: Option<f64>, tiny: bool| {
-            let missed = state.with(|s| s.missed.join(", "));
-            let kpi = w.is_none();
-            let (menu, open) = (menu.clone(), open.clone());
-            let more = move |e: &PressEvent| menu(e, kpi);
-            let to = goal().filter(|_| !kpi).map(|g| g.1);
-            let name = if tiny { say(title.clone(), 650, 12.5, 14.0).number_of_lines(2u32) } else { say(title.clone(), 650, 14.0, if kpi { 22.0 } else { 21.0 }).truncate() };
-            // Di kartu angka, tombolnya baru mengambil tempat saat kartunya ditunjuk.
-            let seen = move || look.get();
-            row().flex_grow(1.0).flex_shrink(1.0).min_w(p(0.0)).gap(p(if kpi { 6.0 } else { 7.0 })).when_some(w, |v, w| v.max_w(p(w)))
-                .child(name.flex_shrink(1.0).cursor_pointer().hover(|s| s.text_color(LINK)).on_press(open))
-                .when(!info.is_empty(), |v| v.child(view().text_color(INK3).tooltip(hint(&info)).child(icon("info", 14.0))))
-                .when(!missed.is_empty(), |v| v.child(view().text_color(WARN).tooltip(hint(&format!("Not affected by: {missed}"))).child(icon("eyeOff", 14.0))))
-                .when_some(to, |v, to| v.child(view().text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
-                .child(view().flex_grow(1.0))
-                .child(view().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
-        }
-    };
-    let hover = Hover::new(sh);
-    frame().on_mouse_enter(move |_: &MouseEvent| look.set(true)).on_mouse_leave(move |_: &MouseEvent| look.set(false)).child(dynamic(move || {
-        let s = state.get();
-        let (_, _, w, h) = at.get();
-        let leaps = goal().is_some();
-        hover.click.set(Some(click.clone()).filter(|_| leaps || drills));
-        let tiny = w <= 210.0;
-        let kpi = s.chart.as_ref().filter(|c| is_kpi(&c.opts.kind) && !c.res.rows.is_empty()).cloned();
-        if let Some(c) = kpi {
-            let go = go.clone();
-            return figure(c, w, h, tiny, hover, &bar, leaps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>));
-        }
-        let flat = !card.trashed && s.chart.as_ref().is_some_and(|c| c.opts.kind == "table" || c.opts.kind == "pivot" && !c.res.rows.is_empty());
-        let body = match (&s.chart, &s.error) {
-            _ if card.trashed => empty("", "This question is in the trash", ""),
-            (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),
-            (None, None) => loading(),
-            // Tabel memakai seluruh lebar kartunya.
-            (Some(c), _) if flat => if c.opts.kind == "table" { table(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| leaps || groups), None) } else { pivot(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| leaps || drills)) },
-            (Some(c), _) => plotted(c, w - 32.0, h - 56.0, hover),
-        };
-        view().size_full()
-            .child(row().h(p(37.0)).pt(p(9.0)).pl(p(15.0)).pr(p(9.0)).flex_none().child(bar(Some(w - 26.0), tiny)))
-            .child(view().flex_1().pt(p(if flat { 6.0 } else { 4.0 })).pl(p(if flat { 0.0 } else { 15.0 })).child(body))
-    })).into_element()
-}
-
-/// Simpan semua barisnya ke folder Downloads.
-pub fn save(sh: Shell, ask: Value) {
+    let col = signal(None);
     spawn(async move {
-        match post::<Value>("/api/export/save", ask).await {
-            Ok(v) => {
-                let (text, id) = (format!("Saved to {}: {}", v["folder"].as_str().unwrap_or("Downloads"), v["name"].as_str().unwrap_or_default()), v["id"].clone());
-                sh.toast(text, false, Some(("Show in folder", Rc::new(move || {
-                    let id = id.clone();
-                    spawn(async move {
-                        if let Err(e) = post::<Value>("/api/export/reveal", json!({ "id": id })).await {
-                            sh.failed(&e);
-                        }
-                    });
-                }))));
+        let asks: Vec<Value> = b.now.with_untracked(|b| b.tiles.iter().filter_map(|t| t.card.as_ref().map(|c| c.ask.clone())).collect());
+        let mut seen = Vec::new();
+        for ask in asks {
+            let db = db_of(&ask);
+            if seen.contains(&db) {
+                continue;
             }
-            Err(e) => sh.failed(&e),
-        }
-    });
-}
-
-/// Yang diklik, baris tabelnya kalau ada, dan letaknya di jendela.
-pub type Click = Rc<dyn Fn(&Dot, Option<&[Value]>, (f64, f64))>;
-/// Apa yang sedang ditunjuk di satu kartu, dan deret mana yang disembunyikan.
-#[derive(Clone, Copy)]
-pub struct Hover {
-    sh: Shell,
-    pub act: Signal<Option<Act>>,
-    off: Signal<Rc<Off>>,
-    pub click: Signal<Option<Click>>,
-}
-impl Hover {
-    pub fn new(sh: Shell) -> Hover {
-        Hover { sh, act: signal(None), off: signal(Rc::new(Off::new())), click: signal_with(None, SignalEquals::Never) }
-    }
-    fn over(&self, find: &Option<Find>, e: &MouseEvent) {
-        let hit = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64));
-        let (x, y) = (e.page_position.x.0 as f64, e.page_position.y.0 as f64);
-        self.act.set(hit.as_ref().map(|h| h.act));
-        self.sh.hint.set(hit.and_then(|h: Hit| h.tip).map(|t| Hint { x, y, tip: Rc::new(t) }));
-    }
-    fn leave(&self) {
-        self.act.set(None);
-        self.sh.hint.set(None);
-    }
-    fn press(&self, find: &Option<Find>, e: &PressEvent) {
-        let Some(hit) = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64)) else { return };
-        if let (Some(dot), Some(click)) = (&hit.dot, self.click.get_untracked()) {
-            self.leave();
-            click(dot, None, (e.page_position.x.0 as f64, e.page_position.y.0 as f64 + 4.0));
-        }
-        if let Some(key) = hit.toggle {
-            self.off.update(|o| {
-                let mut next: HashSet<String> = (**o).clone();
-                if !next.remove(&key) {
-                    next.insert(key);
-                }
-                *o = Rc::new(next);
-            });
-        }
-    }
-    /// Gambar yang menanggapi tetikus.
-    pub fn area(self, find: Option<Find>, w: f64, h: f64, paint: impl Fn(bool) -> Painter + 'static) -> View {
-        let (a, b) = (Rc::new(find), self);
-        let c = a.clone();
-        view().w(p(w)).h(p(h)).flex_none().on_mouse_move(move |e: &MouseEvent| b.over(&a, e)).on_mouse_leave(move |_: &MouseEvent| b.leave()).on_press(move |e: &PressEvent| b.press(&c, e))
-            .child(canvas(move || paint(dark())).w(p(w)).h(p(h)).pointer_events(PointerEvents::None))
-    }
-}
-
-/// Gambar terakhir satu kartu. Dihitung sekali untuk semua bagiannya setiap kali yang ditunjuk berganti.
-struct Sheet {
-    chart: Rc<Chart>,
-    w: f64,
-    h: f64,
-    off: Rc<Off>,
-    last: RefCell<Option<(Option<Act>, Rc<Vec<Part>>)>>,
-}
-impl Sheet {
-    fn at(&self, act: Option<Act>) -> Rc<Vec<Part>> {
-        let mut last = self.last.borrow_mut();
-        match &*last {
-            Some((a, parts)) if *a == act => parts.clone(),
-            _ => {
-                let parts = Rc::new(draw(&self.chart, self.w, self.h, act, &self.off));
-                *last = Some((act, parts.clone()));
-                parts
+            seen.push(db);
+            _ = b.book_for(&json!({ "query": { "db": db } })).await;
+            if let Some(f) = b.books.with_untracked(|s| s.get(&db)?.field(field).map(|(_, f)| Pick::of(Value::Null, f))) {
+                return col.set(Some(Pick { within, ..f }));
             }
         }
-    }
-}
-
-pub fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover) -> View {
-    let kind = c.opts.kind.clone();
-    if c.res.rows.is_empty() && kind != "table" {
-        return empty("filter", "No data", "");
-    }
-    if let Some(why) = blocked(&kind, &c.res) {
-        return empty("", "This chart can't be drawn", why);
-    }
-    let chart = c.clone();
-    view().w(p(w)).h(p(h)).child(dynamic(move || {
-        let sheet = Rc::new(Sheet { chart: chart.clone(), w, h, off: on.off.get(), last: RefCell::default() });
-        let parts = sheet.at(None);
-        parts.iter().enumerate().map(|(i, part)| {
-            let sheet = sheet.clone();
-            let tall = part.tall.max(part.h);
-            let area = on.area(part.find.clone(), w, tall, move |dark| sheet.at(on.act.get()).get(i).map_or(Painter::new(), |p| p.sketch.painter(dark)));
-            let spot = view().absolute().left(p(0.0)).top(p(part.y)).w(p(w)).h(p(part.h));
-            if tall > part.h + 0.5 { spot.child(scroll().size_full().on_scroll(move |_: &ScrollEvent| on.leave()).child(area)) } else { spot.child(area) }
-        }).collect::<Vec<View>>()
-    }))
-}
-
-/// Kartu yang isinya satu angka. Ikon dan garis kecilnya sejajar dengan judul.
-fn figure(c: Rc<Chart>, w: f64, h: f64, tiny: bool, on: Hover, bar: &impl Fn(Option<f64>, bool) -> View, go: Option<Rc<dyn Fn()>>) -> View {
-    let (iw, ih) = (w - 32.0, h - 30.0);
-    let k = crate::kpi::draw(&c, iw, ih, None);
-    let (box_, gap) = (if k.low || iw <= 210.0 { 28.0 } else { 32.0 }, if iw <= 210.0 { 8.0 } else { 10.0 });
-    let find = k.find.clone();
-    let moves = find.is_some();
-    let chart = c.clone();
-    let area = on.area(find, iw, ih, move |dark| {
-        let act = if moves { on.act.get() } else { None };
-        crate::kpi::draw(&chart, iw, ih, act).sketch.painter(dark)
+        col.set(Some(Pick { ty: "text".into(), ..Pick::default() }));
     });
-    let mark = iw > 180.0;
-    let spark = k.spark.filter(|_| iw > 210.0);
-    view().size_full().when_some(go, |v, go| v.cursor_pointer().on_press(move || go()))
-        .child(view().absolute().left(p(15.0)).top(p(15.0)).child(area))
-        .child(row().absolute().left(p(15.0)).top(p(15.0)).w(p(iw)).h(p(if k.low { 28.0 } else { 32.0 })).gap(p(gap))
-            .when(mark, |v| v.child(row().w(p(box_)).h(p(box_)).flex_none().justify_center().rounded(p(8.0)).bg(NOOK).child(icon(&k.icon, 17.0))))
-            .child(bar(None, tiny))
-            .when_some(spark, |v, s| v.child(view().w(p(93.0)).min_w(p(40.0)).h(p(32.0)).flex_shrink(10000.0).overflow_hidden().child(canvas(move || s.painter(dark())).absolute().right(p(0.0)).top(p(0.0)).w(p(93.0)).h(p(32.0))))))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tiles_fill_the_page_and_stack_when_it_is_narrow() {
-        let t = |x, y, w, h| Tile { kind: "card".into(), x, y, w, h, ..Tile::default() };
-        let tiles = [t(0, 0, 6, 4), t(6, 0, 18, 4), t(0, 4, 24, 5)];
-        let (wide, tall) = place(&tiles, 1232.0);
-        assert_eq!(wide[0], (0.0, 0.0, 299.0, 164.0));
-        assert_eq!(wide[1].0 + wide[1].2, 1232.0);
-        assert_eq!(tall, 9.0 * ROW - GAP);
-        let (slim, tall) = place(&[t(0, 0, 6, 4), t(6, 0, 6, 5), t(0, 5, 24, 5)], 600.0);
-        assert_eq!((slim[0].2, slim[1].0, slim[2].1), (294.0, 306.0, 220.0));
-        assert_eq!(tall, 220.0 + 208.0);
-    }
+    col
 }

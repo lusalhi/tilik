@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 use std::rc::Rc;
 
 /// Pekerjaan yang tidak ikut berhenti saat dialognya ditutup.
-fn work(f: impl Future<Output = ()> + 'static) {
+pub fn work(f: impl Future<Output = ()> + 'static) {
     Owner::detached().run(|| _ = spawn(f));
 }
 
 /// Isi awal formulir simpan. folder kosong: folder yang terakhir dipakai.
 pub struct Meta {
+    /// "question" atau "dashboard".
+    pub what: &'static str,
     pub name: String,
     pub about: Option<String>,
     pub folder: Option<Option<i64>>,
@@ -45,7 +47,7 @@ pub fn save_form(sh: Shell, title: &'static str, m: Meta, save: impl Fn(Value) +
         let body = view().gap(p(13.0))
             .child(field("Name", typed(name, "", true, move || away(&enter))))
             .child(field("Description", view().px(p(11.0)).py(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS))
-                .child(input().multiline(true).min_h(p(63.0)).max_h(p(160.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).line_height(p(21.0)).text_color(INK).placeholder("Optional. Describe this question for later.").placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).default_value(about.get_untracked()).on_change(move |t: &str| about.set(t.to_string())))))
+                .child(input().multiline(true).min_h(p(63.0)).max_h(p(160.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).line_height(p(21.0)).text_color(INK).placeholder(format!("Optional. Describe this {} for later.", m.what)).placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).default_value(about.get_untracked()).on_change(move |t: &str| about.set(t.to_string())))))
             .child(field("Folder", select(sh, "Folder", move || folder.get(), places(&all, None), move |v| folder.set(v))));
         (body, vec![button(Kind::Bare, "", "Cancel").on_press(move || sh.dialog.set(None)), wait(button(Kind::Main, "", "Save"), move || name.with(|n| !n.trim().is_empty())).on_press(move || away(&press))])
     });
@@ -196,7 +198,7 @@ pub fn add_to_board(sh: Shell, card: Rc<Card>) {
     });
 }
 /// Daftar yang menyentuh tepi dialognya.
-fn flush(v: View) -> View {
+pub fn flush(v: View) -> View {
     view().mx(p(-22.0)).mb(p(-20.0)).border_t(p(1.0)).border_t_color(LINE2).child(v)
 }
 

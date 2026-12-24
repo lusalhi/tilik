@@ -295,6 +295,10 @@ pub struct Tile {
     pub opts: Value,
     #[serde(skip)]
     pub tab: Option<String>,
+    /// Pengenal kotak selama halamannya terbuka. Kotak yang baru ditambahkan belum punya nomor.
+    #[serde(skip)]
+    pub k: u32,
+    pub card_id: Option<i64>,
     pub card: Option<Card>,
 }
 
@@ -304,6 +308,7 @@ pub struct Board {
     pub id: i64,
     pub name: String,
     pub description: Option<String>,
+    pub folder_id: Option<i64>,
     pub params: Vec<Value>,
     /// Diisi dari kotaknya setelah dibaca.
     #[serde(skip)]

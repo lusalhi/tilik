@@ -1,6 +1,6 @@
 //! Tabel dan tabel silang. Hanya sel yang terlihat yang digambar, jadi tetap ringan untuk ribuan baris. Pasangannya di web: grid.js.
 use crate::app::Shell;
-use crate::board::Click;
+use crate::tile::Click;
 use crate::data::{Col, Res};
 use crate::format::{Fmt, is_pct, num, number, show};
 use crate::look::*;

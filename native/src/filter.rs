@@ -5,7 +5,7 @@ use crate::format::{DAYS, MONTHS, iso, json_num, num, number, part, pieces, pref
 use crate::hunt::{rule, tap};
 use crate::look::*;
 use crate::over::{Go, away, select};
-use crate::query::{Pick, rel_text};
+use crate::query::{Pick, both, rel_text};
 use crate::ui::*;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ fn known(list: &[(&'static str, &str)], op: &str) -> Option<&'static str> {
 }
 
 /// Kolom yang filternya dipilih dari daftar isi, bukan dari kalender atau batas angka.
-fn has_list(c: &Pick) -> bool {
+pub fn has_list(c: &Pick) -> bool {
     !c.is_time() && c.ty != "bool" && (!c.is_num() || c.means(&["pk", "fk", "category"]))
 }
 
@@ -119,7 +119,7 @@ fn words(sh: Shell, item: Pick, old: Value, save: Save, gone: Option<Go>) -> Vie
     let was = match old["op"].as_str() {
         Some("is_null") => "is_empty",
         Some("not_null") => "not_empty",
-        o => o.and_then(|o| known(&TEXT, o)).unwrap_or(if many || item.means(&["long_text"]) { "contains" } else { "=" }),
+        o => o.and_then(|o| known(&TEXT, o)).unwrap_or(if many && item.within.is_none() || item.means(&["long_text"]) { "contains" } else { "=" }),
     };
     let lists = |o: &str| o == "=" || o == "!=";
     let typed = if lists(was) { String::new() } else { args.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect::<Vec<_>>().join("; ") };
@@ -169,9 +169,17 @@ struct Got {
     busy: bool,
     bad: Option<Fail>,
 }
+/// Isi unik sebuah kolom, dan apakah masih ada yang lain. within membatasinya ke isi yang cocok dengan filter lain.
+pub async fn load_values(field: i64, q: &str, within: Option<&Value>) -> Result<(Vec<Value>, bool), Fail> {
+    let only = within.map_or(String::new(), |w| format!("&within={}", escape(&w.to_string())));
+    let v = get::<Value>(format!("/api/fields/{field}/values?q={}{only}", escape(q))).await?;
+    Ok((v["values"].as_array().cloned().unwrap_or_default(), v["more"] == true))
+}
 /// Pilih satu atau banyak nilai dari isi kolomnya, atau ketik sendiri.
 fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
     let field = item.field.as_ref().map(|f| f.id);
+    let within = item.within.clone();
+    let named = within.as_ref().map(|w| both(&w.names));
     let (q, turn) = (signal(String::new()), signal(0u32));
     let got = signal_with(Got { busy: field.is_some(), ..Got::default() }, SignalEquals::Never);
     effect(move || {
@@ -179,6 +187,7 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
         let n = turn.get_untracked() + 1;
         turn.set(n);
         got.update(|g| g.busy = true);
+        let within = within.clone();
         spawn(async move {
             if !t.is_empty() {
                 _ = blocking(|| std::thread::sleep(Duration::from_millis(180))).await;
@@ -186,8 +195,8 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
                     return;
                 }
             }
-            let new = match get::<Value>(format!("/api/fields/{f}/values?q={}", escape(&t))).await {
-                Ok(v) => Got { list: v["values"].as_array().cloned().unwrap_or_default(), more: v["more"] == true, ..Got::default() },
+            let new = match load_values(f, &t, within.as_ref().map(|w| &w.from)).await {
+                Ok((list, more)) => Got { list, more, ..Got::default() },
                 Err(e) => Got { bad: Some(e), ..Got::default() },
             };
             if turn.get_untracked() == n {
@@ -216,7 +225,7 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
         flip(&v);
         clear();
     };
-    let col = item.col();
+    let (col, none) = (item.col(), named.clone());
     let body = dynamic(move || {
         let (g, t, on) = (got.get(), q.get(), picked.get());
         let has = |v: &Value| on.iter().any(|x| same(x, v));
@@ -235,7 +244,11 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
         }
         let tell = |t: &str| say(t.to_string(), 450, 13.0, 19.5).text_color(INK2).p(p(12.0)).into_element();
         if out.is_empty() && !g.busy {
-            out.push(tell(g.bad.as_ref().map_or(if field.is_some() { "No matching values." } else { "No values yet." }, |e| &e.message)));
+            out.push(tell(&match (&g.bad, &none) {
+                (Some(e), _) => e.message.clone(),
+                (_, Some(m)) if t.is_empty() => format!("No values match {m}."),
+                _ => if field.is_some() { "No matching values." } else { "No values yet." }.into(),
+            }));
         }
         if g.more {
             out.push(tell("Only the first 200 values. Type to find others."));
@@ -245,6 +258,7 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
     view().rounded(p(8.0)).border(p(1.0)).border_color(LINE).overflow_hidden()
         .child(row().h(p(43.0)).px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(bound(q, if field.is_some() { "Search or type a value" } else { "Type a value, then Enter" }, true).on_submit(move |t: &str| enter(t))).child(when(move || got.with(|g| g.busy), || spinner(14.0))))
         .child(scroll().max_h(p(230.0)).child(view().min_h(p(43.0)).p(p(5.0)).child(body)))
+        .when_some(named, |v, m| v.child(when(move || got.with(|g| !g.list.is_empty()), move || say(format!("Only values that match {m}."), 450, 12.5, 18.75).text_color(INK2).px(p(14.0)).py(p(8.0)).border_t(p(1.0)).border_t_color(LINE2))))
 }
 
 // Waktu

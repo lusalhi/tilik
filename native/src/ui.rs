@@ -108,6 +108,23 @@ pub fn late(name: &'static str, value: &str, hold: &'static str, save: impl Fn(S
     });
     field(name, typed(text, hold, false, || ()).element_ref(&me))
 }
+/// Judul yang bisa langsung diketik. Lebarnya mengikuti tulisannya. look: tebal, ukuran, dan tinggi barisnya.
+pub fn rename(now: impl Fn() -> String + 'static, hold: &'static str, look: (u16, f64, f64), save: impl Fn(String) + 'static) -> View {
+    let (weight, size, high) = look;
+    let now = computed(now);
+    let (text, me, inside) = (signal(now.get_untracked()), element_ref(), element_ref());
+    effect(move || text.set(now.get()));
+    me.on_focus_out(move || {
+        let t = text.get_untracked().trim().to_string();
+        if t.is_empty() || t == now.get_untracked() { text.set(now.get_untracked()) } else { save(t) }
+    });
+    row().element_ref(&me).h(p(high + 6.0)).max_w_full().flex_shrink(1.0).px(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(fade(CARD, 0.0, 0.0)).hover(|s| s.border_color(EDGE)).focus_within(|s| s.border_color(FOCUS).bg(CARD))
+        .w(move || p(text.with(|t| wide(if t.is_empty() { hold } else { t }, weight, size)).ceil() + 24.0))
+        .child(bound(text, hold, false).element_ref(&inside).h(p(high + 2.0)).font_weight(FontWeight(weight)).text_size(p(size)).on_submit(move |_: &str| inside.blur()).on_key_down(move |e: &KeyEvent| if &*e.key == "Escape" {
+            text.set(now.get_untracked());
+            inside.blur();
+        }))
+}
 /// Beberapa pilihan pendek yang berjajar.
 pub fn seg<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn() -> T + Clone + 'static, all: Vec<(T, &'static str, &'static str)>, on: impl Fn(T) + Clone + 'static) -> View {
     choices(name, now, all, on, false)
