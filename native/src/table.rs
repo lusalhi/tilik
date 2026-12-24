@@ -152,21 +152,27 @@ fn shown(res: &Res, viz: &Value) -> Vec<usize> {
     at
 }
 
-/// Yang bisa dilakukan di tabel halaman pertanyaan: menu judul kolom, klik sel, buka barisnya, dan lebar kolomnya.
+/// Yang bisa dilakukan di tabel halaman pertanyaan. acts: kosong untuk hasil SQL, yang pertanyaannya tidak bisa diubah dari tabelnya.
 pub struct Hooks {
+    pub acts: Option<Acts>,
+    /// Lebar kolomnya diganti.
+    pub wide: Rc<dyn Fn(&str, f64)>,
+}
+/// Menu judul kolom, klik sel, dan buka barisnya.
+pub struct Acts {
     pub head: Rc<dyn Fn(usize, (f64, f64))>,
     /// Urutan sebuah kolom di pertanyaannya. true: dari yang terbesar.
     pub sort: Rc<dyn Fn(usize) -> Option<bool>>,
     pub cell: Rc<dyn Fn(usize, &[Value], (f64, f64))>,
     pub open: Option<Rc<dyn Fn(&[Value])>>,
-    pub wide: Rc<dyn Fn(&str, f64)>,
 }
 
 /// Tabel biasa. Klik judul kolom mengurutkan hasilnya di layar, kecuali kalau ada kaitnya.
 pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hooks: Option<Hooks>) -> View {
-    let hooks = hooks.map(Rc::new);
+    let (acts, sized) = hooks.map_or((None, None), |h| (h.acts.map(Rc::new), Some(h.wide)));
+    let free = sized.is_some();
     // Kolom kecil di paling kiri untuk membuka satu baris.
-    let lead = hooks.as_ref().is_some_and(|h| h.open.is_some()) as usize;
+    let lead = acts.as_ref().is_some_and(|h| h.open.is_some()) as usize;
     let (res, size) = (c.res.clone(), 12.5);
     let vis = shown(&res, &c.viz);
     let titles = c.viz["formats"].clone();
@@ -235,7 +241,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
             }
         }));
     }
-    if hooks.is_some() {
+    if free {
         for c in &mut cols {
             (c.min_width, c.max_width) = (Some(p(48.0)), Some(p(1200.0)));
         }
@@ -261,9 +267,9 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
     let none = res.rows.is_empty();
     let (chart, spot) = (c.clone(), Rc::new(Cell::new((0.0, 0.0))));
     let (at, tip) = (spot.clone(), spot.clone());
-    let (sized, marks, on, heads_at) = (hooks.clone(), hooks.clone(), hooks.clone(), vis.clone());
+    let (marks, on, heads_at) = (acts.clone(), acts.clone(), vis.clone());
     let (names, sorts) = (vis.iter().map(|&i| res.cols[i].name.clone()).collect::<Vec<_>>(), vis.clone());
-    let hot = click.is_some() || hooks.is_some();
+    let hot = click.is_some() || acts.is_some();
     let press = hot.then_some(move |e: &DataTablePress| {
         let (Some(r), Some(k)) = (order.with_untracked(|o| o.get(e.row as usize).copied()), e.column.map(|k| k as usize)) else { return };
         let (cols, row) = (&chart.res.cols, &chart.res.rows[r]);
@@ -283,11 +289,11 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
     });
     follow(view(), spot).w(p(w)).h(p(h)).child(
         bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(h)).row_height(p(ROW)).header_height(Some(p(HEAD))).font_size(p(size)).styles(styles(size, 33.0)).columns(cols).data(data)
-            .resizable_columns(hooks.is_some())
+            .resizable_columns(free)
             .on_column_resize(move |e: &DataTableEvent| {
                 let DataTableEvent::ColumnResize(key, w) = e else { return };
-                if let (Some(h), Some(name)) = (&sized, key.parse::<usize>().ok().and_then(|k| names.get(k))) {
-                    (h.wide)(name, w.0 as f64);
+                if let (Some(wide), Some(name)) = (&sized, key.parse::<usize>().ok().and_then(|k| names.get(k))) {
+                    wide(name, w.0 as f64);
                 }
             })
             .render_header_cell(move |at: &DataTableHeaderCell| {
@@ -300,7 +306,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
             })
             .on_column_press(move |e: &DataTableColumnPress| {
                 let Some(k) = (e.column as usize).checked_sub(lead) else { return };
-                if let Some(h) = &hooks {
+                if let Some(h) = &acts {
                     return (h.head)(heads_at[k], tip.get());
                 }
                 let first = presses[k].2;

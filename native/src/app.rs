@@ -10,7 +10,7 @@ use crate::settings::settings;
 use crate::source::{data, source, table};
 use crate::look::*;
 use crate::folder::{folder, trash};
-use crate::over::{Dialog, Menu, Panel, Toast, away, item, overlay, toasts};
+use crate::over::{Dialog, Menu, Panel, Toast, item, overlay, toasts};
 use crate::ui::*;
 use nsh_core::element::desktop::{WindowRef, current_window, quit, window as app_window};
 use nsh_core::prelude::*;
@@ -43,7 +43,15 @@ impl Page {
     }
     /// Pertanyaan sementara. Kosong: pilih datanya dulu.
     pub fn query(ask: Value, viz: Value) -> Page {
-        Page::Ask(Rc::new(RefCell::new(if ask.is_null() { json!({}) } else { json!({ "ask": ask, "viz": viz }) })))
+        Page::draft(if ask.is_null() { json!({}) } else { json!({ "ask": ask, "viz": viz }) })
+    }
+    /// SQL baru. Tanpa database: yang terakhir dipakai.
+    pub fn sql(db: Option<i64>) -> Page {
+        Page::draft(json!({ "sql": true, "db": db }))
+    }
+    /// Pertanyaan dengan catatan yang sudah terisi.
+    pub fn draft(v: Value) -> Page {
+        Page::Ask(Rc::new(RefCell::new(v)))
     }
 }
 
@@ -127,19 +135,6 @@ impl Shell {
         self.clear();
         self.trail.update(|(all, at)| all[*at] = (to, Rc::default()));
     }
-    /// Buka pertanyaan tersimpan. Yang ditulis dengan SQL masih dibuka di browser.
-    pub fn question(&self, id: i64) {
-        let me = *self;
-        away(&(Rc::new(move || {
-            spawn(async move {
-                match get::<crate::data::Card>(format!("/api/cards/{id}")).await {
-                    Ok(c) if c.ask["native"].is_object() => me.web(&format!("/ask/{id}")),
-                    Ok(_) => me.go(Page::card(id)),
-                    Err(e) => me.failed(&e),
-                }
-            });
-        }) as crate::over::Go));
-    }
     /// Halaman yang belum ada di jendela ini dibuka di browser, dengan mesin yang sama.
     pub fn web(&self, path: &str) {
         drop(open_url(crate::data::address(path)));
@@ -217,6 +212,7 @@ impl Shell {
             }
             if let Some(to) = FIRST.take() {
                 me.go(match to.strip_prefix("ask/").map(str::parse) {
+                    _ if to == "sql" => Page::sql(None),
                     Some(Ok(id)) => Page::card(id),
                     Some(_) => Page::query(Value::Null, Value::Null),
                     None => Page::Board(to.parse().unwrap_or(1), Rc::default()),
@@ -253,7 +249,7 @@ fn bar(sh: Shell) -> View {
     };
     let fresh = move |e: &PressEvent| {
         let to = |sign: &str, name: &str, path: &'static str| item(sign, name, move || sh.web(path));
-        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), to("sql", "SQL", "/sql"), to("board", "Dashboard", "/dashboard/new")]);
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), to("board", "Dashboard", "/dashboard/new")]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
@@ -268,6 +264,7 @@ fn bar(sh: Shell) -> View {
 
 fn page(sh: Shell) -> impl IntoElement {
     obey(current_window());
+    crate::sql::learn();
     on_key("mod+k", move |_| {
         // Dialog yang sedang diisi tidak ditimpa, sedangkan menu yang terbuka ditutup supaya Enter sampai ke pencarian.
         if sh.dialog.with_untracked(|d| d.is_some()) {

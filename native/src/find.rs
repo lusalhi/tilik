@@ -12,7 +12,6 @@ use std::rc::Rc;
 #[derive(Clone, PartialEq)]
 enum Goal {
     Here(Page),
-    Card(i64),
     Web(String),
 }
 #[derive(Clone, PartialEq)]
@@ -52,7 +51,7 @@ fn library(sh: Shell) -> Vec<Found> {
             icon: sign(x),
             goal: match kind {
                 "board" => Goal::Here(Page::Board(x.id, Rc::default())),
-                "card" => Goal::Card(x.id),
+                "card" => Goal::Here(Page::card(x.id)),
                 _ => Goal::Here(Page::Folder(Some(x.id))),
             },
         }).collect::<Vec<_>>()
@@ -78,6 +77,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
     let shown = computed(move || {
         let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: match path {
             "/ask" => Goal::Here(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
+            "/sql" => Goal::Here(Page::sql(None)),
             "/collection" => Goal::Here(Page::Folder(None)),
             "/trash" => Goal::Here(Page::Trash),
             "/data" => Goal::Here(Page::Data),
@@ -91,7 +91,6 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         open.set(false);
         match &f.goal {
             Goal::Here(p) => sh.go(p.clone()),
-            Goal::Card(id) => sh.question(*id),
             Goal::Web(path) => sh.web(path),
         }
     };

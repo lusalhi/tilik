@@ -80,6 +80,15 @@ impl Shell {
         let (x, y) = ((at.x.0 - on.x.0) as f64, (at.y.0 - on.y.0) as f64);
         self.pop(if end { x + w } else { x }, y + h + 6.0, end, rows);
     }
+    /// Menu tepat di bawah sebuah tombol, saat letak kliknya tidak diketahui.
+    pub fn menu_by(&self, me: &ElementRef, rows: Vec<Row>) {
+        let (sh, me) = (*self, me.clone());
+        spawn(async move {
+            if let Some(m) = me.measure().await {
+                sh.pop(m.page.x.0 as f64, m.page.y.0 as f64 + m.frame.size.height.0 as f64 + 6.0, false, rows);
+            }
+        });
+    }
     /// Buka kotak melayang tepat di bawah sebuah tombol.
     pub fn panel_by(&self, me: &ElementRef, w: f64, make: impl Fn() -> View + 'static) {
         let (sh, me, make) = (*self, me.clone(), Rc::new(make));

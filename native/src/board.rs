@@ -1,16 +1,19 @@
 //! Halaman dashboard: melihat, menyaring, dan memperbarui.
 use crate::app::{Page, Shell, slim};
 use crate::data::{Board, Fail, Picked, Tile, asked, filled, get, last, post, run};
-use crate::ask::paths;
-use crate::drill::{fills, leap, merged, pack};
-use crate::format::{ago, count, date};
+use crate::ask::{book_of, db_of, paths};
+use crate::drill::{fills, leap, merged};
+use crate::format::{ago, count};
+use crate::hunt::link;
 use crate::look::*;
 use crate::model::{Chart, blocked, chart, is_kpi};
 use crate::over::{Row, choice, item};
 use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
+use crate::query::{Pick, cond_text};
 use crate::table::{pivot, table};
 use crate::tabs::{Tab, split};
 use crate::ui::*;
+use crate::vars::{fill, param};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -103,8 +106,12 @@ pub fn board(sh: Shell, path: String, id: Option<i64>, from: Rc<Picked>) -> View
     }))
 }
 
+/// Isi filter saat dashboardnya baru dibuka.
+fn defaults(b: &Board) -> Picked {
+    b.params.iter().filter(|p| filled(&p["default"])).map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p["default"].clone())).collect()
+}
 fn show(sh: Shell, b: Rc<Board>, id: Option<i64>, from: &Picked) -> View {
-    let picked = signal(b.params.iter().filter(|p| !p["default"].is_null()).map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p["default"].clone())).collect::<Picked>());
+    let picked = signal(defaults(&b));
     // Yang dibawa dari dashboard sebelumnya menggantikan nilai bawaan. Yang dibawa kosong berarti memang kosong.
     picked.update(|m| from.iter().for_each(|(k, v)| _ = if filled(v) { m.insert(k.clone(), v.clone()) } else { m.remove(k) }));
     // Dashboard yang dibuka lagi lewat tombol kembali memakai filter dan tab yang tadi.
@@ -236,11 +243,15 @@ fn head(sh: Shell, b: Rc<Board>, id: Option<i64>, cells: Rc<Vec<Cell>>, picked: 
             item("link", "Open in browser", web),
         ]);
     };
-    let chips: Vec<AnyElement> = b.params.iter().map(|x| filter(sh, x.clone(), picked)).collect();
-    let any = !chips.is_empty();
+    let chips: Vec<View> = b.params.iter().map(|x| filter(sh, x.clone(), picked, b.clone())).collect();
+    let (any, plain) = (!chips.is_empty(), defaults(&b));
+    let back = plain.clone();
     row().flex_wrap().px(p(SIDE)).pt(move || p(if slim() { 14.0 } else { 22.0 })).pb(p(8.0)).gap(p(8.0)).flex_none().bg(PAGE).w_full().max_w(p(1680.0)).self_center()
         .child(row().flex_grow(1.0).flex_shrink(1.0).basis(move || p(if slim() { window().width.0 as f64 - SIDE * 2.0 } else { 0.0 })).min_w(p(0.0)).gap(p(10.0)).child(say(b.name.clone(), 700, 23.0, 28.75).letter_spacing(p(-0.46)).truncate().flex_shrink(1.0).role(AccessibilityRole::Header)).child(progress(cells)))
-        .child(row().gap(p(8.0)).flex_none().children(chips))
+        .child(row().flex_wrap().gap(p(8.0)).children(chips).child(when(move || picked.with(|m| *m != plain), move || {
+            let back = back.clone();
+            link("", "Reset", move || picked.set(back.clone()))
+        })))
         .child(row().gap(p(4.0)).flex_none()
             .when(any, |v| v.child(when(move || !slim(), || view().w(p(1.0)).h(p(20.0)).mx(p(6.0)).bg(LINE))))
             .child(tool("Refresh all", 34.0, icon("refresh", 16.0)).on_press(move || tick.update(|n| *n += 1)))
@@ -307,122 +318,55 @@ fn progress(cells: Rc<Vec<Cell>>) -> AnyElement {
     })
 }
 
-const QUICK: [&[(&str, i64, &str)]; 3] = [&[("this", 1, "day"), ("past", 1, "day"), ("past", 7, "day"), ("past", 30, "day")], &[("this", 1, "week"), ("past", 1, "week"), ("this", 1, "month"), ("past", 1, "month"), ("past", 3, "month"), ("past", 12, "month")], &[("this", 1, "year"), ("past", 1, "year")]];
 const UNITS: [(&str, &str); 6] = [("", "Card default"), ("day", "Day"), ("week", "Week"), ("month", "Month"), ("quarter", "Quarter"), ("year", "Year")];
 
-/// "last 3 months" atau "today", dari syarat waktu yang relatif.
-fn relative(r: &Value) -> String {
-    let (dir, unit, n) = (r["dir"].as_str().unwrap_or("past"), r["unit"].as_str().unwrap_or("day"), r["n"].as_i64().unwrap_or(1));
-    let now = if unit == "day" { "today".to_string() } else { format!("this {unit}") };
-    let side = if dir == "past" { "last" } else { "next" };
-    let with = r["current"] == true;
-    match (dir, n) {
-        ("this", _) => now,
-        ("past", 1) if !with && unit == "day" => "yesterday".into(),
-        ("next", 1) if !with && unit == "day" => "tomorrow".into(),
-        _ => format!("{side} {}{}", if n == 1 { unit.to_string() } else { format!("{n} {unit}s") }, if with { format!(" + {now}") } else { String::new() }),
-    }
-}
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or(String::new(), |a| a.to_uppercase().collect::<String>() + c.as_str())
-}
-/// Isi filter yang sedang dipakai, dalam beberapa kata.
-fn spoken(v: &Value) -> String {
-    if let Some(s) = v.as_str() {
-        return s.into();
-    }
-    let args = v["args"].as_array().cloned().unwrap_or_default();
-    let one = |v: &Value| match v {
-        Value::String(s) if s.len() >= 10 && crate::format::pieces(s).is_some() => date(s, None, false),
-        Value::String(s) => s.clone(),
-        Value::Bool(b) => if *b { "Yes" } else { "No" }.into(),
-        Value::Null => "empty".into(),
-        v => v.to_string(),
+/// Satu saringan dashboard. home: kartu-kartunya, untuk mencari kolom asal pilihannya.
+fn filter(sh: Shell, x: Value, picked: Signal<Picked>, home: Rc<Board>) -> View {
+    let (id, kind) = (x["id"].as_str().unwrap_or_default().to_string(), x["type"].as_str().unwrap_or_default().to_string());
+    let now = {
+        let id = id.clone();
+        computed(move || picked.with(|m| m.get(&id).cloned().unwrap_or_default()))
     };
-    let first = args.first().map(&one).unwrap_or_default();
-    match (v["op"].as_str().unwrap_or_default(), args.len()) {
-        ("rel", _) => relative(&args[0]),
-        ("=", 0..=2) => args.iter().map(one).collect::<Vec<_>>().join(" or "),
-        ("=", n) => format!("{first} and {} more", n - 1),
-        ("!=", n) => format!("not {first}{}", if n > 1 { format!(" and {} more", n - 1) } else { String::new() }),
-        ("between", 2..) => format!("{first} \u{2013} {}", one(&args[1])),
-        ("on", _) => first,
-        ("bucket", 2..) => args[1].as_str().map_or(String::new(), |s| date(s, args[0].as_str(), false)),
-        ("is_null" | "is_empty", _) => "empty".into(),
-        ("not_null" | "not_empty", _) => "not empty".into(),
-        (">", _) => format!("greater than {first}"),
-        (">=", _) => format!("at least {first}"),
-        ("<", _) => format!("less than {first}"),
-        ("<=", _) => format!("at most {first}"),
-        (op, _) => format!("{} {first}", op.replace('_', " ")),
-    }
-}
-
-/// Satu saringan dashboard. Pilihannya ditampilkan sebagai menu.
-fn filter(sh: Shell, x: Value, picked: Signal<Picked>) -> AnyElement {
-    let (id, name) = (x["id"].as_str().unwrap_or_default().to_string(), x["name"].as_str().unwrap_or_default().to_string());
-    let x = Rc::new(x);
-    let list: Signal<Rc<Vec<Value>>> = signal(Rc::new(Vec::new()));
-    let listed = x["type"] != "date" && x["type"] != "unit";
-    if let (true, Some(f)) = (listed, x["field"].as_i64()) {
-        spawn(async move {
-            if let Ok(v) = get::<Value>(format!("/api/fields/{f}/values?q=")).await {
-                list.set(Rc::new(v["values"].as_array().cloned().unwrap_or_default()));
-            }
+    let put: Rc<dyn Fn(Value)> = Rc::new(move |v| picked.update(|m| if filled(&v) { _ = m.insert(id.clone(), v) } else { _ = m.remove(&id) }));
+    let (unit, numeric, save) = (kind == "unit", kind == "number", put.clone());
+    let told = move |v: &Value| match v.as_str() {
+        Some(u) => UNITS.iter().find(|x| x.0 == u).map_or(u.into(), |x| x.1.to_lowercase()),
+        None => cond_text(v["op"].as_str().unwrap_or_default(), v["args"].as_array().map_or(&[], Vec::as_slice), numeric),
+    };
+    param(x["name"].as_str().unwrap_or_default().to_string(), true, now, told, move |me| {
+        let was = now.get_untracked();
+        if unit {
+            let one = |(k, l): (&'static str, &str)| {
+                let save = save.clone();
+                choice(l, was.as_str().unwrap_or_default() == k, move || save(k.into()))
+            };
+            return sh.menu_by(&me, UNITS.map(one).into());
+        }
+        let (save, home, kind, field) = (save.clone(), home.clone(), kind.clone(), x["field"].as_i64());
+        let apply: Rc<dyn Fn(Value)> = Rc::new(move |v| {
+            sh.shut();
+            save(v);
         });
-    }
-    dynamic(move || {
-        let (id, x, name) = (id.clone(), x.clone(), name.clone());
-        let now = picked.with(|m| m.get(&id).filter(|v| filled(v)).cloned());
-        let set = {
-            let id = id.clone();
-            move |v: Option<Value>| picked.update(|m| match v {
-                Some(v) => _ = m.insert(id.clone(), v),
-                None => _ = m.remove(&id),
-            })
-        };
-        let open = {
-            let (now, set) = (now.clone(), set.clone());
-            move |e: &PressEvent| {
-                let item = |name: String, on: bool, v: Option<Value>| {
-                    let set = set.clone();
-                    choice(name, on, move || set(v.clone()))
-                };
-                let mut items = Vec::new();
-                if x["type"] == "unit" {
-                    items.extend(UNITS.map(|(k, l)| item(l.into(), now.as_ref().and_then(Value::as_str).unwrap_or_default() == k, Some(k).filter(|k| !k.is_empty()).map(Value::from))));
-                } else if x["type"] == "date" {
-                    items.push(item("All time".into(), now.is_none(), None));
-                    for group in QUICK {
-                        items.push(Row::Line);
-                        items.extend(group.iter().map(|(dir, n, unit)| {
-                            let r = if *dir == "this" { json!({ "dir": dir, "unit": unit }) } else { json!({ "dir": dir, "n": n, "unit": unit }) };
-                            let on = now.as_ref().is_some_and(|v| v["op"] == "rel" && relative(&v["args"][0]) == relative(&r));
-                            item(cap(&relative(&r)), on, Some(json!({ "op": "rel", "args": [r] })))
-                        }));
-                    }
-                } else {
-                    let had: Vec<Value> = now.as_ref().filter(|v| v["op"] == "=").and_then(|v| v["args"].as_array().cloned()).unwrap_or_default();
-                    items.push(item("All".into(), now.is_none(), None));
-                    items.push(Row::Line);
-                    for v in untracked(|| list.get()).iter().take(60) {
-                        let on = had.contains(v);
-                        let next: Vec<Value> = if on { had.iter().filter(|h| *h != v).cloned().collect() } else { had.iter().cloned().chain([v.clone()]).collect() };
-                        items.push(item(v.as_str().map_or(v.to_string(), str::to_string), on, (!next.is_empty()).then(|| json!({ "op": "=", "args": next }))));
+        // Kolomnya baru dicari saat isiannya dibuka.
+        let col = signal((kind != "text" || field.is_none()).then(|| Pick { ty: match kind.as_str() { "date" => "datetime", "number" => "float", _ => "text" }.into(), ..Pick::default() }));
+        if let (None, Some(f)) = (col.get_untracked(), field) {
+            spawn(async move {
+                let mut dbs: Vec<i64> = home.tiles.iter().filter_map(|t| t.card.as_ref()).map(|c| db_of(&c.ask)).collect();
+                dbs.sort();
+                dbs.dedup();
+                for db in dbs {
+                    if let Some((_, f)) = book_of(None, &json!({ "query": { "db": db } })).await.ok().as_ref().and_then(|b| b.field(f)) {
+                        return col.set(Some(Pick::of(Value::Null, f)));
                     }
                 }
-                sh.menu_under(e, 0.0, 34.0, false, items);
-            }
-        };
-        let on = now.is_some();
-        row().h(p(34.0)).rounded(p(8.0)).flex_none().bg(if on { CARD } else { WELL }).border(p(1.0)).border_color(if on { ACTION } else { WELL }).hover(|s| s.bg(WASH))
-            .child(row().h_full().pl(p(12.0)).pr(p(if on { 6.0 } else { 10.0 })).gap(p(7.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(move |e: &PressEvent| open(e))
-                .child(say(name, 600, 14.0, 21.0).text_color(if on { INK2 } else { INK }))
-                .when_some(now, |v, now| v.child(say(spoken(&now), 650, 14.0, 21.0).truncate().max_w(p(300.0))))
-                .child(icon("chevDown", 13.0)))
-            .when(on, |v| v.child(tool("Clear", 26.0, icon("x", 12.0)).mr(p(3.0)).on_press(move || set(None))))
-    })
+                col.set(Some(Pick { ty: "text".into(), ..Pick::default() }));
+            });
+        }
+        sh.panel_by(&me, 320.0, move || {
+            let (was, apply) = (was.clone(), apply.clone());
+            view().child(dynamic(move || col.get().map_or_else(|| loading().h(p(160.0)), |c| fill(sh, c, was.clone(), apply.clone()))))
+        });
+    }, move || put(Value::Null))
 }
 
 /// Satu kotak: judul bagian, catatan, atau kartu.
@@ -465,11 +409,9 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
         move || {
             let now = body();
             let plain = now["filters"].as_array().is_none_or(Vec::is_empty) && now["vars"].as_object().is_none_or(|v| v.is_empty()) && now["unit"].is_null();
-            // Yang ditulis dengan SQL masih dibuka di browser.
             match card.id {
-                Some(id) if card.ask["native"].is_object() && plain => sh.web(&format!("/ask/{id}")),
-                Some(id) if card.ask["native"].is_object() => sh.web(&format!("/ask/{id}#{}", pack(&json!({ "ask": card.ask, "viz": card.viz, "vars": now["vars"] })))),
                 Some(id) if plain => sh.hop(Page::card(id)),
+                Some(id) if card.ask["native"].is_object() => sh.hop(Page::draft(json!({ "id": id, "vars": now["vars"] }))),
                 _ => sh.hop(Page::query(merged(&card, &now), card.viz.clone())),
             }
         }
@@ -748,14 +690,5 @@ mod tests {
         let (slim, tall) = place(&[t(0, 0, 6, 4), t(6, 0, 6, 5), t(0, 5, 24, 5)], 600.0);
         assert_eq!((slim[0].2, slim[1].0, slim[2].1), (294.0, 306.0, 220.0));
         assert_eq!(tall, 220.0 + 208.0);
-    }
-
-    #[test]
-    fn filters_are_spoken_in_a_few_words() {
-        assert_eq!(spoken(&json!({ "op": "rel", "args": [{ "dir": "past", "n": 3, "unit": "month" }] })), "last 3 months");
-        assert_eq!(spoken(&json!({ "op": "rel", "args": [{ "dir": "past", "n": 1, "unit": "day" }] })), "yesterday");
-        assert_eq!(spoken(&json!({ "op": "=", "args": ["Bali", "Medan", "Solo"] })), "Bali and 2 more");
-        assert_eq!(spoken(&json!({ "op": "between", "args": ["2026-01-02", "2026-02-03"] })), "2 Jan 2026 \u{2013} 3 Feb 2026");
-        assert_eq!(cap("this week"), "This week");
     }
 }

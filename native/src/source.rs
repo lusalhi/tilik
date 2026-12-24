@@ -152,7 +152,7 @@ pub fn source(sh: Shell, id: i64) -> View {
         if s.kind == "uploads" {
             tools.push(button(Kind::Soft, "upload", "Upload file").on_press(move || pick(sh)));
         }
-        tools.push(button(Kind::Soft, "sql", "Write SQL").on_press(move || sh.web(&format!("/sql?db={id}"))));
+        tools.push(button(Kind::Soft, "sql", "Write SQL").on_press(move || sh.go(Page::sql(Some(id)))));
         tools.push(if s.status == "syncing" { button(Kind::Soft, "", "Reread tables").opacity(0.6).child(spinner(14.0)) } else { button(Kind::Soft, "refresh", "Reread tables").on_press(sync) });
         let menu = s.clone();
         tools.push(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| {

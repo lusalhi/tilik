@@ -88,15 +88,6 @@ pub fn ways(ask: &Value, res: &Res, dot: &Dot) -> Vec<Way> {
     out
 }
 
-/// Isi halaman web yang ikut di alamatnya.
-pub fn pack(v: &Value) -> String {
-    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    v.to_string().as_bytes().chunks(3).flat_map(|c| {
-        let n = c.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - c.len()));
-        (0..=c.len()).map(move |i| ABC[(n >> (18 - 6 * i) & 63) as usize] as char)
-    }).collect()
-}
-
 /// Filter dashboard yang bisa diisi dengan titik yang diklik: nomor filternya, namanya, dan isinya.
 pub fn fills(params: &[Value], maps: &Value, res: &Res, dot: &Dot) -> Vec<(String, String, Value)> {
     dot.dims.iter().flat_map(|(i, v)| {
@@ -196,10 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn addresses_are_read_by_the_web_page() {
-        assert_eq!(pack(&json!("a")), "ImEi");
-        assert_eq!(pack(&json!("ab")), "ImFiIg");
-        assert_eq!(pack(&json!("abc")), "ImFiYyI");
+    fn partial_dates_become_whole_days() {
         assert_eq!((day_of(&json!("2026-12")), day_of(&json!("2026-12-24 10:00")), day_of(&json!("2026-123"))), (Some("2026-12-01".into()), Some("2026-12-24".into()), None));
     }
 }

@@ -38,7 +38,7 @@ pub struct Pick {
     pub field: Option<Field>,
 }
 impl Pick {
-    fn of(r: Value, f: &Field) -> Pick {
+    pub fn of(r: Value, f: &Field) -> Pick {
         Pick { r, label: f.label.clone(), ty: if f.coerce.is_some() { "datetime".into() } else { f.ty.clone() }, semantic: f.semantic.clone(), field: Some(f.clone()) }
     }
     /// Untuk menulis nilainya sesuai jenis kolomnya.

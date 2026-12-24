@@ -91,6 +91,7 @@ pub fn home(sh: Shell) -> View {
                 view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
                     "/data" => sh.go(Page::Data),
                     "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
+                    "/sql" => sh.go(Page::sql(None)),
                     _ => sh.web(path),
                 })
                     .child(icon(mark, 20.0).text_color(INK2).mb(p(9.0)))

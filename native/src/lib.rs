@@ -27,11 +27,13 @@ mod saves;
 mod settings;
 mod sketch;
 mod source;
+mod sql;
 mod steps;
 mod table;
 mod tabs;
 mod ui;
 mod upload;
+mod vars;
 
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;

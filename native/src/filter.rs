@@ -36,7 +36,7 @@ pub fn editor(sh: Shell, item: Pick, old: Value, save: Save, gone: Option<Go>) -
         tap("", name, None, move || save(json!({ "op": op, "args": args })))
     };
     if item.is_time() {
-        return view().child(dates(sh, old, item.ty == "datetime", save)).when_some(gone, |v, go| v.child(row().px(p(14.0)).pb(p(12.0)).child(button(Kind::Bare, "trash", "Delete filter").on_press(move || away(&go)))));
+        return view().child(dates(sh, old, item.ty == "datetime", true, save)).when_some(gone, |v, go| v.child(row().px(p(14.0)).pb(p(12.0)).child(button(Kind::Bare, "trash", "Delete filter").on_press(move || away(&go)))));
     }
     if item.ty == "bool" {
         return view().p(p(5.0)).child(quick("Yes", "=", json!([true]))).child(quick("No", "=", json!([false]))).child(quick("Empty", "is_null", json!([]))).child(quick("Not empty", "not_null", json!([])))
@@ -275,7 +275,8 @@ fn day_of(t: &str, clock: bool) -> Option<String> {
     Some(if clock { full[..16].replace(' ', "T") } else { full[..10].to_string() })
 }
 
-fn dates(sh: Shell, old: Value, clock: bool, save: Save) -> View {
+/// Saringan waktu. blanks: boleh memilih yang kosong saja.
+pub fn dates(sh: Shell, old: Value, clock: bool, blanks: bool, save: Save) -> View {
     let (op, args) = (old["op"].as_str().unwrap_or_default().to_string(), old["args"].as_array().cloned().unwrap_or_default());
     let first = args.first().cloned().unwrap_or_default();
     let is_quick = op == "rel" && QUICK.iter().flat_map(|g| g.iter()).any(|(n, u)| same_rel(&quick_of(*n, u), &first));
@@ -325,14 +326,14 @@ fn dates(sh: Shell, old: Value, clock: bool, save: Save) -> View {
     view()
         .child(view().px(p(14.0)).pt(p(12.0)).child(seg("How to pick the time", move || tab.get(), vec![(0, "Quick", ""), (1, "Relative", ""), (2, "Calendar", ""), (3, "Recurring", "")], move |t| tab.set(t))))
         .child(dynamic(move || match tab.get() {
-            0 => quick(&old, &save),
+            0 => quick(&old, blanks, &save),
             1 => relative(sh, rel, many, clock),
             2 => cal.view(clock),
             _ => recurring(sh, piece, set, clock),
         }))
         .child(when(move || tab.get() != 0, move || view().px(p(14.0)).pb(p(12.0)).child(foot(None, ready, go.clone()))))
 }
-fn quick(old: &Value, save: &Save) -> View {
+fn quick(old: &Value, blanks: bool, save: &Save) -> View {
     let one = |name: String, on: bool, v: Value| {
         let save = save.clone();
         tap("", name, Some(on), move || save(v.clone()))
@@ -345,7 +346,11 @@ fn quick(old: &Value, save: &Save) -> View {
         }));
         rows.push(rule());
     }
-    rows.extend([("not_null", "Not empty"), ("is_null", "Empty")].map(|(op, name)| one(name.into(), old["op"] == op, json!({ "op": op, "args": [] }))));
+    if blanks {
+        rows.extend([("not_null", "Not empty"), ("is_null", "Empty")].map(|(op, name)| one(name.into(), old["op"] == op, json!({ "op": op, "args": [] }))));
+    } else {
+        rows.pop();
+    }
     view().child(scroll().max_h(p(400.0)).child(view().p(p(5.0)).children(rows)))
 }
 fn relative(sh: Shell, rel: Signal<Value>, many: Signal<String>, clock: bool) -> View {
@@ -396,6 +401,20 @@ fn recurring(sh: Shell, piece: Signal<&'static str>, set: Signal<Rc<Vec<i64>>>, 
         }))
 }
 
+/// Pilih satu tanggal. save dipanggil dengan null kalau dikosongkan.
+pub fn day(old: &str, save: Save) -> View {
+    let cal = Cal { op: signal("on"), a: signal(old.to_string()), b: signal(String::new()), clock: signal(false), last: signal(false) };
+    let made = move || cal.a.with(|t| if t.trim().is_empty() { Some(Value::Null) } else { day_of(t, false).map(Value::from) });
+    let go: Go = Rc::new(move || if let Some(v) = untracked(made) {
+        save(v);
+    });
+    let enter = go.clone();
+    view().p(p(14.0)).gap(p(11.0))
+        .child(boxed(bound(cal.a, "YYYY-MM-DD", true).on_submit(move |_: &str| away(&enter))))
+        .child(cal.grid(cal.month()))
+        .child(foot(None, move || made().is_some(), go))
+}
+
 /// Rentang yang dipilih di kalender.
 #[derive(Clone, Copy)]
 struct Cal {
@@ -419,6 +438,11 @@ impl Cal {
         };
         Some(json!({ "op": op, "args": args }))
     }
+    /// Bulan yang tampil, mulai dari tanggal yang terisi.
+    fn month(self) -> Signal<i64> {
+        let start = untracked(|| self.a.with(|t| day_of(t, false)).or_else(|| self.b.with(|t| day_of(t, false)))).unwrap_or_else(|| prefs().now.get(..10).unwrap_or("2026-01-01").to_string());
+        signal(pieces(&start).map_or(24312, |d| d.y * 12 + d.m - 1))
+    }
     fn view(self, clock: bool) -> View {
         let Cal { op, a, b, clock: timed, last } = self;
         let hold = move || if timed.get() { "YYYY-MM-DD HH:MM" } else { "YYYY-MM-DD" };
@@ -431,16 +455,13 @@ impl Cal {
             })
         };
         let two = move || op.get() == "between";
-        // Bulan yang tampil mulai dari tanggal yang terisi.
-        let start = untracked(|| a.with(|t| day_of(t, false)).or_else(|| b.with(|t| day_of(t, false)))).unwrap_or_else(|| prefs().now.get(..10).unwrap_or("2026-01-01").to_string());
-        let month = signal(pieces(&start).map_or(24312, |d| d.y * 12 + d.m - 1));
         view().p(p(14.0)).gap(p(11.0))
             .child(seg("Time bounds", move || op.get(), vec![("between", "Range", ""), ("on", "On", ""), ("before", "Before", ""), ("after", "After", "")], move |v| {
                 op.set(v);
                 last.set(false);
             }))
             .child(row().gap(p(8.0)).child(one(a, false)).child(when(two, move || row().flex_1().gap(p(8.0)).child(say("to", 450, 14.0, 21.0)).child(one(b, true)))))
-            .child(self.grid(month))
+            .child(self.grid(self.month()))
             .when(clock, |v| v.child(check("Include time", move || timed.get(), move |on| {
                 timed.set(on);
                 for t in [a, b] {

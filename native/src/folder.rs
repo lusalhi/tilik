@@ -155,7 +155,7 @@ impl Shell {
         match x.kind.as_str() {
             "board" => self.go(Page::Board(x.id, Rc::default())),
             "folder" => self.go(Page::Folder(Some(x.id))),
-            _ => self.question(x.id),
+            _ => self.go(Page::card(x.id)),
         }
     }
 }
