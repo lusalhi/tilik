@@ -161,6 +161,24 @@ pub fn run(plan: Plan) -> Result<(), String> {
     out
 }
 
+/// Jendela yang digambar langsung oleh sistem, tanpa mesin web. Aturannya sama dengan `run`.
+#[cfg(feature = "nsh")]
+pub fn native(port: u16, dir: &Path, remote: &Arc<Remote>) -> Result<(), String> {
+    use tilik_native::Order;
+    let (to, orders) = std::sync::mpsc::channel();
+    remote.link(Some(Box::new(move |c| {
+        let _ = match c {
+            Cmd::Focus => to.send(Order::Focus),
+            Cmd::Dark(d) => to.send(Order::Dark(d)),
+            Cmd::Exit => to.send(Order::Exit),
+            _ => Ok(()),
+        };
+    })));
+    let out = tilik_native::open(port, Some(dir.join("window")), orders);
+    remote.link(None);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

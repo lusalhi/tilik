@@ -32,8 +32,16 @@ const PORT: u16 = 7373;
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Window,
+    #[cfg(feature = "nsh")]
+    Native,
     Browser,
     Nothing,
+}
+impl View {
+    /// Tilik punya jendelanya sendiri, jadi menutupnya berarti menutup Tilik.
+    fn own(self) -> bool {
+        !matches!(self, View::Browser | View::Nothing)
+    }
 }
 
 struct Args {
@@ -68,6 +76,8 @@ fn args() -> Result<Args, String> {
             "--port" => a.port = Some(it.next().and_then(|p| p.parse().ok()).ok_or("--port needs a number from 1 to 65535")?),
             "--data-dir" => a.dir = Some(it.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
             "--browser" => a.view = View::Browser,
+            #[cfg(feature = "nsh")]
+            "--native" => a.view = View::Native,
             "--no-browser" => a.view = View::Nothing,
             "--no-sample" => a.sample = false,
             "--detach" => a.detach = true,
@@ -78,7 +88,8 @@ fn args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                println!("{HELP}");
+                let native = if cfg!(feature = "nsh") { "  --native             Preview the new window that needs no web engine\n" } else { "" };
+                println!("{HELP}{native}");
                 std::process::exit(0);
             }
             // macOS lama menambahkan argumen ini saat aplikasi dibuka lewat Finder.
@@ -156,7 +167,7 @@ fn wake(dir: &Path, view: View) {
     let port = port.unwrap_or(PORT);
     let url = format!("http://localhost:{port}");
     println!("Tilik is already running at {url}");
-    let shown = view == View::Window && {
+    let shown = view.own() && {
         desk::pass_focus();
         focus(port).unwrap_or(false)
     };
@@ -186,7 +197,7 @@ fn start(a: Args) -> Res<()> {
     let url = format!("http://localhost:{port}");
 
     println!("\n  Tilik {} is running.\n\n  Address : {url}\n  Data    : {}", env!("CARGO_PKG_VERSION"), dir.display());
-    println!("  To stop : {}\n", if a.view == View::Window { "close its window" } else { "Settings > Quit Tilik, or press Ctrl+C here" });
+    println!("  To stop : {}\n", if a.view.own() { "close its window" } else { "Settings > Quit Tilik, or press Ctrl+C here" });
 
     let _in = rt.enter();
     if a.sample {
@@ -225,6 +236,14 @@ fn start(a: Args) -> Res<()> {
                 }
             }
         }
+        #[cfg(feature = "nsh")]
+        View::Native => match window::native(port, &dir, &app.window) {
+            Ok(()) => app.quit.notify_one(),
+            Err(e) => {
+                eprintln!("  The native window can't be opened here ({e}), so Tilik opens in your browser. To stop: Settings > Quit Tilik.");
+                show(&url);
+            }
+        },
         View::Browser => show(&url),
         View::Nothing => {}
     }

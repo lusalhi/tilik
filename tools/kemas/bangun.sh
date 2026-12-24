@@ -12,7 +12,7 @@ for s in "${apa[@]}"; do
       # DuckDB butuh kompiler C++ dengan utas POSIX dan berkas objek ukuran besar.
       export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-posix CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++-posix AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
       export CXXFLAGS_x86_64_pc_windows_gnu="-Wa,-mbig-obj" CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc-posix
-      cargo build --release --locked --target x86_64-pc-windows-gnu --target-dir "$hasil/kemas-windows"
+      cargo build --release --locked --features nsh --target x86_64-pc-windows-gnu --target-dir "$hasil/kemas-windows"
       pilih+=(--windows "$hasil/kemas-windows/x86_64-pc-windows-gnu/release/tilik.exe") ;;
     linux)
       # glibc 2.17 supaya jalan juga di distro lama.

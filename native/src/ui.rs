@@ -1,0 +1,156 @@
+//! Bagian tampilan yang dipakai bersama: ikon, tulisan, tombol, dan keterangan yang mengikuti tetikus.
+use crate::format::grew_mark;
+use crate::look::*;
+use crate::model::Mood;
+use crate::plot::Tip;
+use nsh_core::element::ImageSrc;
+use nsh_core::prelude::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub fn p(v: f64) -> Points {
+    px(v as f32)
+}
+
+thread_local! { static ICONS: HashMap<&'static str, String> = icons(); }
+/// Ikon dibaca dari berkas yang sama dengan antarmuka web, supaya keduanya tidak pernah berbeda.
+fn icons() -> HashMap<&'static str, String> {
+    let line = |l: &'static str| {
+        let (name, rest) = l.trim().split_once(": ")?;
+        Some((name.trim_matches('"'), serde_json::from_str(rest.strip_suffix(',').unwrap_or(rest)).ok()?))
+    };
+    include_str!("../../web/app/icons.js").lines().filter_map(line).collect()
+}
+fn drawn(name: &str, size: f64, fill: bool) -> Svg {
+    let shapes = ICONS.with(|m| m.get(name).cloned().unwrap_or_default());
+    let fill = if fill { "currentColor" } else { "none" };
+    svg(ImageSrc::svg_markup(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="{fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#)))
+        .w(p(size)).h(p(size)).flex_none()
+}
+pub fn icon(name: &str, size: f64) -> Svg {
+    drawn(name, size, false)
+}
+pub fn icon_full(name: &str, size: f64) -> Svg {
+    drawn(name, size, true)
+}
+pub fn logo() -> Svg {
+    let of = |c: AdaptiveColor| hex(if dark() { c.dark } else { c.light });
+    svg(move || {
+        let (a, b, c) = (of(NILA), of(KUNYIT), of(BATA));
+        ImageSrc::svg_markup(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="25" viewBox="0 0 100 104"><path fill="{a}" d="M0 48h28v56H0z"/><circle fill="{a}" cx="14" cy="26" r="14"/><path fill="{b}" d="M36 0h28v104H36z"/><path fill="{c}" d="M72 48h28v56H72z"/><circle fill="{c}" cx="86" cy="26" r="14"/></svg>"#))
+    }).w(p(24.0)).h(p(25.0)).flex_none()
+}
+fn hex(c: Hsla) -> String {
+    let c = c.to_rgb();
+    let n = |v: f32| (v * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", n(c.r), n(c.g), n(c.b))
+}
+
+/// Tulisan satu baris. line: tinggi barisnya.
+pub fn say(s: impl IntoReactive<SharedString>, weight: u16, size: f64, line: f64) -> Text {
+    text(s).font_weight(FontWeight(weight)).text_size(p(size)).line_height(p(line))
+}
+pub fn row() -> View {
+    view().flex_row().items_center()
+}
+fn press(name: impl IntoReactive<SharedString>, h: f64) -> View {
+    row().h(p(h)).rounded(p(8.0)).flex_none().cursor_pointer().accessible(true).role(AccessibilityRole::Button).label(name).focusable(true)
+}
+/// Keterangan singkat sebuah tombol atau ikon.
+pub fn hint(t: &str) -> AnyElement {
+    view().max_w(p(320.0)).px(p(9.0)).py(p(5.0)).rounded(p(8.0)).bg(RAISE).border(p(1.0)).border_color(LINE).child(say(t.to_string(), 550, 12.5, 18.75).text_color(INK)).into_element()
+}
+/// Tombol yang isinya hanya ikon.
+pub fn tool(name: &'static str, size: f64, inside: impl IntoElement) -> View {
+    press(name, size).w(p(size)).justify_center().text_color(INK2).hover(|s| s.bg(WASH).text_color(INK)).tooltip(hint(name)).child(inside)
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Main,
+    Soft,
+}
+pub fn button(kind: Kind, sign: &str, name: &'static str) -> View {
+    let b = press(name, 34.0).px(p(13.0)).gap(p(7.0)).border(p(1.0));
+    let b = match kind {
+        Kind::Main => b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).hover(|s| s.bg(ACTION2).border_color(ACTION2)),
+        Kind::Soft => b.bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)),
+    };
+    b.when(!sign.is_empty(), |b| b.child(icon(sign, 16.0))).child(say(name, 600, 13.5, 20.0))
+}
+/// Tautan di dalam kalimat.
+pub fn link(name: impl IntoReactive<SharedString> + Clone, go: impl Fn() + 'static) -> Text {
+    say(name, 600, 14.0, 21.0).text_color(LINK).cursor_pointer().on_press(move || go())
+}
+pub fn spinner(size: f64) -> View {
+    view().w(p(size)).h(p(size)).flex_none().animate_spin().child(svg(ImageSrc::svg_markup(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M12 2.5A9.5 9.5 0 1 1 2.5 12"/></svg>"#)).w(p(size)).h(p(size)))
+}
+/// Baru muncul kalau memuatnya agak lama, supaya tidak berkedip.
+pub fn loading() -> View {
+    let late = signal(false);
+    set_timeout(std::time::Duration::from_millis(250), move || late.set(true));
+    row().flex_1().justify_center().gap(p(10.0)).p(p(30.0)).text_color(INK2)
+        .child(when(move || late.get(), || row().gap(p(10.0)).child(spinner(16.0)).child(say("Loading\u{2026}", 450, 14.0, 21.0))))
+}
+/// Pesan di tengah tempat kosong.
+pub fn empty(sign: &str, title: &str, note: &str) -> View {
+    view().flex_1().items_center().justify_center().gap(p(7.0)).p(p(34.0))
+        .when(!sign.is_empty(), |v| v.child(row().w(p(46.0)).h(p(46.0)).mb(p(4.0)).rounded(p(12.0)).justify_center().bg(WASH).text_color(INK2).child(icon(sign, 22.0))))
+        .child(say(title.to_string(), 700, 15.0, 22.0).text_center())
+        .when(!note.is_empty(), |v| v.child(say(note.to_string(), 450, 14.0, 21.0).text_color(INK2).text_center().max_w(p(340.0))))
+}
+
+/// Keterangan yang sedang tampil, dan letak tetikusnya di jendela.
+#[derive(Clone, PartialEq)]
+pub struct Hint {
+    pub x: f64,
+    pub y: f64,
+    pub tip: Rc<Tip>,
+}
+const ROW: f64 = 20.0;
+/// Ukurannya dihitung dulu supaya langsung muncul di tempat yang benar.
+fn spread(tip: &Tip) -> (f64, f64) {
+    let w = |t: &str, weight: u16| wide(t, weight, 12.5);
+    let rows = tip.rows.iter().map(|r| 17.0 + if r.value.is_empty() { 0.0 } else { w(&r.value, 650) + 8.0 } + if r.mood.is_some_and(|m| m.0 != 0.0) { 14.0 } else { 0.0 } + w(&r.name, if r.on { 650 } else { 450 }));
+    let long = rows.fold(w(&tip.title, 650), f64::max).max(w(tip.foot, 450));
+    let foot = if tip.foot.is_empty() { 0.0 } else { 5.0 + 18.75 * (w(tip.foot, 450) / 294.0).ceil() };
+    let title = match (tip.title.is_empty(), tip.rows.is_empty()) {
+        (true, _) => 0.0,
+        (_, true) => 18.75,
+        _ => 22.75,
+    };
+    ((long + 28.0).min(320.0).ceil(), 20.0 + title + ROW * tip.rows.len() as f64 + foot)
+}
+/// Bayangan untuk yang melayang di atas halaman.
+pub fn float() -> Vec<BoxShadow> {
+    let one = |y: f32, blur: f32, light: f32, night: f32| BoxShadow { offset_x: px(0.0), offset_y: px(y), blur: px(blur), spread: px(0.0), color: if dark() { Rgba { r: 0.0, g: 0.0, b: 0.0, a: night } } else { Rgba { a: light, ..rgb(0x17191c) } }.into(), inset: false };
+    vec![one(2.0, 6.0, 0.07, 0.35), one(if dark() { 16.0 } else { 14.0 }, if dark() { 44.0 } else { 38.0 }, 0.15, 0.55)]
+}
+/// Lapisan keterangan. Dipasang sekali, di atas semua isi jendela.
+pub fn hints(at: Signal<Option<Hint>>) -> AnyElement {
+    dynamic(move || {
+        let Hint { x, y, tip } = at.get()?;
+        let ((w, h), all) = (spread(&tip), window());
+        let (ww, wh) = (all.width.0 as f64, all.height.0 as f64);
+        let left = if x + 14.0 + w > ww - 8.0 { x - w - 14.0 } else { x + 14.0 }.max(8.0);
+        let top = if y - h - 12.0 < 8.0 { y + 16.0 } else { y - h - 12.0 }.min(wh - h - 8.0);
+        let line = |r: &crate::plot::TipRow| {
+            let (sign, ink) = r.mood.map_or(("", INK), |(d, m)| (grew_mark(d), match m {
+                Mood::Good => GOOD,
+                Mood::Bad => DANGER,
+                Mood::Flat => INK2,
+            }));
+            let dot = view().w(p(9.0)).h(p(9.0)).rounded(p(3.0)).flex_none();
+            row().h(p(ROW)).gap(p(8.0))
+                .child(match r.color {
+                    Some(c) => dot.bg(c),
+                    None => dot,
+                })
+                .when(!r.value.is_empty(), |v| v.child(row().gap(p(2.0)).flex_none().text_color(ink).when(!sign.is_empty(), |v| v.child(icon(sign, 12.0))).child(say(r.value.clone(), 650, 12.5, ROW).whitespace_nowrap())))
+                .child(say(r.name.clone(), if r.on { 650 } else { 450 }, 12.5, ROW).text_color(if r.on { INK } else { INK2 }).truncate().flex_shrink(1.0))
+        };
+        Some(view().absolute().left(p(left)).top(p(top)).w(p(w)).h(p(h)).px(p(12.0)).py(p(9.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(8.0)).shadow(float()).pointer_events(PointerEvents::None)
+            .when(!tip.title.is_empty(), |v| v.child(say(tip.title.clone(), 650, 12.5, 18.75).truncate().mb(p(if tip.rows.is_empty() { 0.0 } else { 4.0 }))))
+            .children(tip.rows.iter().map(line))
+            .when(!tip.foot.is_empty(), |v| v.child(say(tip.foot, 450, 12.5, 18.75).text_color(INK2).mt(p(5.0)))))
+    })
+}

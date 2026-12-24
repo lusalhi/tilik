@@ -1,0 +1,194 @@
+//! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
+use crate::board::board;
+use crate::Order;
+use crate::data::{Boot, Item, get, put};
+use crate::find::finder;
+use crate::format::set_prefs;
+use crate::home::home;
+use crate::look::*;
+use crate::ui::*;
+use nsh_core::element::desktop::{MenuItem, WindowRef, current_window, popup_menu_at, quit, window as app_window};
+use nsh_core::prelude::*;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::mpsc::Receiver;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Home,
+    Board(i64),
+    Summary(i64),
+}
+
+/// Keadaan yang dipakai semua halaman.
+#[derive(Clone, Copy)]
+pub struct Shell {
+    /// Halaman yang pernah dibuka, dan yang sedang tampil.
+    trail: Signal<(Vec<Page>, usize)>,
+    pub library: Signal<Option<Rc<Vec<Item>>>>,
+    pub hint: Signal<Option<Hint>>,
+    pub full: Signal<bool>,
+    find: Signal<bool>,
+    ready: Signal<Option<Result<(), crate::data::Fail>>>,
+}
+impl Shell {
+    pub fn page(&self) -> Page {
+        self.trail.with(|(all, at)| all[*at])
+    }
+    pub fn go(&self, to: Page) {
+        self.hint.set(None);
+        if untracked(|| self.page()) != to {
+            self.trail.update(|(all, at)| {
+                all.truncate(*at + 1);
+                all.push(to);
+                *at += 1;
+            });
+        }
+    }
+    fn turn(&self, by: isize) {
+        self.hint.set(None);
+        self.trail.update(|(all, at)| *at = at.saturating_add_signed(by).min(all.len() - 1));
+    }
+    /// Halaman yang belum ada di jendela ini dibuka di browser, dengan mesin yang sama.
+    pub fn web(&self, path: &str) {
+        drop(open_url(crate::data::address(path)));
+    }
+    pub fn load_library(&self) {
+        let library = self.library;
+        spawn(async move {
+            if let Ok(all) = get::<Vec<Item>>("/api/library").await {
+                library.set(Some(Rc::new(all)));
+            }
+        });
+    }
+    pub fn starred(&self, kind: &str, id: i64) -> bool {
+        self.library.with(|l| l.iter().flat_map(|l| l.iter()).any(|x| x.kind == kind && x.id == id && x.starred))
+    }
+    pub fn star(&self, kind: &'static str, id: i64) {
+        let (me, on) = (*self, !untracked(|| self.starred(kind, id)));
+        spawn(async move {
+            if put(format!("/api/library/{kind}/{id}"), serde_json::json!({ "starred": on })).await.is_ok() {
+                me.load_library();
+            }
+        });
+    }
+    fn start(&self) {
+        let me = *self;
+        me.ready.set(None);
+        spawn(async move {
+            let got = get::<Boot>("/api/boot").await;
+            if let Ok(b) = &got {
+                set_prefs(&b.now, &b.settings);
+                set_color_scheme(match b.settings.get("theme").and_then(|t| t.as_str()) {
+                    Some("dark") => Appearance::Dark,
+                    Some("light") => Appearance::Light,
+                    _ => Appearance::default(),
+                });
+            }
+            let mut wait = got.as_ref().is_ok_and(|b| b.preparing);
+            me.ready.set(Some(got.map(|_| ())));
+            // Pembukaan pertama: tunggu data contohnya selesai dibuat, lalu segarkan daftarnya.
+            while wait {
+                _ = blocking(|| std::thread::sleep(std::time::Duration::from_secs(1))).await;
+                wait = get::<Boot>("/api/boot").await.is_ok_and(|b| b.preparing);
+                me.load_library();
+            }
+        });
+        me.load_library();
+    }
+}
+
+/// Menu di bawah sebuah tombol.
+pub fn menu_at(e: &PressEvent, items: Vec<MenuItem>) {
+    let at = e.page_position;
+    drop(popup_menu_at(items, at));
+}
+
+/// Jendela yang sempit: menu tinggal ikonnya.
+pub fn slim() -> bool {
+    window().width.0 <= 860.0
+}
+
+fn bar(sh: Shell) -> View {
+    let small = |sign, name, by: isize| tool(name, 28.0, icon(sign, 16.0)).on_press(move || sh.turn(by));
+    let item = move |sign: &str, name: &'static str, on: Option<Page>, path: &'static str| {
+        let here = move || on.is_some_and(|p| p == Page::Home && sh.page() == p);
+        row().h(p(34.0)).px(move || p(if slim() { 10.0 } else { 12.0 })).gap(p(7.0)).rounded(p(8.0)).flex_none().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name)
+            .bg(move || if here() { WASH } else { fade(PAGE, 0.0, 0.0) })
+            .text_color(move || if here() { INK } else { INK2 })
+            .hover(|s| s.text_color(INK))
+            .on_press(move || match on {
+                Some(p) => sh.go(p),
+                None => sh.web(path),
+            })
+            .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
+    };
+    let fresh = move |e: &PressEvent| {
+        let to = |name: &str, path: &'static str| MenuItem::new(name).on_select(move || sh.web(path));
+        menu_at(e, vec![to("Question", "/ask"), to("SQL", "/sql"), to("Dashboard", "/dashboard/new")]);
+    };
+    row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
+        .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
+        .child(row().mr(move || p(if slim() { 2.0 } else { 14.0 })).cursor_pointer().accessible(true).label("Tilik, go to home").on_press(move || sh.go(Page::Home)).child(logo()))
+        .child(row().gap(p(2.0)).child(item("home", "Home", Some(Page::Home), "/")).child(item("database", "Data", None, "/data")).child(item("folder", "Collection", None, "/collection")))
+        .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
+            .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say("Ctrl K", 450, 11.0, 16.5).font_family(MONO))))))
+        .child(view().flex_1())
+        .child(button(Kind::Main, "plus", "New").on_press(move |e: &PressEvent| fresh(e)))
+        .child(tool("Settings", 34.0, icon("settings", 16.0)).on_press(move || sh.web("/settings")))
+}
+
+fn page(sh: Shell) -> impl IntoElement {
+    obey(current_window());
+    on_key("mod+k", move |_| {
+        sh.hint.set(None);
+        sh.find.set(true);
+    });
+    on_key("alt+left", move |_| sh.turn(-1));
+    on_key("alt+right", move |_| sh.turn(1));
+    view().flex_1().bg(PAGE).text_color(INK).font_family(SANS).text_size(p(14.0))
+        .child(when(move || !sh.full.get(), move || bar(sh)))
+        .child(dynamic(move || match sh.ready.get() {
+            None => loading(),
+            Some(Err(e)) => empty("power", "Tilik's engine is not answering", &e.message).child(button(Kind::Soft, "refresh", "Try again").mt(p(9.0)).on_press(move || sh.start())),
+            Some(Ok(())) => view().flex_1().child(dynamic(move || match sh.page() {
+                Page::Home => home(sh),
+                Page::Board(id) => board(sh, format!("/api/boards/{id}"), Some(id)),
+                Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None),
+            })),
+        }))
+        .child(finder(sh, sh.find))
+        .child(hints(sh.hint))
+}
+
+/// Perintah dari mesin. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
+static ORDERS: Mutex<Option<Receiver<Order>>> = Mutex::new(None);
+pub fn listen(from: Receiver<Order>) {
+    *ORDERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(from);
+}
+fn next() -> Option<Order> {
+    ORDERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.recv().ok()
+}
+fn obey(me: WindowRef) {
+    spawn(async move {
+        while let Ok(Some(o)) = blocking(next).await {
+            match o {
+                Order::Focus => me.focus(),
+                Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
+                Order::Exit => quit(),
+            }
+        }
+    });
+}
+
+#[component]
+pub fn App() -> impl IntoElement {
+    let first = FIRST.with(|f| f.get());
+    let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), hint: signal(None), full: signal(false), find: signal(false), ready: signal(None) };
+    if let Some(id) = first {
+        sh.go(Page::Board(id));
+    }
+    sh.start();
+    app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true).content(move || page(sh))
+}
+thread_local! { static FIRST: std::cell::Cell<Option<i64>> = std::cell::Cell::new(std::env::var("TILIK_BOARD").ok().and_then(|v| v.parse().ok())); }

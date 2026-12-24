@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Nyalakan Tilik dengan folder data sementara, pastikan isinya bekerja, lalu tutup lagi.
 
-Pakai: nyala.py <berkas tilik> [--jendela] [--foto <berkas png>] [--devtools <pintu>]
+Pakai: nyala.py <berkas tilik> [--jendela | --native] [--foto <berkas png>] [--devtools <pintu>]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
 Yang diuji hanya bingkai jendelanya, kecuali kalau ada --devtools: isi halamannya ikut dibaca lewat pintu itu.
 WebView2 harus sudah diminta membuka pintunya lewat registry, lihat ci.yml. Variabel lingkungannya bisa diabaikan.
 Dengan --foto, layar Windows dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal.
---foto dan --devtools hanya berlaku bersama --jendela.
+--native menguji jendela yang digambar sendiri, tanpa mesin web. Isinya hanya bisa dilihat lewat fotonya.
+Di Windows, memori yang dipakai jendelanya ikut dicatat. --foto butuh salah satu jendela, --devtools butuh --jendela.
 """
 import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
@@ -55,6 +56,24 @@ def potret(foto):
     if not foto.is_file():
         return f"layarnya tidak bisa dipotret: {pesan}"
     print(f"layarnya dipotret ke {foto.name}")
+
+
+def memori(induk):
+    """Memori yang hanya dipakai Tilik dan anak prosesnya, seperti kolom Memory di Task Manager."""
+    baca = lambda t: json.loads(powershell(t + " | ConvertTo-Json -Compress"))
+    pakai = {p["IDProcess"]: p["WorkingSetPrivate"] for p in baca("Get-CimInstance Win32_PerfRawData_PerfProc_Process | select IDProcess, WorkingSetPrivate")}
+    semua = baca("Get-CimInstance Win32_Process | select ProcessId, ParentProcessId, Name")
+    pohon, antre = {}, [induk]
+    while antre:
+        i = antre.pop()
+        p = next((p for p in semua if p["ProcessId"] == i), None)
+        if p and i not in pohon:
+            pohon[i] = (p["Name"], pakai.get(i, 0) / 2**20)
+            antre += [p["ProcessId"] for p in semua if p["ParentProcessId"] == i]
+    nama = {}
+    for n, mb in pohon.values():
+        nama.setdefault(n, []).append(mb)
+    return f"memori: {sum(mb for _, mb in pohon.values()):.0f} MB (" + ", ".join(f"{n} {len(v)} proses {sum(v):.0f} MB" for n, v in nama.items()) + ")"
 
 
 def keadaan():
@@ -150,6 +169,8 @@ def periksa(proses, folder, jendela, pintu, foto):
         if foto:
             gagal = potret(foto)
             assert not gagal, gagal
+        if sys.platform == "win32":
+            print(memori(proses.pid))
 
     minta(alamat, "/api/quit", {})
     kode = proses.wait(TUTUP)
@@ -161,19 +182,22 @@ def main():
     p = argparse.ArgumentParser(usage=__doc__)
     p.add_argument("berkas")
     p.add_argument("--jendela", action="store_true")
+    p.add_argument("--native", action="store_true")
     p.add_argument("--foto")
     p.add_argument("--devtools", type=int)
     a = p.parse_args()
-    jendela, windows = a.jendela, sys.platform == "win32"
-    if (a.foto or a.devtools) and not jendela:
-        p.error("--foto dan --devtools hanya berlaku bersama --jendela")
+    jendela, windows = a.jendela or a.native, sys.platform == "win32"
+    if a.jendela and a.native:
+        p.error("pilih salah satu: --jendela atau --native")
+    if a.foto and not jendela or a.devtools and not a.jendela:
+        p.error("--foto butuh --jendela atau --native, --devtools butuh --jendela")
     if a.foto and not windows:
         p.error("--foto hanya bisa di Windows")
     # Di Windows, mesin web kadang masih memegang berkasnya sebentar setelah Tilik ditutup.
     with tempfile.TemporaryDirectory(prefix="tilik-nyala-", ignore_cleanup_errors=True) as t:
         folder, catatan = Path(t) / "data", Path(t) / "keluaran.txt"
         with catatan.open("wb") as keluar:
-            proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *([] if jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar)
+            proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *(["--native"] if a.native else [] if jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar)
             try:
                 periksa(proses, folder, jendela, a.devtools, a.foto)
             except (AssertionError, OSError, subprocess.TimeoutExpired) as e:

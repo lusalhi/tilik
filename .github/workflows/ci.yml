@@ -143,10 +143,16 @@ jobs:
       - name: Open Tilik's window
         run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --devtools 9333 --foto jendela.png
 
+      - name: Open the window without the web engine
+        if: ${{ !cancelled() }}
+        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --native --foto native.png
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
           name: Window on Windows
-          path: jendela.png
+          path: |
+            jendela.png
+            native.png
           if-no-files-found: ignore
           retention-days: 14

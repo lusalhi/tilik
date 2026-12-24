@@ -4,9 +4,11 @@ import glob, json, os, subprocess, hashlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 TARGET = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+# Sama dengan pilihan di bangun.sh.
+PILIHAN = {"x86_64-pc-windows-gnu": ["--features", "nsh"]}
 paket, pakai = {}, set()
 for t in TARGET:
-    m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t], cwd=ROOT))
+    m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t, *PILIHAN.get(t, [])], cwd=ROOT))
     paket.update({p["id"]: p for p in m["packages"]})
     simpul = {n["id"]: n for n in m["resolve"]["nodes"]}
     # Dicatat per sistem, karena pustaka yang sama bisa membawa pustaka lain di sistem lain.
@@ -22,7 +24,7 @@ for t in TARGET:
 teks, kurang = {}, []
 for i in sorted(pakai, key=lambda i: paket[i]["name"]):
     p = paket[i]
-    if p["name"] == "tilik":
+    if p["name"] in ("tilik", "tilik-native"):
         continue
     d = os.path.dirname(p["manifest_path"])
     f = sorted({x for pola in ("LICEN[SC]E*", "COPYING*", "NOTICE*", "license*", "COPYRIGHT*") for x in glob.glob(os.path.join(d, pola)) if os.path.isfile(x)})

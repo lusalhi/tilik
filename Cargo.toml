@@ -10,6 +10,10 @@ build = "build.rs"
 name = "tilik"
 path = "src/main.rs"
 
+# Jendela tanpa mesin web, dibuka dengan --native. Belum lengkap, jadi belum ikut secara bawaan.
+[features]
+nsh = ["dep:tilik-native"]
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["multipart"] }
@@ -33,6 +37,7 @@ rust_xlsxwriter = { version = "0.107", features = ["constant_memory", "chrono"] 
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+tilik-native = { path = "native", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"

@@ -1,0 +1,311 @@
+//! Data dari mesin Tilik. Lewat API yang sama dengan antarmuka web, jadi keduanya selalu melihat hal yang sama.
+use nsh_core::prelude::blocking;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpStream};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::time::Duration;
+
+static PORT: AtomicU16 = AtomicU16::new(0);
+pub fn connect(port: u16) {
+    PORT.store(port, Ordering::Relaxed);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fail {
+    pub message: String,
+    pub detail: Option<String>,
+}
+impl Fail {
+    fn new(message: &str, detail: impl ToString) -> Fail {
+        Fail { message: message.into(), detail: Some(detail.to_string()) }
+    }
+}
+
+/// Satu permintaan ke mesin di komputer ini. Dijalankan di utas lain supaya jendelanya tidak ikut menunggu.
+fn ask(method: &str, path: &str, body: Option<String>) -> Result<Vec<u8>, Fail> {
+    let port = PORT.load(Ordering::Relaxed);
+    let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);
+    let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(stopped)?;
+    // Batas waktu kueri diatur mesin. Yang ini hanya menjaga agar jendelanya tidak menunggu selamanya.
+    s.set_read_timeout(Some(Duration::from_secs(3700))).map_err(stopped)?;
+    let body = body.unwrap_or_default();
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(stopped)?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).map_err(stopped)?;
+    let (code, body) = answer(&raw).ok_or_else(|| Fail::new("Tilik's engine gave an answer that can't be read.", path))?;
+    if (200..300).contains(&code) {
+        return Ok(body);
+    }
+    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    Err(Fail { message: text("message").or_else(|| text("error")).unwrap_or_else(|| format!("The request failed ({code}).")), detail: text("detail") })
+}
+
+/// Kode dan isi jawaban HTTP, termasuk yang dikirim sepotong-sepotong.
+fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
+    let cut = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..cut]).ok()?.to_ascii_lowercase();
+    let code = head.split_whitespace().nth(1)?.parse().ok()?;
+    let mut rest = &raw[cut + 4..];
+    if !head.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked")) {
+        return Some((code, rest.to_vec()));
+    }
+    let mut out = Vec::new();
+    loop {
+        let end = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size = usize::from_str_radix(std::str::from_utf8(&rest[..end]).ok()?.split(';').next()?.trim(), 16).ok()?;
+        if size == 0 {
+            return Some((code, out));
+        }
+        out.extend_from_slice(rest.get(end + 2..end + 2 + size)?);
+        rest = rest.get(end + 4 + size..)?;
+    }
+}
+
+async fn call<T: DeserializeOwned + Send + 'static>(method: &'static str, path: String, body: Option<Value>) -> Result<T, Fail> {
+    let work = blocking(move || {
+        let raw = ask(method, &path, body.map(|b| b.to_string()))?;
+        serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
+    });
+    work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
+}
+pub async fn get<T: DeserializeOwned + Send + 'static>(path: impl Into<String>) -> Result<T, Fail> {
+    call("GET", path.into(), None).await
+}
+pub async fn post<T: DeserializeOwned + Send + 'static>(path: impl Into<String>, body: Value) -> Result<T, Fail> {
+    call("POST", path.into(), Some(body)).await
+}
+
+pub async fn put(path: impl Into<String>, body: Value) -> Result<Value, Fail> {
+    call("PUT", path.into(), Some(body)).await
+}
+/// Alamat satu halaman antarmuka web.
+pub fn address(path: &str) -> String {
+    format!("http://localhost:{}{path}", PORT.load(Ordering::Relaxed))
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Boot {
+    pub now: String,
+    /// Data contoh masih dibuat.
+    pub preparing: bool,
+    pub settings: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub shape: Option<String>,
+    pub trashed_at: Option<String>,
+    pub starred: bool,
+    pub seen_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Col {
+    pub name: String,
+    pub label: String,
+    pub ty: String,
+    pub semantic: Option<String>,
+    pub role: Option<String>,
+    pub bucket: Option<String>,
+    pub bin_width: Option<f64>,
+    pub of: Option<String>,
+}
+impl Col {
+    pub fn role(&self, r: &str) -> bool {
+        self.role.as_deref() == Some(r)
+    }
+    pub fn means(&self, s: &str) -> bool {
+        self.semantic.as_deref() == Some(s)
+    }
+    pub fn is_num(&self) -> bool {
+        self.ty == "int" || self.ty == "float"
+    }
+    pub fn is_time(&self) -> bool {
+        self.ty == "date" || self.ty == "datetime"
+    }
+    /// Satuan waktu yang benar-benar berjalan. "Monday" sampai "Sunday" berputar, jadi bukan.
+    pub fn unit(&self) -> Option<&str> {
+        self.bucket.as_deref().filter(|b| !b.contains("_of_"))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Res {
+    pub cols: Vec<Col>,
+    pub rows: Vec<Vec<Value>>,
+    pub versus: Option<Versus>,
+}
+
+/// Masa yang jadi pembanding.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Versus {
+    pub how: String,
+    pub n: i64,
+    pub unit: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub open: bool,
+    pub partial: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Card {
+    pub id: Option<i64>,
+    pub name: String,
+    pub description: Option<String>,
+    pub ask: Value,
+    pub viz: Value,
+    pub trashed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Tile {
+    pub id: i64,
+    pub kind: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub opts: Value,
+    pub card: Option<Card>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Board {
+    pub id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub params: Vec<Value>,
+    pub tiles: Vec<Tile>,
+}
+
+pub async fn run(body: Value) -> Result<Res, Fail> {
+    let mut body = body;
+    body["keep"] = json!(true);
+    post("/api/run", body).await
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Source {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    pub suggested: Vec<i64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Schema {
+    pub tables: Vec<Table>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Table {
+    pub id: i64,
+    pub name: String,
+    pub hidden: bool,
+    pub label: String,
+    pub row_count: Option<i64>,
+}
+
+/// Hasil yang diingat dari pembukaan sebelumnya, dan kapan itu dihitung.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Last {
+    pub res: Res,
+    pub at: String,
+}
+pub async fn last(items: Vec<Value>) -> Vec<Option<Last>> {
+    post("/api/last", json!({ "items": items })).await.unwrap_or_default()
+}
+
+/// Isi filter dashboard, menurut nama filternya.
+pub type Picked = std::collections::BTreeMap<String, Value>;
+pub fn filled(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Object(o) => o.get("op").is_some(),
+        _ => true,
+    }
+}
+/// Permintaan untuk satu kartu, lengkap dengan saringan dashboard yang berlaku untuknya.
+/// Yang kedua: nama filter yang tidak berpengaruh ke kartu ini.
+pub fn asked(t: &Tile, params: &[Value], picked: &Picked) -> (Value, Vec<String>) {
+    let Some(card) = &t.card else { return (Value::Null, Vec::new()) };
+    let (mut filters, mut vars, mut unit, mut missed) = (Vec::new(), Map::new(), None, Vec::new());
+    let groups = card.ask["query"]["groups"].as_array();
+    let running = groups.into_iter().flatten().any(|g| g["bucket"].as_str().is_some_and(|b| !b.contains("_of_")));
+    for p in params {
+        let id = p["id"].as_str().unwrap_or_default();
+        let Some(v) = picked.get(id).filter(|v| filled(v)) else { continue };
+        if p["type"] == "unit" {
+            if running {
+                unit = Some(v.clone());
+            }
+            continue;
+        }
+        let map = &t.opts["maps"][id];
+        if !map["col"].is_null() {
+            filters.push(json!({ "col": map["col"], "op": v["op"], "args": v["args"] }));
+        } else if let Some(name) = map["var"].as_str() {
+            let args = v["args"].as_array().cloned().unwrap_or_default();
+            match card.ask["native"]["vars"][name]["type"].as_str() {
+                Some("field") => _ = vars.insert(name.into(), v.clone()),
+                Some(_) if args.first().is_some_and(|a| !a.is_object() && !a.is_array()) => _ = vars.insert(name.into(), if args.len() == 1 { args[0].clone() } else { args.into() }),
+                _ => {}
+            }
+        } else {
+            missed.push(p["name"].as_str().unwrap_or_default().to_string());
+        }
+    }
+    let mut body = json!({ "ask": card.ask, "filters": filters, "vars": vars });
+    if let Some(u) = unit {
+        body["unit"] = u;
+    }
+    (body, missed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_are_read_whole_and_in_pieces() {
+        assert_eq!(answer(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"), Some((200, b"hi".to_vec())));
+        assert_eq!(answer(b"HTTP/1.1 404 No\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), Some((404, b"abcde".to_vec())));
+        assert_eq!(answer(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc"), None);
+        assert_eq!(answer(b"nonsense"), None);
+    }
+
+    #[test]
+    fn dashboard_filters_reach_only_the_cards_they_are_linked_to() {
+        let params = [json!({ "id": "city", "name": "City", "type": "text" }), json!({ "id": "step", "name": "Step", "type": "unit" })];
+        let mut t = Tile { opts: json!({ "maps": { "city": { "col": { "field": 3 } } } }), card: Some(Card { ask: json!({ "query": { "groups": [{ "bucket": "month" }] } }), ..Card::default() }), ..Tile::default() };
+        let mut picked = Picked::from([("city".into(), json!({ "op": "=", "args": ["Bali"] })), ("step".into(), json!("week"))]);
+        let (body, missed) = asked(&t, &params, &picked);
+        assert_eq!((&body["filters"], &body["unit"], missed.len()), (&json!([{ "col": { "field": 3 }, "op": "=", "args": ["Bali"] }]), &json!("week"), 0));
+        t.opts = json!({});
+        let (body, missed) = asked(&t, &params, &picked);
+        assert_eq!((&body["filters"], missed), (&json!([]), vec!["City".to_string()]));
+        picked.insert("city".into(), Value::Null);
+        assert!(asked(&t, &params, &picked).1.is_empty());
+    }
+}
