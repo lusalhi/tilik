@@ -119,6 +119,8 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
         .route("/api/library", get(library))
         .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
+        .route("/api/versions/{kind}/{id}", get(versions))
+        .route("/api/versions/{kind}/{id}/{version}", get(version_one))
         .route("/api/folders", post(folder_add))
         .route("/api/folders/{id}", put(folder_edit))
         .route("/api/cards", post(card_save))
@@ -797,15 +799,30 @@ async fn card_save_as(State(a): Ax, Path(id): Path<i64>, Json(mut c): Json<Card>
     Ok(Json(json!({ "id": id })))
 }
 
-async fn board_one(State(a): Ax, Path(id): Path<i64>) -> Out {
-    let b = a.store.board(id)?;
-    a.store.touch("board", id);
-    let mut v = json!(b);
+/// Lengkapi kotak dashboard dengan isi pertanyaannya yang sekarang.
+fn fill_tiles(a: &App, v: &mut Value) -> Res<()> {
     for t in v["tiles"].as_array_mut().into_iter().flatten() {
         let Some(c) = t["card_id"].as_i64() else { continue };
         let c = a.store.card(c)?;
         t["card"] = json!({ "id": c.id, "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz, "cols": c.cols, "trashed": c.trashed_at.is_some() });
     }
+    Ok(())
+}
+
+async fn board_one(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let b = a.store.board(id)?;
+    a.store.touch("board", id);
+    let mut v = json!(b);
+    fill_tiles(&a, &mut v)?;
+    Ok(Json(v))
+}
+
+async fn versions(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Out {
+    Ok(Json(json!(a.store.versions(&kind, id)?)))
+}
+async fn version_one(State(a): Ax, Path((kind, id, version)): Path<(String, i64, i64)>) -> Out {
+    let mut v = a.store.version(&kind, id, version)?;
+    fill_tiles(&a, &mut v)?;
     Ok(Json(v))
 }
 

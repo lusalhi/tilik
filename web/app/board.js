@@ -9,7 +9,7 @@ import { Viz, shapeIcon, shapeOf, isKpi } from "./viz.js";
 import { ColumnPicker } from "./filters.js";
 import { Param, filled } from "./params.js";
 import { DrillMenu } from "./ask.js";
-import { SaveDialog, MoveDialog, SqlDialog, trashItem } from "./dialogs.js";
+import { SaveDialog, MoveDialog, SqlDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { columnsOf, refLabel, sameRef, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
 import { Grid, settle, room } from "./layout.js";
 import { go, rewrite, unsaved } from "./router.js";
@@ -28,11 +28,13 @@ function fromUrl(p, raw) {
 const withKeys = (b) => ({ ...b, params: b.params || [], tiles: b.tiles.map((t) => ({ ...t, opts: t.opts || {}, k: t.k || `k${++serial}` })) });
 
 export function BoardPage({ id, query }) {
+  // Isi halaman yang diganti dari dalam: membuka versi lama, atau kembali dari sana.
+  const [turn, setTurn] = useState(null);
   const { data, error, again } = useLoad(async () => withKeys(await get(`/api/boards/${id}`)), [id]);
   if (error?.status === 404) return html`<${Gone} what="Dashboard" />`;
   if (error) return html`<main class="page"><${Problem} error=${error} retry=${again} /></main>`;
   if (!data) return html`<main class="page"><${Loading} /></main>`;
-  return html`<${BoardView} key=${id} first=${data} query=${query} />`;
+  return html`<${BoardView} key=${`${id}/${turn?.n || 0}`} first=${data} query=${query} ...${turn} onTurn=${(t) => setTurn({ ...t, n: (turn?.n || 0) + 1 })} />`;
 }
 export function NewBoard() {
   return html`<${BoardView} first=${withKeys({ name: "New dashboard", description: null, folder_id: null, params: [], tiles: [] })} query=${new URLSearchParams()} fresh />`;
@@ -101,9 +103,11 @@ const merged = (ask, x) => {
   return { query: q };
 };
 
-function BoardView({ first, query, fresh, insight }) {
+/** `version` adalah versi lama yang sedang dilihat. Isinya jadi suntingan yang belum disimpan. */
+function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const [board, setBoard] = useState(first);
-  const [draft, setDraft] = useState(fresh ? clone(first) : null);
+  const [old, setOld] = useState(() => version && withKeys({ ...clone(first), name: version.name, description: version.description, params: version.params, tiles: version.tiles }));
+  const [draft, setDraft] = useState(fresh ? clone(first) : old ? clone(old) : null);
   const [schemas, setSchemas] = useState(null);
   const [bad, setBad] = useState(null);
   const [tick, setTick] = useState(0);
@@ -114,13 +118,14 @@ function BoardView({ first, query, fresh, insight }) {
   const b = draft || board, edit = !!draft;
   const [values, setValues] = useState(() => {
     const v = {};
-    for (const p of first.params) {
+    for (const p of (old || first).params) {
       const raw = query.get(p.id);
       if (raw !== null) v[p.id] = fromUrl(p, raw);
       else if (p.default !== undefined) v[p.id] = p.default;
     }
     return v;
   });
+  const [arrived] = useState(values);
   const dbs = [...new Set(b.tiles.filter((t) => t.card).map((t) => cardDb(t.card)))].sort().join();
   const srcs = b.tiles.map((t) => t.card?.ask.query?.source.card || "").join();
   useEffect(() => {
@@ -145,7 +150,9 @@ function BoardView({ first, query, fresh, insight }) {
   useKey((e) => e.key === "Escape" && !document.querySelector("dialog[open],.pop"), () => setFull(false), []);
   useKey((e) => (e.ctrlKey || e.metaKey) && e.key === "s", () => edit && saveRef(), []);
   const changed = edit && !same(strip(draft), strip(board));
-  useEffect(() => { unsaved.check = () => changed; return () => { unsaved.check = null; }; });
+  // Versi lama yang hanya dilihat boleh ditinggalkan tanpa ditanya.
+  const looking = old && same(strip(draft), strip(old));
+  useEffect(() => { unsaved.check = () => changed && !looking; return () => { unsaved.check = null; }; });
 
   const setValue = useLatest((id, v) => setValues((o) => { const n = { ...o }; if (filled(v)) n[id] = v; else delete n[id]; return n; }));
   const change = (patch) => setDraft((d) => ({ ...d, ...patch }));
@@ -183,14 +190,21 @@ function BoardView({ first, query, fresh, insight }) {
       if (!board.id) { toast("Dashboard saved."); return go(`/dashboard/${r.id}`, { force: true, replace: true }); }
       setBoard(withKeys(await get(`/api/boards/${r.id}`)));
       setDraft(null);
-      toast("Changes saved.");
+      setOld(null);
+      toast(old ? "Version restored." : "Changes saved.");
     } catch (e) { failed(e); }
     setBusy(false);
   };
   const saveRef = useLatest(() => (board.id ? changed && save({}) : setDlg("save")));
   const cancel = async () => {
-    if (changed && !(await confirm({ title: "Discard changes?", text: "Your recent layout and settings changes will be lost.", yes: "Discard changes", danger: true }))) return;
+    if (changed && !looking && !(await confirm({ title: "Discard changes?", text: "Your recent layout and settings changes will be lost.", yes: "Discard changes", danger: true }))) return;
     if (fresh) { unsaved.check = null; return go("/", { force: true }); }
+    if (old) {
+      // Filter yang diubah selama melihat versi lama ikut dibawa kembali. Yang lain tetap seperti sebelumnya.
+      const q = new URLSearchParams(query);
+      for (const p of b.params) if (!same(values[p.id], arrived[p.id])) q.set(p.id, JSON.stringify(values[p.id] ?? null));
+      return onTurn({ first: board, query: q });
+    }
     setDraft(null);
   };
   const star = !!library.use()?.some((x) => x.kind === "board" && x.id === board.id && x.starred);
@@ -210,7 +224,7 @@ function BoardView({ first, query, fresh, insight }) {
         if (p.type === "unit") return html`<span key=${p.id} class=${cls("param", values[p.id] && "set")}><${Drop} class="param-b" panel=${(close) => html`<${MenuList} onClose=${close} items=${[["", "Card default"], ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k))].map(([k, l]) => ({ label: l, checked: (values[p.id] || "") === k, on: () => setValue(p.id, k || undefined) }))} />`}><span class="param-n">${p.name}</span>${values[p.id] && html`<b>${BUCKETS.find((x) => x[0] === values[p.id])?.[1].toLowerCase()}</b>`}<${Icon} n="chevDown" size=${13} /><//>${gear}</span>`;
         return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p) }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
       })}${!edit && b.params.some((p) => !same(values[p.id], p.default)) && html`<button type="button" class="link" onClick=${() => setValues(Object.fromEntries(b.params.filter((p) => p.default !== undefined).map((p) => [p.id, p.default])))}>Reset</button>`}</div>`}
-      <div class="acts">${edit ? html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//><${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>Save<//>`
+      <div class="acts">${edit ? html`${!old && html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//>`}<${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>${old ? "Restore" : "Save"}<//>`
         : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="image" kind="bare" aria-label="Copy as image" title="Copy as image" disabled=${!b.tiles.length} onClick=${shot} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
         : html`<${Btn} kind="bare" icon="refresh" aria-label="Refresh all" title="Refresh all" onClick=${() => setTick(tick + 1)} />
           <${Btn} kind="bare" class=${star && "starred"} aria-label="Star" aria-pressed=${star} onClick=${() => tag("board", board.id, { starred: !star }).catch(failed)}><${Icon} n="star" fill=${star} /><//>
@@ -219,10 +233,11 @@ function BoardView({ first, query, fresh, insight }) {
             { label: "Copy as image", icon: "image", disabled: !b.tiles.length, on: shot }, "-",
             { title: "Auto-refresh" }, ...[[0, "Off"], [1, "Every minute"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [60, "Every hour"]].map(([n, label]) => ({ label, checked: every === n, on: () => setEvery(n) })), "-",
             { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, { label: "Duplicate", icon: "copy", on: () => post("/api/boards", { ...strip(board), name: `${board.name} (copy)`, tiles: board.tiles.map(({ k, id, card, ...t }) => t) }).then((r) => { loadLibrary(); go(`/dashboard/${r.id}`); toast("Copy created."); }, failed) },
-            { label: "Move", icon: "folder", on: () => setDlg("move") }, "-", { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "board", id: board.id, name: board.name }, () => go("/collection", { force: true })) },
+            { label: "Move", icon: "folder", on: () => setDlg("move") }, { label: "Version history", icon: "history", on: () => setDlg("history") }, "-", { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "board", id: board.id, name: board.name }, () => go("/collection", { force: true })) },
           ]} />
           <${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//>`}</div>
     </header>
+    ${old && html`<${OldVersion} at=${version.at} lost=${version.lost} onBack=${cancel} />`}
     ${b.description && html`<p class="muted about">${b.description}</p>`}
     ${edit && html`<div class="toolbar"><${Drop} class="btn soft small" width=${340} panel=${(close) => html`<${CardPicker} onPick=${(id) => { close(); addCard(id); }} />`}><${Icon} n="plus" size=${14} /><span>Card</span><//>
       <${Btn} small icon="heading" onClick=${() => add({ kind: "heading", opts: { text: "Section heading" } }, 24, 1)}>Heading<//><${Btn} small icon="text" onClick=${() => add({ kind: "text", opts: { text: "" } }, 8, 4)}>Text<//>
@@ -234,12 +249,13 @@ function BoardView({ first, query, fresh, insight }) {
     ${dlg === "save" && html`<${SaveDialog} title="Save dashboard" what="dashboard" name=${b.name} description=${insight ? "" : b.description} onClose=${() => setDlg(null)} onSave=${(m) => save(m)} />`}
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
     ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "board", ...board }} onClose=${() => setDlg(null)} />`}
+    ${dlg === "history" && html`<${HistoryDialog} kind="board" id=${board.id} onOpen=${(v) => onTurn({ first: board, version: v, query: new URLSearchParams(location.search) })} onClose=${() => setDlg(null)} />`}
     ${dlg?.param && b.params.some((p) => p.id === dlg.param) && html`<${ParamDialog} p=${b.params.find((p) => p.id === dlg.param)} cards=${cards} schemas=${schemas} col=${paramCol(b.params.find((p) => p.id === dlg.param))} value=${values[dlg.param]} onClose=${() => setDlg(null)}
       onChange=${(p) => change({ params: b.params.map((x) => (x.id === p.id ? p : x)) })} onMap=${(k, m) => setTile(k, (t) => { const maps = { ...t.opts.maps }; if (m) maps[dlg.param] = m; else delete maps[dlg.param]; return { ...t, opts: { ...t.opts, maps } }; })}
       onDrop=${() => { const id = dlg.param; setDlg(null); setValue(id, undefined); setDraft((d) => ({ ...d, params: d.params.filter((x) => x.id !== id), tiles: d.tiles.map((t) => { if (!t.opts.maps?.[id]) return t; const { [id]: _, ...maps } = t.opts.maps; return { ...t, opts: { ...t.opts, maps } }; }) })); }} />`}
   </main>`;
 }
-const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tiles: b.tiles.map(({ k, card, ...t }) => ({ ...t, name: card?.name })) });
+const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tiles: b.tiles.map(({ kind, card_id, x, y, w, h, opts, card }) => ({ kind, card_id: card_id ?? null, x, y, w, h, opts, name: card?.name })) });
 
 function CardPicker({ onPick }) {
   const lib = library.use() || [];

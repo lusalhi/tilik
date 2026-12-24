@@ -3,7 +3,7 @@ import { html, useState, useEffect, useMemo, useLoad } from "./kit.js";
 import { get, post, put, library, loadLibrary, tag } from "./api.js";
 import { download, copy } from "./window.js";
 import { Btn, Icon, Dialog, Field, Input, Area, Select, toast, failed, Loading, Problem, SearchList, Menu, Spin } from "./ui.js";
-import { show, num } from "./format.js";
+import { show, num, when, ago } from "./format.js";
 import { askUrl, typeIcon } from "./model.js";
 import { go } from "./router.js";
 
@@ -43,6 +43,38 @@ export function MoveDialog({ item, onClose }) {
     <${Field} label="In folder"><${Select} value=${to} options=${folderOptions(lib, item.kind === "folder" ? item.id : null)} onChange=${set} /><//>
   <//>`;
 }
+
+const PARTS = { name: "name", description: "description", data: "data", formulas: "formulas", filters: "filters", summary: "summary", sorting: "sorting", sql: "SQL", variables: "variables", display: "display", titles: "card titles", layout: "layout", text: "text" };
+const listed = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0]);
+const named = (l) => (l.length > 3 ? `${l.length} cards` : listed(l.map((n) => `"${n}"`)));
+/** Satu kalimat tentang apa yang berubah di sebuah versi dibanding versi sebelumnya. */
+function told({ changes, added, removed }) {
+  if (!changes) return "Oldest version";
+  const parts = changes.filter((c) => PARTS[c]).map((c) => PARTS[c]);
+  const all = [added.length && `added ${named(added)}`, removed.length && `removed ${named(removed)}`, parts.length && `changed ${listed(parts)}`].filter(Boolean).join("; ");
+  return all ? all[0].toUpperCase() + all.slice(1) : "Small changes";
+}
+
+/** Daftar versi sebuah pertanyaan atau dashboard. Versi yang dipilih dibuka dulu, belum langsung dikembalikan. */
+export function HistoryDialog({ kind, id, onOpen, onClose }) {
+  const { data, error, again } = useLoad(() => get(`/api/versions/${kind}/${id}`), [kind, id]);
+  const [busy, setBusy] = useState(null);
+  const open = async (v) => {
+    if (busy !== null) return;
+    setBusy(v.id);
+    try { await onOpen({ ...(await get(`/api/versions/${kind}/${id}/${v.id}`)), id: v.id }); } catch (e) { failed(e); }
+    setBusy(null);
+  };
+  return html`<${Dialog} title="Version history" sub="Open a version to look at it. Nothing changes until you restore it." width=${520} onClose=${onClose}>
+    ${error ? html`<${Problem} error=${error} retry=${again} />` : !data ? html`<${Loading} />` : html`<ol class="versions">${data.map((v, i) => html`<li key=${v.id ?? "now"}>${v.id === null
+      ? html`<div class="menu-item"><${Icon} n="check" /><span class="grow">${when(v.at)}<small>${data.length > 1 ? told(v) : "Saved"}</small></span><span class="tag">Current</span></div>`
+      : html`<button type="button" class="menu-item" aria-disabled=${busy !== null} onClick=${() => open(v)}><${Icon} n="history" /><span class="grow">${when(v.at)}<small>${v.name !== data[i - 1].name ? `"${v.name}". ` : ""}${told(v)}</small></span>${busy === v.id ? html`<${Spin} size=${14} />` : html`<span class="hint">${ago(v.at)}</span>`}</button>`}</li>`)}</ol>
+    ${data.length === 1 && html`<p class="muted">No earlier versions yet. Tilik keeps one each time you save a change, up to 50.</p>`}`}
+  <//>`;
+}
+
+/** Bilah di atas halaman yang sedang menampilkan versi lama. */
+export const OldVersion = ({ at, lost = [], onBack }) => html`<div class="old-v" role="status"><${Icon} n="history" /><span class="grow">Version from <b>${when(at)}</b>.${lost.length > 0 ? ` ${named(lost)} ${lost.length > 1 ? "were" : "was"} deleted, so ${lost.length > 1 ? "they" : "it"} can't come back.` : ""}</span><${Btn} small onClick=${onBack}>Back to current<//></div>`;
 
 export function FolderDialog({ folder, parent, onClose }) {
   const [name, set] = useState(folder?.name || "");

@@ -1,5 +1,6 @@
 //! Penyimpanan milik Tilik sendiri: sambungan, metadata, pertanyaan, dan dashboard.
 use crate::drivers::ConnSpec;
+use crate::history;
 use crate::query::sql::Dialect;
 use crate::query::{Ask, CardDef};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
@@ -196,7 +197,7 @@ fn card_row(r: &Row) -> rusqlite::Result<Option<Card>> {
 /// Nomor item yang terhapus bisa dipakai lagi, jadi bintang dan riwayatnya ikut dibuang.
 fn forget_gone(c: &Connection) -> Res<()> {
     for kind in ["card", "board", "folder"] {
-        for t in ["star", "recent"] {
+        for t in ["star", "recent", "version"] {
             c.execute(&format!("DELETE FROM {t} WHERE kind = '{kind}' AND item_id NOT IN (SELECT id FROM {kind})"), [])?;
         }
     }
@@ -234,6 +235,7 @@ impl Store {
             // Unggahan versi lama tersimpan di SQLite. Berkasnya tetap bisa dibaca sebagai database biasa.
             conn.execute("UPDATE source SET kind = 'user' WHERE kind = 'uploads'", [])?;
         }
+        conn.execute_batch(history::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         let s = Store { conn: Mutex::new(conn), meta: RwLock::new(Arc::new(Meta::default())) };
@@ -450,7 +452,7 @@ impl Store {
         Ok(CardDef { name: c.name, ask: c.ask, cols: c.cols })
     }
     pub fn save_card(&self, card: &Card) -> Res<i64> {
-        let c = self.conn();
+        let mut c = self.conn();
         let name = clean(&card.name, "question")?;
         let (ask, viz, cols) = (serde_json::to_string(&card.ask)?, card.viz.to_string(), serde_json::to_string(&card.cols)?);
         if card.id == 0 {
@@ -460,11 +462,15 @@ impl Store {
             )?;
             return Ok(c.last_insert_rowid());
         }
-        let n = c.execute(
+        let t = c.transaction()?;
+        let old = history::body(&t, "card", card.id)?.ok_or_else(|| Fail::not_found("The question"))?;
+        t.execute(
             "UPDATE card SET name = ?2, description = ?3, folder_id = ?4, source_id = ?5, ask = ?6, viz = ?7, cols = ?8, updated_at = datetime('now') WHERE id = ?1",
             params![card.id, name, card.description, card.folder_id, card.ask.db(), ask, viz, cols],
         )?;
-        if n == 0 { Err(Fail::not_found("The question")) } else { Ok(card.id) }
+        history::record(&t, "card", card.id, &old)?;
+        t.commit()?;
+        Ok(card.id)
     }
 
     // Dashboard
@@ -509,17 +515,15 @@ impl Store {
         let t = c.transaction()?;
         let name = clean(&b.name, "dashboard")?;
         let list = if b.params.is_array() { b.params.to_string() } else { "[]".into() };
+        let old = if b.id == 0 { None } else { Some(history::body(&t, "board", b.id)?.ok_or_else(|| Fail::not_found("The dashboard"))?) };
         let id = if b.id == 0 {
             t.execute("INSERT INTO board(name, description, folder_id, params) VALUES(?1, ?2, ?3, ?4)", params![name, b.description, b.folder_id, list])?;
             t.last_insert_rowid()
         } else {
-            let n = t.execute(
+            t.execute(
                 "UPDATE board SET name = ?2, description = ?3, folder_id = ?4, params = ?5, updated_at = datetime('now') WHERE id = ?1",
                 params![b.id, name, b.description, b.folder_id, list],
             )?;
-            if n == 0 {
-                return Err(Fail::not_found("The dashboard"));
-            }
             b.id
         };
         t.execute("DELETE FROM tile WHERE board_id = ?1", [id])?;
@@ -533,6 +537,9 @@ impl Store {
                 params![id, x.card_id, x.kind, x.x.clamp(0, 23), x.y.max(0), x.w.clamp(1, 24), x.h.clamp(1, 60), opts],
             )
             .map_err(|_| Fail::new("One of the questions on this dashboard was permanently deleted."))?;
+        }
+        if let Some(old) = old {
+            history::record(&t, "board", id, &old)?;
         }
         t.commit()?;
         Ok(id)
@@ -587,6 +594,7 @@ impl Store {
         }
         tx.execute("DELETE FROM recent WHERE kind = ?1 AND item_id = ?2", params![kind, id])?;
         tx.execute("DELETE FROM star WHERE kind = ?1 AND item_id = ?2", params![kind, id])?;
+        tx.execute("DELETE FROM version WHERE kind = ?1 AND item_id = ?2", params![kind, id])?;
         tx.commit()?;
         Ok(())
     }

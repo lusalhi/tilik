@@ -170,7 +170,7 @@ export function paint(series, slots = new Map()) {
 // Bagian bersama
 
 /** Warna yang dilunakkan untuk latar batang dan sambungan, tetap satu keluarga dengan warna datanya. */
-export const tint = (c, p = 17) => `color-mix(in srgb, ${c} ${p}%, var(--under))`;
+export const tint = (c) => `color-mix(in srgb, ${c} var(--tint), var(--under))`;
 export const grew = (p) => num(Math.abs(p) * 100, { max: Math.abs(p) < 0.01 ? 2 : 1 }) + "%";
 /** "Orders" jadi "orders" di tengah kalimat, tapi "SKU" dibiarkan. */
 export const small = (s) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s);
@@ -790,7 +790,7 @@ export function Meter({ value, col, f = {}, opts, mini, head }) {
   const full = v === null ? "\u2013" : show(value, col, f), big = fitted(full, () => brief(value, col, f), head ? 28 : Math.max(20, Math.min(mini ? 34 : 64, h * 0.36 || 30)), w);
   const hue = color(opts.slots?.get("m:" + col?.name) ?? 0), text = html`<span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>`;
   const bar = html`
-    <div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label} style=${{ background: tint(hue, 20) }}><i style=${{ width: `${p * 100}%`, background: hue }}></i></div>
+    <div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label} style=${{ background: tint(hue) }}><i style=${{ width: `${p * 100}%`, background: hue }}></i></div>
     <div class="meter-l"><span>${show(lo, col, f)}</span><span>${opts.label || ""}</span><span>${show(hi, col, f)}</span></div>`;
   if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("gauge", col, opts.icon)}><div class="kpi-n">${text}</div>${bar}<//>`;
   return html`<div class="meter" ref=${box}>${text}${bar}</div>`;

@@ -5,6 +5,7 @@ mod app;
 mod desk;
 mod drivers;
 mod export;
+mod history;
 mod import;
 mod insight;
 mod query;

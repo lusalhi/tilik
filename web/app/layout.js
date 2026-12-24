@@ -37,6 +37,8 @@ export function Grid({ tiles, edit, onLayout, render }) {
   useEffect(() => () => stop.current?.(), []);
   const narrow = w > 0 && w < 720;
   const cw = (w + GAP) / COLS;
+  // Dihitung dari kedua tepi yang sudah dibulatkan, supaya kartu paling kanan pas di tepi dan jaraknya selalu sama.
+  const wide = (t) => Math.round((t.x + t.w) * cw) - Math.round(t.x * cw) - GAP;
   const shape = (t, mode, gx, gy) => {
     const [mw, mh] = least(t);
     return mode === "move" ? { ...t, x: clamp(t.x + gx, 0, COLS - t.w), y: Math.max(0, t.y + gy) } : { ...t, w: clamp(t.w + gx, mw, COLS - t.x), h: clamp(t.h + gy, mh, 40) };
@@ -100,7 +102,7 @@ export function Grid({ tiles, edit, onLayout, render }) {
     ${w > 0 && drag && (() => { const p = show.find((t) => t.k === drag.k); return html`<div class="ghost" style=${{ left: p.x * cw + "px", top: p.y * ROW + "px", width: p.w * cw - GAP + "px", height: p.h * ROW - GAP + "px" }}></div>`; })()}
     ${w > 0 && show.map((t) => {
       const me = drag?.k === t.k, o = me && tiles.find((x) => x.k === t.k);
-      const px = me && drag.mode === "move" ? { left: o.x * cw + drag.dx, top: o.y * ROW + drag.dy, width: o.w * cw - GAP, height: o.h * ROW - GAP } : { left: t.x * cw, top: t.y * ROW, width: t.w * cw - GAP, height: t.h * ROW - GAP };
+      const px = me && drag.mode === "move" ? { left: o.x * cw + drag.dx, top: o.y * ROW + drag.dy, width: wide(o), height: o.h * ROW - GAP } : { left: t.x * cw, top: t.y * ROW, width: wide(t), height: t.h * ROW - GAP };
       return html`<div key=${t.k} class=${cls("tile", t.kind, me && "lift")} style=${Object.fromEntries(Object.entries(px).map(([k, v]) => [k, Math.round(v) + "px"]))}>
         ${render(t, edit ? { onPointerDown: start(o || t, "move"), onKeyDown: keys(t) } : {})}
         ${edit && html`<i class="resize" onPointerDown=${start(o || t, "size")} title="Drag to resize"><${Icon} n="grip" size=${12} /></i>`}
