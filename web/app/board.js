@@ -3,14 +3,14 @@ import { html, memo, useSize, useState, useEffect, useLayoutEffect, useMemo, use
 import { get, post, put, schema, withCards, loadLibrary, library, tag } from "./api.js";
 import { download } from "./window.js";
 import { copyImage, picked } from "./picture.js";
-import { Btn, Icon, Spin, Menu, MenuList, Drop, Pop, Rename, Problem, Gone, Loading, Empty, Dialog, Field, Input, Area, Select, SearchList, toast, failed, confirm } from "./ui.js";
+import { Btn, Icon, Spin, Menu, MenuList, Drop, Pop, Rename, Problem, Gone, Loading, Empty, Dialog, Field, Input, Area, Select, Check, SearchList, toast, failed, confirm } from "./ui.js";
 import { isNum, isTime } from "./format.js";
 import { Viz, shapeIcon, shapeOf, isKpi } from "./viz.js";
-import { ColumnPicker } from "./filters.js";
+import { ColumnPicker, hasList, loadValues } from "./filters.js";
 import { Param, filled } from "./params.js";
 import { DrillMenu } from "./ask.js";
 import { SaveDialog, MoveDialog, SqlDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
-import { columnsOf, refLabel, sameRef, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
+import { columnsOf, refLabel, sameRef, meet, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
 import { Grid, settle, room, split, join, nextTab } from "./layout.js";
 import { go, rewrite, unsaved } from "./router.js";
 
@@ -60,6 +60,9 @@ export function InsightPage({ table, query }) {
 }
 
 const cardDb = (c) => (c.ask.query || c.ask.native).db;
+const homeOf = (schemas, field) => [...schemas.values()].find((s) => s.fields.has(field));
+/** Lepas satu filter dari daftar yang menyempitkan filter lain. */
+const unlink = ({ by, ...p }, id) => { const left = by?.filter((x) => x !== id); return left?.length ? { ...p, by: left } : p; };
 
 /** Tebak kolom yang disaring untuk sebuah kartu. */
 function guess(p, card, S) {
@@ -263,6 +266,40 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const star = !!library.use()?.some((x) => x.kind === "board" && x.id === board.id && x.starred);
   const cards = b.tiles.filter((t) => t.kind === "card");
   const page = useRef(null);
+  // Tabel dan relasi yang sudah dipakai kartu, supaya filter yang saling terhubung ikut jalan yang sama.
+  const like = useMemo(() => ({ tables: new Set(cards.map((t) => t.card.ask.query?.source.table)), vias: new Set(cards.flatMap((t) => Object.values(t.opts.maps || {}).map((m) => m.col?.via))) }), [b.tiles]);
+  // Syarat dari filter lain yang menyempitkan pilihan tiap filter: {names, from}.
+  const within = useMemo(() => {
+    const out = {};
+    for (const p of schemas ? b.params : []) {
+      const by = b.params.filter((x) => p.by?.includes(x.id) && filled(values[x.id])), S = by.length && homeOf(schemas, p.field);
+      const at = S && meet(S, [p.field, ...by.map((x) => x.field)], like);
+      if (at) out[p.id] = { names: by.map((x) => x.name), from: { table: at.table, joins: at.joins, col: at.cols[0], filters: by.map((x, i) => ({ col: at.cols[i + 1], op: values[x.id].op, args: values[x.id].args })) } };
+    }
+    return out;
+  }, [b.params, values, schemas, like]);
+  // Pilihan yang tidak cocok lagi dilepas begitu filter yang menyempitkannya diganti. Yang dibawa saat dashboard dibuka dibiarkan.
+  const last = useRef(null);
+  useEffect(() => {
+    if (!schemas) return;
+    const was = last.current;
+    last.current = within;
+    for (const p of was ? b.params : []) {
+      const w = within[p.id], v = values[p.id];
+      if (!w || v?.op !== "=" || same(w.from, was[p.id]?.from)) continue;
+      loadValues(p.field, "", { ...w.from, filters: [...w.from.filters, { col: w.from.col, op: "=", args: v.args }] }).then((r) => {
+        const key = (x) => String(x).toLowerCase(), have = new Set(r.values.map(key));
+        if (!r.more) keepOnly(p, w, v, v.args.filter((x) => have.has(key(x))));
+      }, () => {});
+    }
+  }, [within]);
+  const keepOnly = useLatest((p, w, v, left) => {
+    // Jawabannya bisa datang setelah pilihannya diganti lagi, atau setelah halamannya ditinggalkan.
+    if (!page.current || left.length === v.args.length || !same(values[p.id], v) || !same(within[p.id]?.from, w.from)) return;
+    const gone = v.args.filter((x) => !left.includes(x)), names = new Intl.ListFormat("en").format(w.names);
+    setValue(p.id, left.length ? { ...v, args: left } : undefined);
+    toast(gone.length > 1 ? `Removed ${gone.length} choices from ${p.name} that don't match ${names}.` : `Removed "${gone[0]}" from ${p.name} because it doesn't match ${names}.`);
+  });
   const shot = () => copyImage({ from: page.current.querySelector(":scope > .grid"), title: tab ? `${b.name} \u00b7 ${tab.text}` : b.name, note: picked(page.current), page: true });
 
   const panel = tab && { id: "tab-page", role: "tabpanel", "aria-labelledby": `tab-${tab.id}` };
@@ -277,7 +314,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       ${b.params.length > 0 && html`<div class="params">${b.params.map((p) => {
         const gear = edit && html`<button type="button" class="chip-x" title="Edit filter" aria-label=${`Edit ${p.name}`} onClick=${() => setDlg({ param: p.id })}><${Icon} n="sliders" size=${13} /></button>`;
         if (p.type === "unit") return html`<span key=${p.id} class=${cls("param", values[p.id] && "set")}><${Drop} class="param-b" panel=${(close) => html`<${MenuList} onClose=${close} items=${[["", "Card default"], ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k))].map(([k, l]) => ({ label: l, checked: (values[p.id] || "") === k, on: () => setValue(p.id, k || undefined) }))} />`}><span class="param-n">${p.name}</span>${values[p.id] && html`<b>${BUCKETS.find((x) => x[0] === values[p.id])?.[1].toLowerCase()}</b>`}<${Icon} n="chevDown" size=${13} /><//>${gear}</span>`;
-        return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p) }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
+        return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p), within: within[p.id] }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
       })}${!edit && b.params.some((p) => !same(values[p.id], p.default)) && html`<button type="button" class="link" onClick=${() => setValues(Object.fromEntries(b.params.filter((p) => p.default !== undefined).map((p) => [p.id, p.default])))}>Reset</button>`}</div>`}
       <div class="acts">${edit ? html`${!old && html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//>`}<${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>${old ? "Restore" : "Save"}<//>`
         : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="image" kind="bare" aria-label="Copy as image" title="Copy as image" disabled=${!here.length} onClick=${shot} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
@@ -306,9 +343,9 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
     ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "board", ...board }} onClose=${() => setDlg(null)} />`}
     ${dlg === "history" && html`<${HistoryDialog} kind="board" id=${board.id} onOpen=${(v) => onTurn({ first: board, version: v, query: new URLSearchParams(location.search) })} onClose=${() => setDlg(null)} />`}
-    ${dlg?.param && b.params.some((p) => p.id === dlg.param) && html`<${ParamDialog} p=${b.params.find((p) => p.id === dlg.param)} cards=${cards} tabs=${b.tabs} schemas=${schemas} col=${paramCol(b.params.find((p) => p.id === dlg.param))} value=${values[dlg.param]} onClose=${() => setDlg(null)}
+    ${dlg?.param && b.params.some((p) => p.id === dlg.param) && html`<${ParamDialog} p=${b.params.find((p) => p.id === dlg.param)} params=${b.params} like=${like} cards=${cards} tabs=${b.tabs} schemas=${schemas} col=${paramCol(b.params.find((p) => p.id === dlg.param))} value=${values[dlg.param]} onClose=${() => setDlg(null)}
       onChange=${(p) => change({ params: b.params.map((x) => (x.id === p.id ? p : x)) })} onMap=${(k, m) => setTile(k, (t) => { const maps = { ...t.opts.maps }; if (m) maps[dlg.param] = m; else delete maps[dlg.param]; return { ...t, opts: { ...t.opts, maps } }; })}
-      onDrop=${() => { const id = dlg.param; setDlg(null); setValue(id, undefined); setDraft((d) => ({ ...d, params: d.params.filter((x) => x.id !== id), tiles: d.tiles.map((t) => { if (!t.opts.maps?.[id]) return t; const { [id]: _, ...maps } = t.opts.maps; return { ...t, opts: { ...t.opts, maps } }; }) })); }} />`}
+      onDrop=${() => { const id = dlg.param; setDlg(null); setValue(id, undefined); setDraft((d) => ({ ...d, params: d.params.filter((x) => x.id !== id).map((x) => unlink(x, id)), tiles: d.tiles.map((t) => { if (!t.opts.maps?.[id]) return t; const { [id]: _, ...maps } = t.opts.maps; return { ...t, opts: { ...t.opts, maps } }; }) })); }} />`}
   </main>`;
 }
 const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tabs: b.tabs, tiles: b.tiles.map(({ tab, kind, card_id, x, y, w, h, opts, card }) => ({ tab, kind, card_id: card_id ?? null, x, y, w, h, opts, name: card?.name })) });
@@ -384,7 +421,10 @@ function NewParam({ cards, schemas, onAdd, close }) {
   return html`<${MenuList} onClose=${() => {}} items=${[{ label: "Time", icon: "calendar", hint: "all cards", on: () => { close(); onAdd({ name: "Time", type: "date" }); } }, { label: "Column value", icon: "text", hint: "city, category\u2026", on: () => set(true) }, { label: "Chart time unit", icon: "clock", hint: "day, month\u2026", on: () => { close(); onAdd({ name: "Time unit", type: "unit" }); } }]} />`;
 }
 
-function ParamDialog({ p, cards, tabs, schemas, col, value, onChange, onMap, onDrop, onClose }) {
+function ParamDialog({ p, params, like, cards, tabs, schemas, col, value, onChange, onMap, onDrop, onClose }) {
+  // Filter lain yang bisa menyempitkan pilihan filter ini, kalau kolomnya bertemu di sebuah tabel.
+  const S = p.field && col && hasList(col) && homeOf(schemas, p.field), linked = params.filter((x) => p.by?.includes(x.id));
+  const kin = S ? params.filter((x) => x.id !== p.id && x.field).map((x) => ({ x, on: linked.includes(x), ok: linked.includes(x) || !!meet(S, [p.field, ...linked.map((o) => o.field), x.field], like) })) : [];
   const rows = cards.map((t) => {
     const S = schemas.get(cardDb(t.card)), n = t.card.ask.native, m = t.opts.maps?.[p.id];
     if (n) {
@@ -398,6 +438,7 @@ function ParamDialog({ p, cards, tabs, schemas, col, value, onChange, onMap, onD
     <div class="form"><${Field} label="Name"><${Input} value=${p.name} onInput=${(name) => onChange({ ...p, name: name || "Filter" })} /><//>
       <div class="field"><span class="field-label">Value when the dashboard opens</span>${p.type === "unit" ? html`<${Select} value=${p.default || ""} aria-label="Default value" options=${[{ value: "", label: "Card default" }, ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k)).map(([value, label]) => ({ value, label }))]} onChange=${(v) => { const n = { ...p, default: v || undefined }; if (!v) delete n.default; onChange(n); }} />`
         : html`<div class="inline"><${Param} p=${{ ...p, name: p.default ? "" : "All data", col }} value=${p.default} onChange=${(v) => { const n = { ...p, default: v }; if (!filled(v)) delete n.default; onChange(n); }} />${filled(value) && !same(value, p.default) && html`<button type="button" class="link" onClick=${() => onChange({ ...p, default: value })}>Use current value</button>`}</div>`}</div>
+      ${kin.length > 0 && html`<div class="field"><span class="field-label">Only offer values that match</span><div class="kin">${kin.map(({ x, on, ok }) => html`<${Check} key=${x.id} on=${on} disabled=${!ok} onChange=${() => onChange(on ? unlink(p, x.id) : { ...p, by: params.filter((o) => o === x || linked.includes(o)).map((o) => o.id) })}>${x.name}${!ok && html` <small class="muted">not linked in the database</small>`}<//>`)}</div></div>`}
       ${p.type !== "unit" && html`<div class="field"><span class="field-label">Column to filter on each card</span><ul class="maps">${rows.map((r) => html`<li key=${r.t.k} class=${cls(!r.m && "off")}><span class="grow">${r.t.opts.title || r.t.card.name}${tabs.length > 0 && html` <small class="muted">${tabs.find((x) => x.id === r.t.tab).text}</small>`}</span>${r.pick}</li>`)}</ul></div>`}
     </div><//>`;
 }

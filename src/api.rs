@@ -3,7 +3,7 @@ use crate::app::{App, Extra};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
 use crate::query::sql::Dialect;
-use crate::query::{Ask, Query as Visual, Source, native};
+use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
 use crate::store::{Board, Card, Tile};
 use crate::types::{Fail, Res, Table};
 use crate::window::{Cmd, Step};
@@ -387,18 +387,37 @@ async fn table_insight(State(a): Ax, Path(id): Path<i64>) -> Out {
 struct ValuesIn {
     #[serde(default)]
     q: String,
+    /// `Within` dalam bentuk JSON, kalau pilihannya disempitkan filter lain.
+    within: Option<String>,
+}
+
+/// Tabel tempat kolom pilihan bertemu dengan kolom filter lain, beserta syaratnya.
+#[derive(Deserialize)]
+struct Within {
+    table: i64,
+    #[serde(default)]
+    joins: Vec<Join>,
+    col: ColRef,
+    filters: Vec<Filter>,
 }
 
 /// Isi unik sebuah kolom untuk pilihan filter.
 async fn field_values(State(a): Ax, Path(id): Path<i64>, Query(v): Query<ValuesIn>) -> Out {
     let meta = a.store.meta();
     let (t, f) = meta.field(id).ok_or_else(|| Fail::not_found("The column"))?;
-    let col = json!({ "field": f.id });
-    let mut filters = vec![json!({ "col": col, "op": "not_null", "args": [] })];
-    if !v.q.trim().is_empty() {
-        filters.push(json!({ "col": col, "op": "contains", "args": [v.q.trim()] }));
+    let mut w = match &v.within {
+        Some(s) => serde_json::from_str(s)?,
+        None => Within { table: t.id, joins: vec![], col: ColRef { field: Some(f.id), ..Default::default() }, filters: vec![] },
+    };
+    if w.col.field != Some(f.id) {
+        return Err(Fail::new("The choices come from another column."));
     }
-    let q: Visual = serde_json::from_value(json!({ "db": t.db_id, "source": { "table": t.id }, "groups": [{ "col": col }], "filters": filters, "limit": 200 }))?;
+    let mut only = |op: &str, args| w.filters.push(Filter { col: Some(w.col.clone()), op: op.into(), args, expr: None });
+    only("not_null", vec![]);
+    if !v.q.trim().is_empty() {
+        only("contains", vec![json!(v.q.trim())]);
+    }
+    let q: Visual = serde_json::from_value(json!({ "db": t.db_id, "source": { "table": w.table }, "joins": w.joins, "groups": [{ "col": w.col }], "filters": w.filters, "limit": 200 }))?;
     let r = a.run(&Ask::Query(q), &Extra::default()).await?;
     let list: Vec<Value> = r.rows.rows.into_iter().filter_map(|mut r| r.pop()).collect();
     Ok(Json(json!({ "more": list.len() >= 200, "values": list })))

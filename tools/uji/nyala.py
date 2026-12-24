@@ -9,7 +9,7 @@ WebView2 harus sudah diminta membuka pintunya lewat registry, lihat ci.yml. Vari
 Dengan --foto, layar Windows dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal.
 --foto dan --devtools hanya berlaku bersama --jendela.
 """
-import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.request
+import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 from pathlib import Path
 
 NYALA, SIAP, TUTUP = 60, 240, 20  # batas tunggu dalam detik
@@ -117,6 +117,16 @@ def periksa(proses, folder, jendela, pintu, foto):
     for k in kartu:
         assert json.loads(minta(alamat, f"/api/cards/{k['id']}/run", {}))["rows"], f"pertanyaan \"{k['name']}\" tidak ada isinya"
     print(f"{len(kartu)} pertanyaan contoh ada jawabannya")
+
+    # Pilihan filter cabang, disempitkan filter kota lewat tabel pesanan.
+    tabel = {t["name"]: t for t in json.loads(minta(alamat, f"/api/sources/{sumber[0]['id']}/schema"))["tables"]}
+    kolom = {f"{n}.{f['name']}": f["id"] for n, t in tabel.items() for f in t["fields"]}
+    lewat = lambda n: {"field": kolom[n], "via": kolom["orders.branch_id"]}
+    syarat = {"table": tabel["orders"]["id"], "col": lewat("branches.name"), "filters": [{"col": lewat("branches.city"), "op": "=", "args": ["Jakarta"]}]}
+    pilihan = lambda **q: json.loads(minta(alamat, f"/api/fields/{kolom['branches.name']}/values?{urllib.parse.urlencode(q)}"))["values"]
+    semua, jakarta = pilihan(), pilihan(within=json.dumps(syarat))
+    assert jakarta and set(jakarta) < set(semua), f"pilihan cabang tidak menyempit: {jakarta} dari {semua}"
+    print(f"{len(jakarta)} dari {len(semua)} cabang cocok dengan kotanya")
 
     if jendela:
         # Kalau mesin webnya gagal, Tilik pindah ke browser dan jendelanya tercatat tertutup.
