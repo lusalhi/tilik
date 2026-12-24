@@ -79,10 +79,18 @@ Pick a table, then filter, summarize and group it. Join tables, add formula colu
 
 The editor completes table and column names. Write `{{name}}` to add an input anyone can change, and wrap a part in `[[ ]]` to make it optional.
 
+Build on a question you already saved: pick it from the Questions tab, or type `{{#` and its name. It works like a table, follows the latest version of that question, and can be joined with other tables and questions of the same database. For questions from another database, see below.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-dark.png">
   <img src="docs/images/sql-light.png" alt="The SQL editor with two variables and a table of results">
 </picture>
+
+### Combine a database with your own files
+
+Tick **Keep a copy on this computer** when you save a question, and its result also becomes a table next to your uploaded files. You can then join rows from Oracle, PostgreSQL, MySQL, SQLite or DuckDB with an Excel sheet, or with each other, with or without SQL.
+
+You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it, and the "My files" page updates all of them at once. If an update fails, the older copy stays in use. Nothing is ever written to the original database.
 
 ### And the rest
 
@@ -111,7 +119,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 | CSV, TSV and text files | Up to 300 MB per upload |
 | Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per upload |
 
-Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder.
+Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. Copies of questions are kept there too, up to 5 million rows each.
 
 ## Privacy and security
 
@@ -119,6 +127,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
 - **No login.** Anyone who can use your computer account can open Tilik.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.
+- **Copies are kept on this computer.** Tilik copies a question only when you ask for it. The copy stays in `my-files.duckdb`, which is not encrypted, until you delete it, permanently delete the question, or remove its data source.
 - **Passwords are not encrypted.** Database passwords are saved as plain text in the data folder. Protect that folder like any other secret.
 
 Your questions, dashboards and uploads are stored here. To make a backup, close Tilik and copy the folder.

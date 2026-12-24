@@ -1,5 +1,6 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
 use crate::app::{App, Extra};
+use crate::copies::{Copy, free_label};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
 use crate::query::sql::Dialect;
@@ -127,6 +128,9 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/cards", post(card_save))
         .route("/api/cards/{id}", get(card_one).put(card_save_as))
         .route("/api/cards/{id}/run", post(card_run))
+        .route("/api/cards/{id}/copy", post(copy_keep).delete(copy_drop))
+        .route("/api/cards/{id}/copy/stop", post(copy_stop))
+        .route("/api/copies", get(copies))
         .route("/api/boards", post(board_save))
         .route("/api/boards/{id}", get(board_one).put(board_save_as))
         .fallback(asset)
@@ -314,7 +318,7 @@ async fn source_edit(State(a): Ax, Path(id): Path<i64>, Json(mut s): Json<Source
 }
 
 async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
-    let _turn = a.uploads.lock().await;
+    let turn = a.uploads.lock().await;
     let s = a.store.source(id)?;
     let cards = a.store.cards_using(id)?;
     a.store.delete_source(id)?;
@@ -326,6 +330,12 @@ async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
             let _ = std::fs::remove_file(p);
         }
     }
+    if s.kind == "uploads" {
+        a.store.copies_gone()?;
+    }
+    drop(turn);
+    // Pertanyaannya ikut terhapus bersama sumbernya, jadi salinannya juga.
+    a.tidy_copies().await;
     Ok(Json(json!({ "cards": cards })))
 }
 
@@ -345,7 +355,8 @@ async fn source_schema(State(a): Ax, Path(id): Path<i64>) -> Out {
     let meta = a.store.meta();
     let mut t: Vec<&Arc<Table>> = meta.tables.values().filter(|t| t.db_id == id).collect();
     t.sort_by_key(|t| (t.schema.clone(), t.label.to_lowercase()));
-    Ok(Json(json!({ "source": s.public(), "tables": t })))
+    let copies: Vec<Value> = if s.kind == "uploads" { a.store.copies()?.iter().map(|c| a.copy_view(c)).collect() } else { vec![] };
+    Ok(Json(json!({ "source": s.public(), "tables": t, "copies": copies })))
 }
 
 async fn table_one(State(a): Ax, Path(id): Path<i64>) -> Out {
@@ -374,12 +385,16 @@ async fn field_edit(State(a): Ax, Path(id): Path<i64>, Json(v): Json<Value>) -> 
 
 /// Hapus tabel hasil unggahan. Tabel di database pengguna tidak pernah disentuh.
 async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
-    let _turn = a.uploads.lock().await;
     let meta = a.store.meta();
     let t = meta.table(id).ok_or_else(|| Fail::not_found("The table"))?;
     if a.store.source(t.db_id)?.kind != "uploads" {
         return Err(Fail::new("Only uploaded tables can be deleted from here."));
     }
+    if let Some(c) = copy_of(&a, t)? {
+        a.drop_copy(c.card).await?;
+        return Ok(Json(json!({ "ok": true })));
+    }
+    let _turn = a.uploads.lock().await;
     let (path, name) = (a.uploads_path(), t.name.clone());
     tokio::task::spawn_blocking(move || import::drop_table(&path, &name))
         .await
@@ -387,6 +402,11 @@ async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.forget_results(Some(t.db_id)).await;
     a.sync(t.db_id).await?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Salinan yang isinya ada di tabel ini.
+fn copy_of(a: &App, t: &Table) -> Res<Option<Copy>> {
+    Ok(a.store.copies()?.into_iter().find(|c| c.name.as_ref() == Some(&t.name)))
 }
 
 async fn table_insight(State(a): Ax, Path(id): Path<i64>) -> Out {
@@ -494,9 +514,29 @@ async fn sql(State(a): Ax, Json(r): Json<RunIn>) -> Out {
 /// Periksa pertanyaan tanpa menjalankannya: kolom hasil atau pesan kesalahan.
 async fn check(State(a): Ax, Json(r): Json<RunIn>) -> Out {
     Ok(Json(match &r.ask {
-        Ask::Native(n) => json!({ "vars": native::names(&n.sql) }),
+        Ask::Native(n) => {
+            let (vars, cards) = native::uses(&n.sql);
+            json!({ "vars": vars, "cards": cards.into_iter().map(|id| used_card(&a, id, n.db)).collect::<Vec<_>>() })
+        }
         Ask::Query(_) => json!({ "cols": a.prepare(&r.ask, &r.extra, None)?.cols }),
     }))
+}
+
+/// Pertanyaan tersimpan yang dipakai di dalam SQL: nama dan kolomnya, atau alasan kenapa tidak bisa dipakai.
+fn used_card(a: &App, id: i64, db: i64) -> Value {
+    let Ok(c) = a.store.card_def(id) else { return json!({ "id": id, "gone": true }) };
+    if c.ask.db() != db {
+        let here = c.files == Some(db);
+        return match a.store.copy(id) {
+            Ok(Some(k)) if here && k.at.is_some() => json!({ "id": id, "name": c.name, "cols": k.cols, "copied_at": k.at }),
+            _ if here => json!({ "id": id, "name": c.name, "error": "It uses another database. Keep a copy of it on this computer first." }),
+            _ => json!({ "id": id, "name": c.name, "error": "It uses another database." }),
+        };
+    }
+    match a.prepare(&c.ask, &Extra::default(), None) {
+        Ok(r) => json!({ "id": id, "name": c.name, "cols": r.cols.unwrap_or(c.cols) }),
+        Err(e) => json!({ "id": id, "name": c.name, "error": e.message }),
+    }
 }
 
 #[derive(Deserialize)]
@@ -731,7 +771,13 @@ fn store_sheets(app: &App, source: i64, sheets: &[import::Sheet], picks: &[Commi
         let sheet = sheets.get(s.index).ok_or_else(|| Fail::not_found("The sheet"))?;
         let want = match (s.mode, s.table_id) {
             (Mode::New, _) => s.name.clone(),
-            (_, Some(id)) => meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?.name.clone(),
+            (_, Some(id)) => {
+                let t = meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?;
+                if copy_of(app, t)?.is_some() {
+                    return Err(Fail::new(format!("\"{}\" is a copy of a question, so a file can't be saved into it. Pick another table.", t.label)));
+                }
+                t.name.clone()
+            }
             _ => return Err(Fail::new("Pick the target table.")),
         };
         jobs.push(import::Job { sheet, cols: &s.cols, want, mode: s.mode });
@@ -770,9 +816,7 @@ async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Co
         let id = meta.tables.values().find(|t| t.db_id == source && t.name == name).map(|t| t.id);
         if let Some(id) = id {
             if mode == Mode::New {
-                let taken = |l: &str| meta.tables.values().any(|t| t.db_id == source && t.id != id && t.label.eq_ignore_ascii_case(l));
-                let base = label.trim();
-                let label = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|l| !taken(l)).unwrap_or_default();
+                let label = free_label(&meta, source, id, &label);
                 a.store.edit_table(id, &json!({ "label": label, "description": format!("From the file {}.", made.1) }))?;
             }
             ids.push(id);
@@ -804,6 +848,29 @@ async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Ou
     a.store.purge(&kind, id)?;
     // Hasilnya tidak mencatat milik pertanyaan mana, jadi semuanya dibuang. Dashboard berikutnya mengisinya lagi.
     a.forget_results(None).await;
+    a.tidy_copies().await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+// Salinan di komputer ini
+
+async fn copies(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.copies()?.iter().map(|c| a.copy_view(c)).collect::<Vec<_>>())))
+}
+
+/// Buat salinannya, atau perbarui yang sudah ada. Jawabannya baru datang setelah selesai.
+async fn copy_keep(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.keep_copy(id).await?;
+    Ok(Json(a.store.copy(id)?.map_or(Value::Null, |c| a.copy_view(&c))))
+}
+
+async fn copy_stop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.stop_copy(id);
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn copy_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.drop_copy(id).await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -835,23 +902,31 @@ async fn card_one(State(a): Ax, Path(id): Path<i64>) -> Out {
     let mut v = json!(c);
     v["boards"] = json!(a.store.boards_with(id)?);
     v["from"] = source_of(&a, &c.ask);
+    v["copy"] = a.store.copy(id)?.map_or(Value::Null, |c| a.copy_view(&c));
     Ok(Json(v))
 }
 
 /// Pertanyaan tidak boleh memakai dirinya sendiri sebagai sumber, langsung atau tidak.
 fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
     let mut todo = vec![ask.clone()];
-    let mut hops = 0;
+    let mut seen = std::collections::HashSet::new();
     while let Some(x) = todo.pop() {
-        hops += 1;
-        let Ask::Query(q) = x else { continue };
-        let refs = std::iter::once(&q.source).chain(q.joins.iter().map(|j| &j.source));
-        for s in refs {
-            if let Source::Card(c) = s {
-                if *c == id || hops > 100 {
-                    return Err(Fail::new("This question would use itself as its source."));
-                }
-                todo.push(a.store.card(*c)?.ask);
+        let refs: Vec<i64> = match &x {
+            Ask::Query(q) => std::iter::once(&q.source).chain(q.joins.iter().map(|j| &j.source)).filter_map(|s| if let Source::Card(c) = s { Some(*c) } else { None }).collect(),
+            Ask::Native(n) => native::uses(&n.sql).1,
+        };
+        for c in refs {
+            if c == id {
+                return Err(Fail::new("This question would use itself as its source."));
+            }
+            if !seen.insert(c) {
+                continue;
+            }
+            match a.store.card(c) {
+                Ok(c) => todo.push(c.ask),
+                // SQL yang memakai pertanyaan terhapus tetap boleh disimpan. Kesalahannya muncul saat dijalankan.
+                Err(e) if e.status == 404 && matches!(x, Ask::Native(_)) => {}
+                Err(e) => return Err(e),
             }
         }
     }
@@ -860,6 +935,8 @@ fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
 
 async fn card_save(State(a): Ax, Json(mut c): Json<Card>) -> Out {
     c.id = 0;
+    // SQL boleh menyebut nomor yang belum ada, jadi bisa saja itu nomor yang akan didapat pertanyaan ini.
+    check_loop(&a, a.store.next_card()?, &c.ask)?;
     let id = a.store.save_card(&c)?;
     a.store.touch("card", id);
     Ok(Json(json!({ "id": id })))
@@ -867,7 +944,9 @@ async fn card_save(State(a): Ax, Json(mut c): Json<Card>) -> Out {
 async fn card_save_as(State(a): Ax, Path(id): Path<i64>, Json(mut c): Json<Card>) -> Out {
     c.id = id;
     check_loop(&a, id, &c.ask)?;
+    let old = a.store.card(id)?.name;
     a.store.save_card(&c)?;
+    a.rename_copy(id, &old, c.name.trim())?;
     Ok(Json(json!({ "id": id })))
 }
 

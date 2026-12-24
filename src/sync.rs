@@ -438,6 +438,25 @@ pub async fn run(store: &Store, e: Arc<Engine>, source: i64, tz: chrono_tz::Tz) 
     out
 }
 
+/// Setelah satu tabel ditambah, diganti, atau dibuang: susunan tabelnya dibaca ulang, tapi yang diperiksa isinya hanya `name`.
+pub async fn touch(store: &Store, e: Arc<Engine>, source: i64, name: Option<&str>, tz: chrono_tz::Tz) -> Res<()> {
+    let src = store.source(source)?;
+    if src.status != "ready" {
+        return run(store, e, source, tz).await;
+    }
+    merge(store, source, src.engine, &e.describe().await?)?;
+    let meta = store.meta();
+    if let Some(t) = meta.tables.values().find(|t| t.db_id == source && Some(t.name.as_str()) == name)
+        && let Err(x) = profile(store, &e, src.engine, tz, t).await
+    {
+        eprintln!("  Table {} was skipped while analyzing contents: {x}", t.name);
+    }
+    store.reload_meta()?;
+    guess_links(store, source)?;
+    // Waktu bacanya ikut maju, supaya halaman yang sedang terbuka tahu susunan tabelnya berubah.
+    store.source_status(source, "ready", None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

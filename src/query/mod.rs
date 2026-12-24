@@ -201,4 +201,8 @@ pub struct CardDef {
     pub name: String,
     pub ask: Ask,
     pub cols: Vec<OutCol>,
+    /// Nomor sumber "My files", tempat salinan pertanyaan dari database lain bisa dibaca.
+    pub files: Option<i64>,
+    /// Nama tabel salinannya di sana, kalau ada.
+    pub copy: Option<String>,
 }

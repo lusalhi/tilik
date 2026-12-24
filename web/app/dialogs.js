@@ -2,11 +2,12 @@
 import { html, useState, useEffect, useMemo, useLoad } from "./kit.js";
 import { get, post, put, library, loadLibrary, tag } from "./api.js";
 import { download, copy } from "./window.js";
-import { Btn, Icon, Dialog, Field, Input, Area, Select, toast, failed, Loading, Problem, SearchList, Menu, Spin } from "./ui.js";
+import { Btn, Icon, Dialog, Field, Input, Area, Select, Check, toast, failed, Loading, Problem, SearchList, Menu, Spin } from "./ui.js";
 import { show, num, when, ago } from "./format.js";
 import { askUrl, typeIcon } from "./model.js";
 import { go } from "./router.js";
 import { split, join } from "./layout.js";
+import { WHY } from "./copies.js";
 
 /** Folder sebagai pilihan bertingkat. */
 export function folderOptions(lib, skip) {
@@ -18,21 +19,24 @@ export function folderOptions(lib, skip) {
 }
 const lastFolder = { v: "" };
 
-export function SaveDialog({ title = "Save question", name: n0, description: d0, folder: f0, onSave, onClose, what = "question" }) {
+/** `keep`: pilihan menyimpan salinannya di komputer ini. Tidak ditampilkan kalau tidak diisi, dan `onSave` hanya
+    menerimanya kalau diganti di sini. */
+export function SaveDialog({ title = "Save question", name: n0, description: d0, folder: f0, keep: k0, onSave, onClose, what = "question" }) {
   const lib = library.use();
-  const [name, setName] = useState(n0 || ""), [about, setAbout] = useState(d0 || ""), [folder, setFolder] = useState(f0 ?? lastFolder.v);
+  const [name, setName] = useState(n0 || ""), [about, setAbout] = useState(d0 || ""), [folder, setFolder] = useState(f0 ?? lastFolder.v), [keep, setKeep] = useState(!!k0), [start] = useState(!!k0);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (!lib) loadLibrary().catch(failed); }, []);
   const save = async () => {
     if (!name.trim()) return;
     setBusy(true);
-    try { lastFolder.v = folder; await onSave({ name: name.trim(), description: about.trim() || null, folder_id: folder === "" ? null : folder }); } catch (e) { failed(e); setBusy(false); }
+    try { lastFolder.v = folder; await onSave({ name: name.trim(), description: about.trim() || null, folder_id: folder === "" ? null : folder }, keep === start ? undefined : keep); } catch (e) { failed(e); setBusy(false); }
   };
   return html`<${Dialog} title=${title} onClose=${onClose} foot=${html`<${Btn} kind="bare" onClick=${onClose}>Cancel<//><${Btn} kind="main" busy=${busy} disabled=${!name.trim()} onClick=${save}>Save<//>`}>
     <div class="form" onKeyDown=${(e) => e.key === "Enter" && e.target.tagName === "INPUT" && save()}>
       <${Field} label="Name"><${Input} autofocus value=${name} onInput=${setName} /><//>
       <${Field} label="Description"><${Area} value=${about} onInput=${setAbout} placeholder=${`Optional. Describe this ${what} for later.`} /><//>
       <${Field} label="Folder"><${Select} value=${folder} options=${folderOptions(lib)} onChange=${setFolder} /><//>
+      ${k0 !== undefined && html`<div class="keep"><${Check} on=${keep} onChange=${setKeep} aria-describedby="keep-why">Keep a copy on this computer<//><p id="keep-why" class="field-hint">${WHY}</p></div>`}
     </div>
   <//>`;
 }

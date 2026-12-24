@@ -7,11 +7,12 @@ import { copy } from "./window.js";
 import { copyImage, picked } from "./picture.js";
 import { Viz, VizPanel, autoShape, blocked, usedColors, forgetColors } from "./viz.js";
 import { Recipe, SourcePicker, useTypes } from "./recipe.js";
-import { SqlPane, SchemaTree, VarPanel } from "./sql.js";
+import { SqlPane, SchemaTree, CardTree, VarPanel } from "./sql.js";
 import { ColumnPicker, FilterEditor } from "./filters.js";
 import { Param, varParam } from "./params.js";
 import { SaveDialog, MoveDialog, AddToBoard, ExportMenu, SqlDialog, RecordDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { autoTitle, tidy, drills, pin, groupFor, askUrl, pack, unpack, newQuery, grouped, sameRef, columnsOf, findCol, filterText } from "./model.js";
+import { useCopy, keepCopy, dropCopy, askCopy, useRenewed, OwnCopy, UsedCopies } from "./copies.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 const mem = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("tilik." + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("tilik." + k, JSON.stringify(v)); } catch { /* penyimpanan browser dimatikan */ } } };
@@ -59,6 +60,8 @@ function AskView({ card: first, start, version, back, onTurn }) {
   const [panel, setPanel] = useState(false);
   const [peek, setPeek] = useState(false);
   const [tab, setTab] = useState("table");
+  // Pertanyaan tersimpan yang dipakai di dalam SQL.
+  const [used, setUsed] = useState([]);
   const past = useRef([]);
   const stop = useRef(null), editor = useRef(null), ran = useRef(null);
   const native = !!ask.native, q = ask.query, dbId = (ask.native || ask.query).db;
@@ -140,11 +143,13 @@ function AskView({ card: first, start, version, back, onTurn }) {
   });
   useKey((e) => (e.ctrlKey || e.metaKey) && e.key === "s", () => save());
   useKey((e) => (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === "z" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName) && !document.activeElement?.closest?.(".cm-editor"), undo, []);
+  const own = useCopy(card), local = S?.source.kind === "uploads";
+  useRenewed(r.res?.copies, run);
   useEffect(() => { document.title = `${card?.name || "New question"} \u00b7 Tilik`; }, [card?.name]);
 
   const title = card?.name || (S ? autoTitle(ask, S, types) : "\u2026");
   const cols = () => (r.res && ran.current === JSON.stringify(tidy(ask)) ? r.res.cols : old && same(tidy(ask), tidy(old.ask)) ? old.cols || [] : same(tidy(ask), card && tidy(card.ask)) ? card.cols : []);
-  const store = async (meta, id) => {
+  const store = async (meta, id, keep) => {
     let c = cols();
     if (native && !c.length) c = await post("/api/run", { ask: tidy(ask), vars }).then((x) => x.cols, () => []);
     const body = { name: card?.name, description: card?.description, folder_id: card?.folder_id, ...meta, ask: tidy(ask), viz: { ...viz, ...(viz.type ? {} : r.res ? { type: autoShape(r.res) } : {}), ...usedColors(card?.id) }, cols: c };
@@ -156,6 +161,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
     setCard(fresh); setAsk0(fresh.ask); setViz(fresh.viz); setOld(null);
     past.current = [];
     setDlg(null);
+    if (keep) keepCopy(fresh);
     toast(id && old ? "Version restored." : id ? "Changes saved." : `"${fresh.name}" saved.`, !id ? { action: { label: "Add to dashboard", on: () => setDlg("board") } } : {});
   };
   const save = useLatest(() => { if (!S || (native && !ask.native.sql.trim())) return; if (!card) setDlg("save"); else if (changed) store(old ? { name: old.name, description: old.description } : {}, card.id).catch(failed); });
@@ -205,17 +211,18 @@ function AskView({ card: first, start, version, back, onTurn }) {
       ${card && html`<${Btn} kind="bare" class=${isStar(card.id) && "starred"} aria-label="Star" aria-pressed=${isStar(card.id)} onClick=${() => tag("card", card.id, { starred: !isStar(card.id) }).then(() => setCard({ ...card }), failed)}><${Icon} n="star" fill=${isStar(card.id)} /><//>`}
       <${Menu} items=${[
         card && { label: "Add to dashboard", icon: "board", on: () => setDlg("board") }, card && { label: "Save as new", icon: "copy", on: () => setDlg("save") }, card && !old && { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, card && { label: "Move", icon: "folder", on: () => setDlg("move") },
+        card && !old && !local && !own && { label: "Keep a copy on this computer", icon: "copy", on: () => askCopy(card) },
         card && { label: "Version history", icon: "history", on: () => setDlg("history") },
         card && changed && !old && { label: "Revert to saved", icon: "restore", on: () => { setAsk0(card.ask); setViz(card.viz || {}); past.current = []; if (native) setTimeout(run); } },
-        q && { label: "View SQL", icon: "sql", on: showSql }, card && "-", card && { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "card", id: card.id, name: card.name }, () => { unsaved.check = null; go("/collection", { force: true }); }) },
+        q ? { label: "View SQL", icon: "sql", on: showSql } : used.length > 0 && { label: "View full SQL", icon: "sql", on: showSql }, card && "-", card && { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "card", id: card.id, name: card.name }, () => { unsaved.check = null; go("/collection", { force: true }); }) },
       ]} />
       <${Btn} kind=${changed ? "main" : "soft"} icon="save" disabled=${!!card && !changed || (native && !ask.native.sql.trim())} onClick=${save}>${old ? "Restore" : "Save"}<//>
     </div>
     ${old && html`<${OldVersion} at=${old.at} onBack=${leaveVersion} />`}
-    ${side && html`<aside class="ask-side">${q ? html`<${Recipe} q=${q} S=${S} types=${types} setQ=${setQ} cardId=${card?.id} />` : html`<div class="sidetabs"><${Seg} label="Panel" value=${tab} options=${[{ value: "table", label: "Tables" }, { value: "var", label: `Variables${params.length ? ` (${params.length})` : ""}` }]} onChange=${setTab} /></div>
-      ${tab === "table" ? html`<${SchemaTree} S=${S} insert=${(t) => editor.current?.insert(t)} />` : html`<${VarPanel} n=${ask.native} S=${S} onChange=${(v) => setAsk({ native: { ...ask.native, vars: v } }, true)} />`}`}</aside>`}
+    ${side && html`<aside class="ask-side">${q ? html`<${Recipe} q=${q} S=${S} types=${types} setQ=${setQ} cardId=${card?.id} />` : html`<div class="sidetabs"><${Seg} label="Panel" value=${tab} options=${[{ value: "table", label: "Tables" }, { value: "card", label: "Questions" }, { value: "var", label: `Variables${params.length ? ` (${params.length})` : ""}` }]} onChange=${setTab} /></div>
+      ${tab === "table" ? html`<${SchemaTree} S=${S} insert=${(t) => editor.current?.insert(t)} />` : tab === "card" ? html`<${CardTree} S=${S} n=${ask.native} used=${used} except=${card?.id} editor=${editor} />` : html`<${VarPanel} n=${ask.native} S=${S} onChange=${(v) => setAsk({ native: { ...ask.native, vars: v } }, true)} />`}`}</aside>`}
     <section class="ask-main">
-      ${native && html`<${SqlPane} n=${ask.native} S=${S} handle=${editor} busy=${r.busy} onRun=${run} onStop=${halt} setN=${(f) => setAsk0((a) => ({ native: f(a.native) }))} />`}
+      ${native && html`<${SqlPane} n=${ask.native} S=${S} handle=${editor} used=${used} setUsed=${setUsed} except=${card?.id} busy=${r.busy} onRun=${run} onStop=${halt} setN=${(f) => setAsk0((a) => ({ native: f(a.native) }))} />`}
       ${params.length > 0 && html`<div class="params">${params.map((p) => html`<${Param} key=${p.id} p=${p} value=${p.value} onChange=${(v) => setVars((o) => { const n = { ...o }; if (v === undefined) delete n[p.id]; else n[p.id] = v; return n; })} />`)}</div>`}
       <div class=${cls("result", r.busy && r.res && "stale")} ref=${result}>
         ${r.error ? html`<${Problem} error=${r.error} retry=${run} />` : !r.res ? (r.busy ? html`<${Loading} text="Running\u2026" />` : html`<${Empty} icon="play" title="Not run yet">Write SQL above, then press Run or Ctrl+Enter.<//>`)
@@ -226,6 +233,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
         ${type && type !== "table" && html`<${Seg} label="Result view" value=${peek ? "table" : "chart"} options=${[{ value: "chart", icon: "bar", title: "Chart" }, { value: "table", icon: "table", title: "Table" }]} onChange=${(v) => setPeek(v === "table")} />`}
         <${Btn} small icon="sliders" kind=${panel ? "main" : "soft"} aria-pressed=${panel} disabled=${!r.res} onClick=${() => setPanel(!panel)}>Display<//>
         <span class="grow"></span>
+        ${own && !old ? html`<${OwnCopy} card=${card} c=${own} source=${S.source.name} />` : r.res?.copies && !r.error && html`<${UsedCopies} used=${r.res.copies} />`}
         ${r.res && !r.error && html`<span class="muted stat">${r.res.truncated ? `First ${num(r.res.limit)} rows` : count(r.res.rows.length, "row")}<i>\u00b7</i>${r.res.ms < 1000 ? `${r.res.ms} ms` : `${num(r.res.ms / 1000, { max: 1 })} s`}</span><${Btn} small kind="bare" icon="image" aria-label="Copy as image" title="Copy as image" onClick=${shot} /><${ExportMenu} body=${() => ({ ask: tidy(ask), vars })} name=${title} />`}
       </div>
     </section>
@@ -235,12 +243,12 @@ function AskView({ card: first, start, version, back, onTurn }) {
       ${menu.kind === "drill" ? html`<${DrillMenu} m=${menu} ask=${ask} S=${S} types=${types} close=${() => setMenu(null)} addFilter=${addFilter} />`
         : menu.kind === "cell" ? html`<${CellMenu} m=${menu} S=${S} close=${() => setMenu(null)} addFilter=${addFilter} open=${setDlg} />`
         : html`<${HeadMenu} c=${menu.c} q=${q} S=${S} types=${types} agg=${agg} viz=${viz} setViz=${setViz} close=${() => setMenu(null)} addFilter=${addFilter} sortBy=${sortBy} setQ=${setQ} />`}<//>`}
-    ${dlg === "save" && html`<${SaveDialog} name=${card ? `${card.name} (copy)` : title} description=${card?.description} folder=${card?.folder_id ?? undefined} onClose=${() => setDlg(null)} onSave=${(m) => store(m)} />`}
-    ${dlg === "about" && html`<${SaveDialog} title="Name and description" name=${card.name} description=${card.description} folder=${card.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await meta(m); setDlg(null); }} />`}
+    ${dlg === "save" && html`<${SaveDialog} name=${card ? `${card.name} (copy)` : title} description=${card?.description} folder=${card?.folder_id ?? undefined} keep=${local ? undefined : false} onClose=${() => setDlg(null)} onSave=${(m, keep) => store(m, undefined, keep)} />`}
+    ${dlg === "about" && html`<${SaveDialog} title="Name and description" name=${card.name} description=${card.description} folder=${card.folder_id ?? ""} keep=${local && !own ? undefined : !!own} onClose=${() => setDlg(null)} onSave=${async (m, keep) => { await meta(m); setDlg(null); if (keep !== undefined) (keep ? keepCopy : dropCopy)({ ...card, ...m }); }} />`}
     ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "card", ...card }} onClose=${() => setDlg(null)} />`}
     ${dlg === "history" && html`<${HistoryDialog} kind="card" id=${card.id} onOpen=${openVersion} onClose=${() => setDlg(null)} />`}
     ${dlg === "board" && html`<${AddToBoard} card=${card} onClose=${() => setDlg(null)} />`}
-    ${dlg?.sql && html`<${SqlDialog} sql=${dlg.sql} onClose=${() => setDlg(null)} onConvert=${() => go("/sql#" + pack({ ask: { native: { db: q.db, sql: dlg.sql, vars: {} } }, viz: { ...viz, x: undefined, y: undefined, by: undefined }, run: true }), { force: !card })} />`}
+    ${dlg?.sql && html`<${SqlDialog} sql=${dlg.sql} onClose=${() => setDlg(null)} onConvert=${q && (() => go("/sql#" + pack({ ask: { native: { db: q.db, sql: dlg.sql, vars: {} } }, viz: { ...viz, x: undefined, y: undefined, by: undefined }, run: true }), { force: !card }))} />`}
     ${dlg?.row && html`<${RecordDialog} S=${S} table=${dlg.table ?? q.source.table} pk=${dlg.pk} row=${dlg.row} cols=${dlg.cols || r.res.cols} onClose=${() => setDlg(null)} />`}
   </div>`;
 }

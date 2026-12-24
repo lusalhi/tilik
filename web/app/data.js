@@ -6,6 +6,7 @@ import { num, count, show, date, ago, isTime, isNum } from "./format.js";
 import { ColumnPicker } from "./filters.js";
 import { typeIcon, TYPE_NAME, SEMANTIC, askUrl, newQuery } from "./model.js";
 import { go } from "./router.js";
+import { dropCopy, keepCopy, renewing, updateCopies, useCopies, useRenewed } from "./copies.js";
 
 export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB", oracle: "Oracle" };
 /** Database yang berupa satu berkas di komputer ini. */
@@ -109,7 +110,7 @@ export function SourceForm({ s, onClose }) {
 }
 
 export function SourcePage({ id }) {
-  const list = useSources();
+  const list = useSources(), copies = useCopies(), renew = renewing.use();
   const s = list?.find((x) => x.id === id);
   const [q, setQ] = useState(""), [form, setForm] = useState(false), [up, setUp] = useState(null), [hid, setHid] = useState(false);
   const { data: S, error, again } = useLoad(() => (s && s.status !== "syncing" ? schema(id) : null), [id, s?.status, s?.synced_at, s?.tables]);
@@ -119,21 +120,22 @@ export function SourcePage({ id }) {
   const drop = async () => {
     const lib = await get("/api/library").catch(() => []);
     const n = lib.filter((x) => x.kind === "card" && x.source_id === id).length;
-    if (!(await confirm({ title: `Remove "${s.name}"?`, text: `${n ? `${count(n, "question")} using this data will be deleted too. ` : ""}${s.kind.endsWith("uploads") ? "Uploaded tables will be removed from Tilik." : "The original database is not touched."}`, yes: "Remove", danger: true }))) return;
+    if (!(await confirm({ title: `Remove "${s.name}"?`, text: `${n ? `${count(n, "question")} using this data will be deleted too. ` : ""}${s.kind.endsWith("uploads") ? `Uploaded tables ${copies.length ? "and copies of questions " : ""}will be removed from Tilik.` : "The original database is not touched."}`, yes: "Remove", danger: true }))) return;
     try { await del(`/api/sources/${id}`); dropSchema(id); await loadSources(); go("/data"); toast(`"${s.name}" removed.`); } catch (e) { failed(e); }
   };
   const w = q.trim().toLowerCase();
+  const copyOf = (t) => s.kind === "uploads" && copies.find((c) => c.table === t.id);
   const all = S?.tables || [], shown = all.filter((t) => (hid || !t.hidden) && (!w || `${t.label} ${t.name} ${t.schema || ""} ${t.description || ""}`.toLowerCase().includes(w)));
   const nHid = all.filter((t) => t.hidden).length;
   return html`<main class="page">
     <nav class="crumbs"><a href="/data">Data</a><${Icon} n="chevRight" size=${13} /></nav>
     <header class="page-head"><div class="grow"><h1>${s.name}</h1><p class="muted">${kindName(s)}${s.version ? ` \u00b7 ${s.version}` : ""}${where(s) ? ` \u00b7 ${where(s)}` : ""}${s.synced_at ? ` \u00b7 read ${ago(s.synced_at)}` : ""}</p></div>
-      ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//><${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>
-      <${Menu} items=${[s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
+      ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//>${s.kind !== "uploads" ? html`<${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>` : copies.length > 0 && html`<${Btn} icon="refresh" busy=${renew} onClick=${updateCopies}>Update copies<//>`}
+      <${Menu} items=${[s.kind === "uploads" && { label: "Reread tables", icon: "refresh", disabled: s.status === "syncing", on: sync }, s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
     ${s.status === "error" && html`<${Problem} error=${{ message: "This database can't be read yet.", detail: s.error }} retry=${sync} />`}
     ${error ? html`<${Problem} error=${error} retry=${again} />` : !S ? html`<${Loading} text=${s.status === "syncing" ? "Reading tables and their contents\u2026" : ""} />` : html`
       ${all.length > 6 && html`<div class="searchbar"><${Icon} n="search" /><input value=${q} placeholder="Search tables" aria-label="Search tables" onInput=${(e) => setQ(e.target.value)} /></div>`}
-      <ul class="tables">${shown.map((t) => html`<li key=${t.id} class=${t.hidden && "off"}><a class="grow" href=${browse(t)}><b>${t.label}</b>${t.schema && t.schema !== "public" && html`<small class="mono">${t.schema}</small>`}<span class="muted">${t.description || (t.kind === "view" ? "View" : "")}</span></a><span class="muted n">${t.row_count === null ? "" : count(t.row_count, "row")}</span>
+      <ul class="tables">${shown.map((t) => html`<li key=${t.id} class=${t.hidden && "off"}><a class="grow" href=${browse(t)}><b>${t.label}</b>${t.schema && t.schema !== "public" && html`<small class="mono">${t.schema}</small>`}<span class="muted">${copyOf(t) ? `Copied from ${copyOf(t).source || "a question"} ${ago(copyOf(t).at)}${copyOf(t).busy ? ". Updating\u2026" : copyOf(t).error ? ". The last update failed." : ""}` : t.description || (t.kind === "view" ? "View" : "")}</span></a><span class="muted n">${t.row_count === null ? "" : count(t.row_count, "row")}</span>
         <${Btn} small icon="sparkles" title="Create an automatic summary dashboard" onClick=${() => go(`/summary/${t.id}`)}>Summarize<//><a class="btn bare small square" href=${`/table/${t.id}`} title="Edit columns and descriptions" aria-label=${`Edit ${t.label}`}><${Icon} n="sliders" size=${15} /></a></li>`)}</ul>
       ${!shown.length && html`<${Empty} icon="table" title=${all.length ? "No matching tables" : "No tables here yet"} />`}
       ${nHid > 0 && html`<button type="button" class="link" onClick=${() => setHid(!hid)}>${hid ? "Hide again" : `Show ${count(nHid, "hidden table")}`}</button>`}`}
@@ -145,6 +147,8 @@ export function TablePage({ id }) {
   const { data, error, again } = useLoad(() => get(`/api/tables/${id}`), [id]);
   const [t, setT] = useState(null), [S, setS] = useState(null), [open, setOpen] = useState(null);
   const src = useSources()?.find((s) => s.id === t?.db_id);
+  const copies = useCopies(), copy = src?.kind === "uploads" && copies.find((c) => c.table === id);
+  useRenewed(copy && [copy], again);
   useEffect(() => { if (data) { setT(data.table); schema(data.table.db_id).then(setS, failed); } }, [data]);
   if (error?.status === 404) return html`<${Gone} what="Table" />`;
   if (error) return html`<main class="page"><${Problem} error=${error} retry=${again} /></main>`;
@@ -153,14 +157,15 @@ export function TablePage({ id }) {
   const save = (patch) => put(`/api/tables/${id}`, patch).then(() => { setT((o) => ({ ...o, ...patch })); fresh(); }, failed);
   const field = (f, patch) => { setT((o) => ({ ...o, fields: o.fields.map((x) => (x.id === f.id ? { ...x, ...patch } : x)) })); return put(`/api/fields/${f.id}`, patch).then(fresh, (e) => { failed(e); again(); }); };
   const drop = async () => {
+    if (copy) return (await dropCopy({ id: copy.card, name: copy.name })) && go(`/data/${t.db_id}`);
     if (!(await confirm({ title: `Delete table "${t.label}"?`, text: "This uploaded table and its contents will be deleted from this computer. Questions that use it will stop working.", yes: "Delete table", danger: true }))) return;
     try { await del(`/api/tables/${id}`); dropSchema(t.db_id); await loadSources(); go(`/data/${t.db_id}`); } catch (e) { failed(e); }
   };
   const targets = S ? S.tables.map((x) => ({ title: x.label, items: x.fields.filter((f) => f.semantic === "pk" || f.name.toLowerCase() === "id").map((f) => ({ ref: { field: f.id }, label: f.label, ty: f.ty, semantic: f.semantic, field: f })) })).filter((g) => g.items.length) : [];
   return html`<main class="page">
     <nav class="crumbs"><a href="/data">Data</a><${Icon} n="chevRight" size=${13} /><a href=${`/data/${t.db_id}`}>${src?.name || data.source.name}</a><${Icon} n="chevRight" size=${13} /></nav>
-    <header class="page-head"><div class="grow"><h1>${t.label}</h1><p class="muted"><span class="mono">${t.schema && t.schema !== "public" ? t.schema + "." : ""}${t.name}</span>${t.row_count !== null ? ` \u00b7 ${count(t.row_count, "row")}` : ""} \u00b7 ${count(t.fields.length, "column")}</p></div>
-      <${Btn} icon="sparkles" onClick=${() => go(`/summary/${t.id}`)}>Automatic summary<//><a class="btn main" href=${browse(t)}><${Icon} n="table" /><span>View contents</span></a>${src?.kind === "uploads" && html`<${Menu} items=${[{ label: "Delete table", icon: "trash", danger: true, on: drop }]} />`}</header>
+    <header class="page-head"><div class="grow"><h1>${t.label}</h1><p class="muted"><span class="mono">${t.schema && t.schema !== "public" ? t.schema + "." : ""}${t.name}</span>${t.row_count !== null ? ` \u00b7 ${count(t.row_count, "row")}` : ""} \u00b7 ${count(t.fields.length, "column")}</p>${copy && html`<p class="muted">Copy of <a class="link" href=${`/ask/${copy.card}`}>${copy.name}</a>${copy.source ? ` from ${copy.source}` : ""}, updated ${ago(copy.at)}</p>`}</div>
+      ${copy && html`<${Btn} icon="refresh" busy=${copy.busy} onClick=${() => keepCopy({ id: copy.card, name: copy.name })}>Update copy<//>`}<${Btn} icon="sparkles" onClick=${() => go(`/summary/${t.id}`)}>Automatic summary<//><a class="btn main" href=${browse(t)}><${Icon} n="table" /><span>View contents</span></a>${src?.kind === "uploads" && html`<${Menu} items=${[{ label: copy ? "Delete copy" : "Delete table", icon: "trash", danger: true, on: drop }]} />`}</header>
     <div class="meta"><${Late} label="Display name" value=${t.label} onSave=${(label) => save({ label })} /><${Late} label="Description" value=${t.description || ""} placeholder="Describe what's in this table" onSave=${(description) => save({ description })} /><${Switch} on=${t.hidden} onChange=${(hidden) => save({ hidden })} label="Hide from list" /></div>
     <h2 class="sec">Columns</h2>
     <ul class="fields">${t.fields.map((f) => { const on = open === f.id, to = f.fk_field && S?.fields.get(f.fk_field); return html`<li key=${f.id} class=${cls(f.hidden && "off", on && "open")}>
@@ -198,7 +203,7 @@ export function Upload({ file, onClose }) {
   const pick = useRef(null);
   const mine = sources.use()?.find((s) => s.kind === "uploads");
   const [old, setOld] = useState([]);
-  useEffect(() => { if (mine) schema(mine.id).then((s) => setOld(s.tables), () => {}); }, [mine?.id]);
+  useEffect(() => { if (mine) schema(mine.id).then((s) => setOld(s.tables.filter((t) => !s.copies.some((c) => c.table === t.id))), () => {}); }, [mine?.id]);
   // Isi berkas yang belum disimpan ditahan mesin Tilik di memori, jadi yang tidak jadi dipakai langsung dibuang.
   // `turn` naik tiap kali ada berkas baru atau dialognya ditutup, supaya jawaban yang terlambat tidak menimpa yang terakhir dipilih.
   const held = useRef(null), turn = useRef(0);

@@ -299,9 +299,10 @@ mod tests {
         assert!(s.version("card", id, theirs).is_err());
         s.trash("card", other, true).unwrap();
         s.purge("card", other).unwrap();
-        // Nomornya dipakai lagi, tapi riwayat pemilik lamanya tidak ikut.
-        assert_eq!(s.save_card(&card(0, "Baru", "SELECT 9")).unwrap(), other);
-        assert_eq!(s.versions("card", other).unwrap().len(), 1);
+        assert_eq!(s.conn().query_row("SELECT COUNT(*) FROM version WHERE kind = 'card' AND item_id = ?1", [other], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let next = s.save_card(&card(0, "Baru", "SELECT 9")).unwrap();
+        assert_ne!(next, other);
+        assert_eq!(s.versions("card", next).unwrap().len(), 1);
         assert!(s.versions("folder", 1).is_err());
     }
 

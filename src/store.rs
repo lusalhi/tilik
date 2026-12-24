@@ -1,6 +1,6 @@
 //! Penyimpanan milik Tilik sendiri: sambungan, metadata, pertanyaan, dan dashboard.
 use crate::drivers::ConnSpec;
-use crate::history;
+use crate::{copies, history};
 use crate::query::sql::Dialect;
 use crate::query::{Ask, CardDef};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
@@ -236,8 +236,15 @@ impl Store {
             conn.execute("UPDATE source SET kind = 'user' WHERE kind = 'uploads'", [])?;
         }
         conn.execute_batch(history::SCHEMA)?;
+        conn.execute_batch(copies::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
+        // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.
+        conn.execute(
+            "INSERT INTO setting(key, value) SELECT 'last_card', COALESCE(MAX(id), 0) FROM card WHERE true
+             ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+            [],
+        )?;
         let s = Store { conn: Mutex::new(conn), meta: RwLock::new(Arc::new(Meta::default())) };
         s.reload_meta()?;
         Ok(s)
@@ -449,20 +456,43 @@ impl Store {
     }
     pub fn card_def(&self, id: i64) -> Res<CardDef> {
         let c = self.card(id)?;
-        Ok(CardDef { name: c.name, ask: c.ask, cols: c.cols })
+        let (files, copy) = self
+            .conn()
+            .query_row("SELECT s.id, c.name FROM source s LEFT JOIN copy c ON c.card_id = ?1 WHERE s.kind = 'uploads'", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .unwrap_or_default();
+        Ok(CardDef { name: c.name, ask: c.ask, cols: c.cols, files, copy })
+    }
+    /// Nomor yang akan didapat pertanyaan baru berikutnya.
+    pub fn next_card(&self) -> Res<i64> {
+        Ok(self.conn().query_row(
+            "SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM card), 0), COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE key = 'last_card'), 0))",
+            [],
+            |r| r.get(0),
+        )?)
     }
     pub fn save_card(&self, card: &Card) -> Res<i64> {
         let mut c = self.conn();
         let name = clean(&card.name, "question")?;
         let (ask, viz, cols) = (serde_json::to_string(&card.ask)?, card.viz.to_string(), serde_json::to_string(&card.cols)?);
-        if card.id == 0 {
-            c.execute(
-                "INSERT INTO card(name, description, folder_id, source_id, ask, viz, cols) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![name, card.description, card.folder_id, card.ask.db(), ask, viz, cols],
-            )?;
-            return Ok(c.last_insert_rowid());
-        }
         let t = c.transaction()?;
+        if card.id == 0 {
+            // Nomor yang pernah dipakai tidak dipakai lagi: SQL dan pertanyaan lain merujuk ke nomornya,
+            // dan jangan sampai membaca pertanyaan yang salah setelah yang lama dihapus.
+            let id: i64 = t.query_row(
+                "INSERT INTO setting(key, value) SELECT 'last_card', COALESCE(MAX(id), 0) + 1 FROM card WHERE true
+                 ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER) + 1, CAST(excluded.value AS INTEGER))
+                 RETURNING CAST(value AS INTEGER)",
+                [],
+                |r| r.get(0),
+            )?;
+            t.execute(
+                "INSERT INTO card(id, name, description, folder_id, source_id, ask, viz, cols) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, name, card.description, card.folder_id, card.ask.db(), ask, viz, cols],
+            )?;
+            t.commit()?;
+            return Ok(id);
+        }
         let old = history::body(&t, "card", card.id)?.ok_or_else(|| Fail::not_found("The question"))?;
         t.execute(
             "UPDATE card SET name = ?2, description = ?3, folder_id = ?4, source_id = ?5, ask = ?6, viz = ?7, cols = ?8, updated_at = datetime('now') WHERE id = ?1",
@@ -621,11 +651,12 @@ impl Store {
     pub fn library(&self) -> Res<Vec<Value>> {
         let c = self.conn();
         let mut st = c.prepare(
-            "SELECT i.*, s.item_id IS NOT NULL AS starred, r.at AS seen_at FROM (
+            "SELECT i.*, s.item_id IS NOT NULL AS starred, r.at AS seen_at, c.at AS copied_at FROM (
                SELECT 'folder' AS kind, id, name, NULL AS description, parent_id AS folder_id, NULL AS shape, NULL AS source_id, created_at AS updated_at, trashed_at FROM folder
                UNION ALL SELECT 'board', id, name, description, folder_id, NULL, NULL, updated_at, trashed_at FROM board
                UNION ALL SELECT 'card', id, name, description, folder_id, COALESCE(json_extract(viz, '$.type'), 'table'), source_id, updated_at, trashed_at FROM card
              ) i LEFT JOIN star s ON s.kind = i.kind AND s.item_id = i.id LEFT JOIN recent r ON r.kind = i.kind AND r.item_id = i.id
+             LEFT JOIN copy c ON i.kind = 'card' AND c.card_id = i.id
              ORDER BY i.name COLLATE NOCASE",
         )?;
         let rows = st.query_map([], |r| {
@@ -635,6 +666,7 @@ impl Store {
                 "shape": r.get::<_, Option<String>>("shape")?, "source_id": r.get::<_, Option<i64>>("source_id")?,
                 "updated_at": r.get::<_, String>("updated_at")?, "trashed_at": r.get::<_, Option<String>>("trashed_at")?,
                 "starred": r.get::<_, bool>("starred")?, "seen_at": r.get::<_, Option<String>>("seen_at")?,
+                "copied_at": r.get::<_, Option<String>>("copied_at")?,
             }))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -681,6 +713,21 @@ mod tests {
         s.purge("card", id).unwrap();
         assert!(s.card(id).is_err());
         assert!(s.trash("card; DROP TABLE card", 1, true).is_err());
+    }
+
+    #[test]
+    fn a_question_number_is_never_used_twice() {
+        let s = Store::memory().unwrap();
+        let (a, b) = (s.save_card(&card("A")).unwrap(), s.save_card(&card("B")).unwrap());
+        s.trash("card", b, true).unwrap();
+        s.purge("card", b).unwrap();
+        let next = s.next_card().unwrap();
+        let c = s.save_card(&card("C")).unwrap();
+        assert!(a < b && b < c && c == next, "{a} {b} {c} {next}");
+        assert_eq!(s.card(c).unwrap().name, "C");
+        // Data dari versi yang belum mencatat nomor terakhirnya.
+        s.conn().execute("DELETE FROM setting WHERE key = 'last_card'", []).unwrap();
+        assert_eq!((s.next_card().unwrap(), s.save_card(&card("D")).unwrap()), (c + 1, c + 1));
     }
 
     #[test]

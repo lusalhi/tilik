@@ -1,4 +1,5 @@
 //! Keadaan aplikasi yang sedang berjalan dan jalur menjalankan pertanyaan.
+use crate::copies::Busy;
 use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
 use crate::last::Last;
@@ -42,6 +43,8 @@ pub struct App {
     pending: Mutex<HashMap<String, Pending>>,
     /// Dipegang selama berkas unggahan diubah, supaya perubahannya bergiliran.
     pub uploads: tokio::sync::Mutex<()>,
+    /// Pertanyaan yang salinannya sedang dibuat atau diperbarui.
+    pub copying: Busy,
     pub quit: Notify,
     /// true selama data contoh sedang dibuat, supaya halaman depan tidak mengira datanya kosong.
     pub preparing: AtomicBool,
@@ -77,6 +80,9 @@ pub struct Answer {
     pub ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub versus: Option<Versus>,
+    /// Salinan dari database lain yang ikut dibaca, beserta umurnya.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<Value>,
 }
 
 /// Bagian dari penanda hasil yang tersimpan. Bertambah hanya kalau hasil lama gagal dihapus.
@@ -84,7 +90,7 @@ const ROUND: &str = "results_round";
 
 impl App {
     pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
-        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {
@@ -141,7 +147,7 @@ impl App {
                 Ready { engine, dialect, sql: c.sql, cols: Some(c.cols), cap, versus: c.versus }
             }
             Ask::Native(n) => {
-                let sql = native::expand(n, &extra.vars, &ctx)?;
+                let sql = native::expand(n, &extra.vars, &ctx, 0)?;
                 Ready { engine, dialect, sql, cols: None, cap: cap.unwrap_or(GROUP_ROWS), versus: None }
             }
         })
@@ -155,7 +161,7 @@ impl App {
         let ctx = Ctx { meta: &meta, d: dialect, now: self.now(), week: self.week(), card: &card };
         Ok(match ask {
             Ask::Query(q) => compile::compile(&compile::with_filters(q, extra.filters.clone()), &ctx, None, 0)?.sql.inline(dialect),
-            Ask::Native(n) => native::expand(n, &extra.vars, &ctx)?.inline(dialect),
+            Ask::Native(n) => native::expand(n, &extra.vars, &ctx, 0)?.inline(dialect),
         })
     }
 
@@ -168,8 +174,9 @@ impl App {
         let t = Instant::now();
         let r = self.prepare(ask, extra, None)?;
         let job = self.job(&r);
+        let copies = self.copies_read(ask, &job.sql).await;
         let rows = collect(r.engine.clone(), job).await?;
-        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus })
+        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus, copies })
     }
 
     /// true kalau hasil kartu dashboard boleh disimpan. Bisa dimatikan di Pengaturan.
@@ -220,7 +227,11 @@ impl App {
     pub fn sync_later(self: &Arc<App>, id: i64) {
         let app = self.clone();
         let _ = self.store.source_status(id, "syncing", None);
+        let files = self.files() == Some(id);
         tokio::spawn(async move {
+            // "My files" tidak dibaca ulang selagi tabelnya sedang ditambah atau dibuang, supaya susunan yang lama
+            // tidak tercatat lagi.
+            let _turn = if files { Some(app.uploads.lock().await) } else { None };
             if let Err(e) = app.sync(id).await {
                 eprintln!("  Sync failed: {e}");
             }
@@ -291,6 +302,7 @@ impl App {
     /// Alamat berkas milik Tilik disimpan lengkap. Kalau folder datanya dipindah atau dipulihkan dari cadangan,
     /// alamatnya diarahkan ke berkas yang ada di folder ini.
     pub fn settle(&self) -> Res<()> {
+        self.sweep_copies();
         for s in self.store.sources()?.into_iter().filter(|s| s.kind != "user") {
             let Some(name) = s.spec.path.as_deref().and_then(|p| std::path::Path::new(p).file_name()) else { continue };
             let here = self.dir.join(name);
