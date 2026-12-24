@@ -494,9 +494,24 @@ async fn sql(State(a): Ax, Json(r): Json<RunIn>) -> Out {
 /// Periksa pertanyaan tanpa menjalankannya: kolom hasil atau pesan kesalahan.
 async fn check(State(a): Ax, Json(r): Json<RunIn>) -> Out {
     Ok(Json(match &r.ask {
-        Ask::Native(n) => json!({ "vars": native::names(&n.sql) }),
+        Ask::Native(n) => {
+            let (vars, cards) = native::uses(&n.sql);
+            json!({ "vars": vars, "cards": cards.into_iter().map(|id| used_card(&a, id, n.db)).collect::<Vec<_>>() })
+        }
         Ask::Query(_) => json!({ "cols": a.prepare(&r.ask, &r.extra, None)?.cols }),
     }))
+}
+
+/// Pertanyaan tersimpan yang dipakai di dalam SQL: nama dan kolomnya, atau alasan kenapa tidak bisa dipakai.
+fn used_card(a: &App, id: i64, db: i64) -> Value {
+    let Ok(c) = a.store.card_def(id) else { return json!({ "id": id, "gone": true }) };
+    if c.ask.db() != db {
+        return json!({ "id": id, "name": c.name, "error": "It uses another database." });
+    }
+    match a.prepare(&c.ask, &Extra::default(), None) {
+        Ok(r) => json!({ "id": id, "name": c.name, "cols": r.cols.unwrap_or(c.cols) }),
+        Err(e) => json!({ "id": id, "name": c.name, "error": e.message }),
+    }
 }
 
 #[derive(Deserialize)]
@@ -844,14 +859,19 @@ fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
     let mut hops = 0;
     while let Some(x) = todo.pop() {
         hops += 1;
-        let Ask::Query(q) = x else { continue };
-        let refs = std::iter::once(&q.source).chain(q.joins.iter().map(|j| &j.source));
-        for s in refs {
-            if let Source::Card(c) = s {
-                if *c == id || hops > 100 {
-                    return Err(Fail::new("This question would use itself as its source."));
-                }
-                todo.push(a.store.card(*c)?.ask);
+        let refs: Vec<i64> = match &x {
+            Ask::Query(q) => std::iter::once(&q.source).chain(q.joins.iter().map(|j| &j.source)).filter_map(|s| if let Source::Card(c) = s { Some(*c) } else { None }).collect(),
+            Ask::Native(n) => native::uses(&n.sql).1,
+        };
+        for c in refs {
+            if c == id || hops > 100 {
+                return Err(Fail::new("This question would use itself as its source."));
+            }
+            match a.store.card(c) {
+                Ok(c) => todo.push(c.ask),
+                // SQL yang memakai pertanyaan terhapus tetap boleh disimpan. Kesalahannya muncul saat dijalankan.
+                Err(e) if e.status == 404 && matches!(x, Ask::Native(_)) => {}
+                Err(e) => return Err(e),
             }
         }
     }

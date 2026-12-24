@@ -141,7 +141,7 @@ impl App {
                 Ready { engine, dialect, sql: c.sql, cols: Some(c.cols), cap, versus: c.versus }
             }
             Ask::Native(n) => {
-                let sql = native::expand(n, &extra.vars, &ctx)?;
+                let sql = native::expand(n, &extra.vars, &ctx, 0)?;
                 Ready { engine, dialect, sql, cols: None, cap: cap.unwrap_or(GROUP_ROWS), versus: None }
             }
         })
@@ -155,7 +155,7 @@ impl App {
         let ctx = Ctx { meta: &meta, d: dialect, now: self.now(), week: self.week(), card: &card };
         Ok(match ask {
             Ask::Query(q) => compile::compile(&compile::with_filters(q, extra.filters.clone()), &ctx, None, 0)?.sql.inline(dialect),
-            Ask::Native(n) => native::expand(n, &extra.vars, &ctx)?.inline(dialect),
+            Ask::Native(n) => native::expand(n, &extra.vars, &ctx, 0)?.inline(dialect),
         })
     }
 

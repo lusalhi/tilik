@@ -238,6 +238,12 @@ impl Store {
         conn.execute_batch(history::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
+        // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.
+        conn.execute(
+            "INSERT INTO setting(key, value) SELECT 'last_card', COALESCE(MAX(id), 0) FROM card WHERE true
+             ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+            [],
+        )?;
         let s = Store { conn: Mutex::new(conn), meta: RwLock::new(Arc::new(Meta::default())) };
         s.reload_meta()?;
         Ok(s)
@@ -455,14 +461,24 @@ impl Store {
         let mut c = self.conn();
         let name = clean(&card.name, "question")?;
         let (ask, viz, cols) = (serde_json::to_string(&card.ask)?, card.viz.to_string(), serde_json::to_string(&card.cols)?);
-        if card.id == 0 {
-            c.execute(
-                "INSERT INTO card(name, description, folder_id, source_id, ask, viz, cols) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![name, card.description, card.folder_id, card.ask.db(), ask, viz, cols],
-            )?;
-            return Ok(c.last_insert_rowid());
-        }
         let t = c.transaction()?;
+        if card.id == 0 {
+            // Nomor yang pernah dipakai tidak dipakai lagi: SQL dan pertanyaan lain merujuk ke nomornya,
+            // dan jangan sampai membaca pertanyaan yang salah setelah yang lama dihapus.
+            let id: i64 = t.query_row(
+                "INSERT INTO setting(key, value) SELECT 'last_card', COALESCE(MAX(id), 0) + 1 FROM card WHERE true
+                 ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER) + 1, CAST(excluded.value AS INTEGER))
+                 RETURNING CAST(value AS INTEGER)",
+                [],
+                |r| r.get(0),
+            )?;
+            t.execute(
+                "INSERT INTO card(id, name, description, folder_id, source_id, ask, viz, cols) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, name, card.description, card.folder_id, card.ask.db(), ask, viz, cols],
+            )?;
+            t.commit()?;
+            return Ok(id);
+        }
         let old = history::body(&t, "card", card.id)?.ok_or_else(|| Fail::not_found("The question"))?;
         t.execute(
             "UPDATE card SET name = ?2, description = ?3, folder_id = ?4, source_id = ?5, ask = ?6, viz = ?7, cols = ?8, updated_at = datetime('now') WHERE id = ?1",
@@ -681,6 +697,20 @@ mod tests {
         s.purge("card", id).unwrap();
         assert!(s.card(id).is_err());
         assert!(s.trash("card; DROP TABLE card", 1, true).is_err());
+    }
+
+    #[test]
+    fn a_question_number_is_never_used_twice() {
+        let s = Store::memory().unwrap();
+        let (a, b) = (s.save_card(&card("A")).unwrap(), s.save_card(&card("B")).unwrap());
+        s.trash("card", b, true).unwrap();
+        s.purge("card", b).unwrap();
+        let c = s.save_card(&card("C")).unwrap();
+        assert!(a < b && b < c, "{a} {b} {c}");
+        assert_eq!(s.card(c).unwrap().name, "C");
+        // Data dari versi yang belum mencatat nomor terakhirnya.
+        s.conn().execute("DELETE FROM setting WHERE key = 'last_card'", []).unwrap();
+        assert_eq!(s.save_card(&card("D")).unwrap(), c + 1);
     }
 
     #[test]

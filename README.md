@@ -79,6 +79,8 @@ Pick a table, then filter, summarize and group it. Join tables, add formula colu
 
 The editor completes table and column names. Write `{{name}}` to add an input anyone can change, and wrap a part in `[[ ]]` to make it optional.
 
+Build on a question you already saved: pick it from the Questions tab, or type `{{#` and its name. It works like a table, always follows the latest version of that question, and can be joined with other tables and questions.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-dark.png">
   <img src="docs/images/sql-light.png" alt="The SQL editor with two variables and a table of results">
