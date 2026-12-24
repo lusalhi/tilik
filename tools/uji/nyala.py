@@ -125,7 +125,9 @@ def periksa(proses, folder, jendela, pintu, foto):
     syarat = {"table": tabel["orders"]["id"], "col": lewat("branches.name"), "filters": [{"col": lewat("branches.city"), "op": "=", "args": ["Jakarta"]}]}
     pilihan = lambda **q: json.loads(minta(alamat, f"/api/fields/{kolom['branches.name']}/values?{urllib.parse.urlencode(q)}"))["values"]
     semua, jakarta = pilihan(), pilihan(within=json.dumps(syarat))
-    assert jakarta and set(jakarta) < set(semua), f"pilihan cabang tidak menyempit: {jakarta} dari {semua}"
+    tanya = {"ask": {"native": {"db": sumber[0]["id"], "sql": "SELECT name FROM branches WHERE city = 'Jakarta'"}}}
+    benar = {r[0] for r in json.loads(minta(alamat, "/api/run", tanya))["rows"]}
+    assert benar and set(jakarta) == benar < set(semua), f"pilihan cabang Jakarta {jakarta}, seharusnya {benar} dari {semua}"
     print(f"{len(jakarta)} dari {len(semua)} cabang cocok dengan kotanya")
 
     if jendela:

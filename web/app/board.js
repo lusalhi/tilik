@@ -267,7 +267,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const cards = b.tiles.filter((t) => t.kind === "card");
   const page = useRef(null);
   // Tabel dan relasi yang sudah dipakai kartu, supaya filter yang saling terhubung ikut jalan yang sama.
-  const like = useMemo(() => ({ tables: new Set(cards.map((t) => t.card.ask.query?.source.table)), vias: new Set(cards.flatMap((t) => Object.values(t.opts.maps || {}).map((m) => m.col?.via))) }), [b.tiles]);
+  const like = useMemo(() => ({ tables: new Set(cards.flatMap((t) => { const q = t.card.ask.query; return q ? [q.source, ...(q.joins || []).map((j) => j.source)].map((s) => s.table) : []; })), vias: new Set(cards.flatMap((t) => Object.values(t.opts.maps || {}).map((m) => m.col?.via))) }), [b.tiles]);
   // Syarat dari filter lain yang menyempitkan pilihan tiap filter: {names, from}.
   const within = useMemo(() => {
     const out = {};
@@ -288,8 +288,9 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       const w = within[p.id], v = values[p.id];
       if (!w || v?.op !== "=" || same(w.from, was[p.id]?.from)) continue;
       loadValues(p.field, "", { ...w.from, filters: [...w.from.filters, { col: w.from.col, op: "=", args: v.args }] }).then((r) => {
-        const key = (x) => String(x).toLowerCase(), have = new Set(r.values.map(key));
-        if (!r.more) keepOnly(p, w, v, v.args.filter((x) => have.has(key(x))));
+        // Database yang tidak membedakan huruf besar bisa menjawab dengan tulisan yang sedikit lain dari pilihannya.
+        const low = (x) => String(x).toLowerCase(), args = v.args.map(String), loose = new Set(r.values.filter((x) => !args.includes(String(x))).map(low)), have = new Set(r.values.map(String));
+        if (!r.more) keepOnly(p, w, v, v.args.filter((x) => have.has(String(x)) || loose.has(low(x))));
       }, () => {});
     }
   }, [within]);
