@@ -21,17 +21,20 @@ fn icons() -> HashMap<&'static str, String> {
     };
     include_str!("../../web/app/icons.js").lines().filter_map(line).collect()
 }
-fn drawn(name: &str, size: f64, fill: bool) -> Svg {
+fn drawn(name: &str, size: f64, fill: bool, thick: f64) -> Svg {
     let shapes = ICONS.with(|m| m.get(name).cloned().unwrap_or_default());
     let fill = if fill { "currentColor" } else { "none" };
-    svg(ImageSrc::svg_markup(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="{fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#)))
+    svg(ImageSrc::svg_markup(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="{fill}" stroke="currentColor" stroke-width="{thick}" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#)))
         .w(p(size)).h(p(size)).flex_none()
 }
 pub fn icon(name: &str, size: f64) -> Svg {
-    drawn(name, size, false)
+    drawn(name, size, false, 2.0)
 }
 pub fn icon_full(name: &str, size: f64) -> Svg {
-    drawn(name, size, true)
+    drawn(name, size, true, 2.0)
+}
+pub fn icon_bold(name: &str, size: f64) -> Svg {
+    drawn(name, size, false, 2.6)
 }
 pub fn logo() -> Svg {
     let of = |c: AdaptiveColor| hex(if dark() { c.dark } else { c.light });
@@ -111,8 +114,8 @@ const ROW: f64 = 20.0;
 fn spread(tip: &Tip) -> (f64, f64) {
     let w = |t: &str, weight: u16| wide(t, weight, 12.5);
     let rows = tip.rows.iter().map(|r| 17.0 + if r.value.is_empty() { 0.0 } else { w(&r.value, 650) + 8.0 } + if r.mood.is_some_and(|m| m.0 != 0.0) { 14.0 } else { 0.0 } + w(&r.name, if r.on { 650 } else { 450 }));
-    let long = rows.fold(w(&tip.title, 650), f64::max).max(w(tip.foot, 450));
-    let foot = if tip.foot.is_empty() { 0.0 } else { 5.0 + 18.75 * (w(tip.foot, 450) / 294.0).ceil() };
+    let long = rows.fold(w(&tip.title, 650), f64::max).max(w(&tip.foot, 450));
+    let foot = if tip.foot.is_empty() { 0.0 } else { 5.0 + 18.75 * (w(&tip.foot, 450) / 294.0).ceil() };
     let title = match (tip.title.is_empty(), tip.rows.is_empty()) {
         (true, _) => 0.0,
         (_, true) => 18.75,
@@ -151,6 +154,6 @@ pub fn hints(at: Signal<Option<Hint>>) -> AnyElement {
         Some(view().absolute().left(p(left)).top(p(top)).w(p(w)).h(p(h)).px(p(12.0)).py(p(9.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(8.0)).shadow(float()).pointer_events(PointerEvents::None)
             .when(!tip.title.is_empty(), |v| v.child(say(tip.title.clone(), 650, 12.5, 18.75).truncate().mb(p(if tip.rows.is_empty() { 0.0 } else { 4.0 }))))
             .children(tip.rows.iter().map(line))
-            .when(!tip.foot.is_empty(), |v| v.child(say(tip.foot, 450, 12.5, 18.75).text_color(INK2).mt(p(5.0)))))
+            .when(!tip.foot.is_empty(), |v| v.child(say(tip.foot.clone(), 450, 12.5, 18.75).text_color(INK2).mt(p(5.0)))))
     })
 }

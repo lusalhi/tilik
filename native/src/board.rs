@@ -5,6 +5,7 @@ use crate::format::{ago, count, date};
 use crate::look::*;
 use crate::model::{Chart, blocked, chart, is_kpi};
 use crate::plot::{Act, Find, Hit, Off, Part, draw};
+use crate::table::{pivot, table};
 use crate::ui::*;
 use nsh_core::element::desktop::MenuItem;
 use nsh_core::prelude::*;
@@ -123,6 +124,7 @@ fn show(sh: Shell, b: Rc<Board>, id: Option<i64>) -> View {
         .child(head(sh, b.clone(), id, cells.clone(), picked, tick, every))
         .child(scroll().flex_1().on_scroll(move |_: &ScrollEvent| sh.hint.set(None)).child(
             view().w_full().px(p(SIDE)).pb(p(70.0)).items_center()
+                .pt(p(if note.is_empty() { 8.0 } else { 0.0 }))
                 .when(!note.is_empty(), |v| v.child(view().w(move || p((window().width.0 as f64).min(1680.0) - SIDE * 2.0)).child(say(note, 450, 14.0, 21.0).text_color(INK2)).mt(p(-6.0)).mb(p(14.0))))
                 .child(if b.tiles.is_empty() { empty("board", "This dashboard is empty", "Press Edit to start adding cards.") } else { grid }),
         ))
@@ -429,15 +431,18 @@ fn card(sh: Shell, c: Cell, at: Memo<Spot>, b: Rc<Board>, picked: Signal<Picked>
         if let Some(c) = kpi {
             return figure(c, w, h, tiny, hover, &bar);
         }
+        let flat = !card.trashed && s.chart.as_ref().is_some_and(|c| c.opts.kind == "table" || c.opts.kind == "pivot" && !c.res.rows.is_empty());
         let body = match (&s.chart, &s.error) {
             _ if card.trashed => empty("", "This question is in the trash", ""),
             (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),
             (None, None) => loading(),
-            (Some(c), _) => plotted(c, w - 32.0, h - 56.0, hover, open),
+            // Tabel memakai seluruh lebar kartunya.
+            (Some(c), _) if flat => if c.opts.kind == "table" { table(sh, c, w - 2.0, h - 45.0) } else { pivot(sh, c, w - 2.0, h - 45.0) },
+            (Some(c), _) => plotted(c, w - 32.0, h - 56.0, hover),
         };
         view().size_full()
             .child(row().h(p(37.0)).pt(p(9.0)).pl(p(15.0)).pr(p(9.0)).flex_none().child(bar(Some(w - 26.0), tiny)))
-            .child(view().flex_1().pt(p(4.0)).pl(p(15.0)).child(body))
+            .child(view().flex_1().pt(p(if flat { 6.0 } else { 4.0 })).pl(p(if flat { 0.0 } else { 15.0 })).child(body))
     })).into_element()
 }
 
@@ -501,23 +506,13 @@ impl Sheet {
     }
 }
 
-fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover, open: impl Fn() + Copy + 'static) -> View {
+fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover) -> View {
     let kind = c.opts.kind.clone();
-    if c.res.rows.is_empty() {
-        return empty("", "No results", "Nothing matches the filters that are used right now.");
+    if c.res.rows.is_empty() && kind != "table" {
+        return empty("filter", "No data", "");
     }
     if let Some(why) = blocked(&kind, &c.res) {
         return empty("", "This chart can't be drawn", why);
-    }
-    if matches!(kind.as_str(), "table" | "pivot" | "scatter" | "box" | "waterfall") {
-        let what = match kind.as_str() {
-            "table" => "Tables",
-            "pivot" => "Pivot tables",
-            "scatter" => "Scatter plots",
-            "box" => "Box plots",
-            _ => "Waterfall charts",
-        };
-        return empty("", &format!("{what} are not in this window yet"), "").child(link("Open in browser", open));
     }
     let chart = c.clone();
     view().w(p(w)).h(p(h)).child(dynamic(move || {

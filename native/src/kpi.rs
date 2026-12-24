@@ -304,7 +304,7 @@ fn trend(c: &Rc<Chart>, y: usize, w: f64, h: f64, act: Option<Act>) -> Kpi {
             }
             let i = at(x - sx)?;
             let (yc, (title, v)) = (&c2.res.cols[c2.pick.ys[0]], &points[i]);
-            Some(Hit { act: Act::mark(i, None), tip: Some(Tip { title: title.clone(), rows: vec![TipRow::new(Some(hue), show_n(*v, yc, c2.opts.fmt(yc)), &yc.label)], foot: "" }), toggle: None })
+            Some(Hit { act: Act::mark(i, None), tip: Some(Tip { title: title.clone(), rows: vec![TipRow::new(Some(hue), show_n(*v, yc, c2.opts.fmt(yc)), &yc.label)], foot: String::new() }), toggle: None })
         }));
     }
     k.sketch = g;

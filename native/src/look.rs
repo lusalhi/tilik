@@ -29,6 +29,7 @@ tones! {
     GOOD_WASH 0xd0f0e8 0x153730
     WARN 0x7d5400 0xe9bb58
     WARN_WASH 0xfeedc9 0x3b2e14
+    NOTE_WASH 0xe1e7ff 0x272d4e
     NILA 0x4355c9 0x637af0
     KUNYIT 0xd99a12 0xe2a730
     BATA 0xd2512e 0xe4653f
@@ -129,10 +130,6 @@ pub fn wide(text: &str, weight: u16, size: f64) -> f64 {
         m.insert(text.into(), w);
     });
     w
-}
-/// Lupakan semua lebar. Dipakai setelah hurufnya selesai dimuat.
-pub fn forget_widths() {
-    WIDTHS.with(|m| m.borrow_mut().clear());
 }
 #[cfg(not(test))]
 fn measure(text: &str, weight: u16, size: f64) -> f64 {

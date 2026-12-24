@@ -143,7 +143,7 @@ pub fn ranking(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) -
                 rows.push(TipRow::new(None, format!("{}{}", if d < 0.0 { "\u{2212}" } else { "+" }, grew(d)), &m.title));
             },
         }
-        (None, Tip { title: names[i].clone(), rows, foot: "" })
+        (None, Tip { title: names[i].clone(), rows, foot: String::new() })
     });
     let y = if stack { 0.0 } else { 23.0 };
     parts.push(Part { y, h: lh, tall, sketch: g, find: Some(find) });
@@ -236,7 +236,7 @@ pub fn bars(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>, off:
             }
             TipRow { on: on == Some(k) && shown.len() > 1, ..TipRow::new(Some(series(s.slot)), value, &s.name) }
         });
-        (on, Tip { title: names[i].clone(), rows: rows.collect(), foot: "" })
+        (on, Tip { title: names[i].clone(), rows: rows.collect(), foot: String::new() })
     });
     parts.push(Part { y: top, h, tall, sketch: g, find: Some(find) });
     parts
@@ -270,7 +270,7 @@ pub fn funnel(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) ->
         if i > 0 {
             rows.push(TipRow::new(None, pc(vs2[i], vs2[i - 1]), "of previous step"));
         }
-        Tip { title: names2[i].clone(), rows, foot: "" }
+        Tip { title: names2[i].clone(), rows, foot: String::new() }
     };
     if n > 1 && n <= 8 && u * 5.0 >= 74.0 && h >= 150.0 {
         let floor = h - 40.0;

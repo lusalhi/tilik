@@ -11,7 +11,10 @@ mod look;
 mod model;
 mod plot;
 mod rows;
+mod rules;
 mod sketch;
+mod steps;
+mod table;
 mod ui;
 
 #[cfg(target_os = "linux")]

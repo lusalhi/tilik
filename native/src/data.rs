@@ -147,6 +147,9 @@ pub struct Res {
     pub cols: Vec<Col>,
     pub rows: Vec<Vec<Value>>,
     pub versus: Option<Versus>,
+    /// Barisnya lebih banyak daripada yang dikirim.
+    pub truncated: bool,
+    pub limit: Option<i64>,
 }
 
 /// Masa yang jadi pembanding.

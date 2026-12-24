@@ -47,7 +47,7 @@ impl TipRow {
 pub struct Tip {
     pub title: String,
     pub rows: Vec<TipRow>,
-    pub foot: &'static str,
+    pub foot: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -111,6 +111,21 @@ pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<P
         }
         ("row", Some(m)) if m.series.len() == 1 && c.opts.stack != "full" && m.series[0].values.iter().flatten().all(|v| *v >= 0.0) => crate::rows::ranking(c, m, w, h, act),
         ("row", Some(m)) => crate::rows::bars(c, m, w, h, act, off),
+        ("waterfall", Some(m)) => {
+            let falls = crate::steps::Falls::new(c, m);
+            if let (true, Some(s)) = (c.opts.head, falls.say(c, m)) {
+                say(&s, &mut parts);
+            }
+            one(top, falls.draw(c, m, w, body(top), act))
+        }
+        ("box", _) => {
+            let sets = crate::steps::Boxes::new(c);
+            if let (true, Some(s)) = (c.opts.head, sets.say(c)) {
+                say(&s, &mut parts);
+            }
+            one(top, sets.draw(c, w, body(top), act))
+        }
+        ("scatter", Some(m)) => one(top, crate::steps::scatter(c, m, w, body(top), act)),
         ("share", Some(m)) => one(top, crate::cells::share(c, m, w, body(top), act)),
         ("pie", Some(m)) => one(top, crate::cells::pie(c, m, w, body(top), act)),
         ("combo", Some(m)) if !together(&c.res, c.pick.ys[0], c.pick.ys[1]) => one(top, twin_panels(c, m, w, h, act)),
@@ -326,17 +341,20 @@ pub fn nice(lo: f64, hi: f64, want: f64, whole: bool) -> Scale {
     Scale { lo: a, hi: b, ticks: ticks.collect() }
 }
 
-fn w11(t: &str) -> f64 {
+pub fn w11(t: &str) -> f64 {
     wide(t, 500, 11.0)
 }
-fn cap11(t: &str) -> f64 {
+pub fn cap11(t: &str) -> f64 {
     wide(t, 600, 11.0)
 }
-fn most(it: impl Iterator<Item = f64>) -> f64 {
+pub fn most(it: impl Iterator<Item = f64>) -> f64 {
     it.fold(0.0, f64::max)
 }
 
-type Label = Option<(String, String)>;
+/// Untuk bulan atau minggu yang belum selesai.
+pub const LIVE: &str = "Still in progress, so this number is not final";
+
+pub type Label = Option<(String, String)>;
 /// Label sumbu waktu dua tingkat: rincian di atas, tahun atau tanggal di bawah saat berganti.
 fn time_label(k: &Value, unit: &str) -> (String, String) {
     let Some(p) = k.as_str().and_then(pieces) else { return ("(empty)".into(), String::new()) };
@@ -375,20 +393,20 @@ fn time_ticks(keys: &[Value], unit: &str, gap: f64) -> Vec<Label> {
     })).collect()
 }
 #[derive(Default)]
-struct Tags {
-    items: Vec<Label>,
-    h: f64,
-    tilt: bool,
-    edge: bool,
+pub struct Tags {
+    pub items: Vec<Label>,
+    pub h: f64,
+    pub tilt: bool,
+    pub edge: bool,
 }
-struct Room {
-    h: f64,
-    left: f64,
-    band: f64,
-    pad: f64,
-    part: f64,
+pub struct Room {
+    pub h: f64,
+    pub left: f64,
+    pub band: f64,
+    pub pad: f64,
+    pub part: f64,
 }
-fn tags_of(x: &Axis, o: &Opts, r: Room) -> Tags {
+pub fn tags_of(x: &Axis, o: &Opts, r: Room) -> Tags {
     let (n, one) = (x.keys.len(), |s: &String| Some((s.clone(), String::new())));
     let every = |t: &[String], need: usize| t.iter().enumerate().map(|(i, s)| if i % need == 0 { one(s) } else { None }).collect::<Vec<_>>();
     if x.col.unit().is_some() || x.col.bucket.is_none() && x.col.is_time() {
@@ -431,7 +449,7 @@ fn tags_of(x: &Axis, o: &Opts, r: Room) -> Tags {
     Tags { items: every(&cut, if r.band >= 13.0 { 1 } else { (13.0 / r.band).ceil() as usize }), h: tall, tilt: true, edge: false }
 }
 /// Label di ujung digeser secukupnya supaya tidak terpotong.
-fn write_tags(s: &mut Sketch, of: &Tags, at: impl Fn(usize) -> f64, y: f64, w: f64) {
+pub fn write_tags(s: &mut Sketch, of: &Tags, at: impl Fn(usize) -> f64, y: f64, w: f64) {
     for (i, l) in of.items.iter().enumerate() {
         let Some((a, b)) = l else { continue };
         if of.tilt {
@@ -443,6 +461,25 @@ fn write_tags(s: &mut Sketch, of: &Tags, at: impl Fn(usize) -> f64, y: f64, w: f
             let x = at(i).min(w - half).max(half);
             s.text(a, x, y, 500, 11.0, INK2, Side::Middle);
             s.text(b, x, y + 14.0, 500, 11.0, INK3, Side::Middle);
+        }
+    }
+}
+
+/// Garis sumbu tegak dan angkanya. Yang terlalu rapat ditulis selang-seling. Yang paling atas selalu ditulis.
+pub fn lines(g: &mut Sketch, ticks: &[f64], text: &[String], yy: impl Fn(f64) -> f64, high: f64, left: f64, to: f64) {
+    let top = ticks.len() - 1;
+    let mut every = (15.0 / (high / top.max(1) as f64)).ceil().max(1.0) as usize;
+    while every < top && top % every != 0 {
+        every += 1;
+    }
+    for (i, t) in ticks.iter().enumerate() {
+        let marked = (top - i) % every == 0;
+        if marked || *t == 0.0 {
+            let y = yy(*t);
+            g.line(left, y.round() + 0.5, to, y.round() + 0.5, if *t == 0.0 { EDGE } else { LINE2 });
+            if marked {
+                g.text(&text[i], left - 8.0, y + 4.0, 500, 11.0, INK2, Side::Right);
+            }
         }
     }
 }
@@ -698,23 +735,8 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
     let mark = act.filter(|a| a.on == On::Mark && a.i < n);
     let zero = yy(0.0_f64.min(hi).max(lo));
 
-    // Garis sumbu tegak dan angkanya. Yang terlalu rapat ditulis selang-seling. Yang paling atas selalu ditulis.
     let mut g = Sketch::default();
-    let t_max = scale.ticks.len() - 1;
-    let mut every = (15.0 / (ih / t_max.max(1) as f64)).ceil().max(1.0) as usize;
-    while every < t_max && t_max % every != 0 {
-        every += 1;
-    }
-    for (i, t) in scale.ticks.iter().enumerate() {
-        let marked = (t_max - i) % every == 0;
-        if marked || *t == 0.0 {
-            let y = yy(*t);
-            g.line(left, y.round() + 0.5, w - right, y.round() + 0.5, if *t == 0.0 { EDGE } else { LINE2 });
-            if marked {
-                g.text(&y_labels[i], left - 8.0, y + 4.0, 500, 11.0, INK2, Side::Right);
-            }
-        }
-    }
+    lines(&mut g, &scale.ticks, &y_labels, yy, ih, left, w - right);
     if let (true, Some(a)) = (bars, mark) {
         g.rect(left + a.i as f64 * band, cap_room, band, ih, 0.0, fade(INK, 0.045, 0.045));
     }
@@ -772,13 +794,13 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
         }
         runs
     };
-    let lines: Vec<Line> = line_at.iter().map(|&si| {
+    let paths: Vec<Line> = line_at.iter().map(|&si| {
         let pts: Vec<_> = shown[si].values.iter().enumerate().map(|(i, v)| v.map(|v| (xs[i], yy(piled.as_ref().and_then(|p| p[si][i]).map_or(v, |p| p.1))))).collect();
         Line { si, runs: runs_of(&pts), pts }
     }).collect();
     let flat = |r: &[(usize, f64, f64)]| r.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>();
     if sp.kind == "area" {
-        for l in &lines {
+        for l in &paths {
             let c = series(shown[l.si].slot);
             let floor = |i: usize| piled.as_ref().and_then(|p| p[l.si][i]).map_or(zero, |p| yy(p.0));
             let d: String = l.runs.iter().map(|r| {
@@ -802,7 +824,7 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
             }
         }
     }
-    for l in &lines {
+    for l in &paths {
         let c = series(shown[l.si].slot);
         if !combo || x.ordered {
             // Ruas menuju satuan waktu yang masih berjalan digambar putus-putus.
@@ -871,7 +893,7 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
         [t] => Some((t.1, t.2, (0..n).map(|i| trend_at(t, trend_x(i))).collect())),
         _ => None,
     };
-    let (line_pts, lit_glow) = (lines.iter().map(|l| (l.si, l.pts.clone())).collect::<Vec<_>>(), spot.then_some(glow));
+    let (line_pts, lit_glow) = (paths.iter().map(|l| (l.si, l.pts.clone())).collect::<Vec<_>>(), spot.then_some(glow));
     let model_past = m.past.clone();
     let find: Find = Rc::new(move |px, py| {
         let i = if timed {
@@ -926,7 +948,7 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
         {
             rows.push(TipRow::new(None, brief(vs[i], mc, mf, 1), "Trend"));
         }
-        let foot = if has_part == Some(i) { "Still in progress, so this number is not final" } else { "" };
+        let foot = if has_part == Some(i) { LIVE.to_string() } else { String::new() };
         // Yang nilainya sudah tertulis di atas batangnya tidak perlu keterangan lagi.
         let tip = (!spots_shown || past.is_some()).then(|| Tip { title: titles[i].clone(), rows, foot });
         Some(Hit { act: Act::mark(i, si), tip, toggle: None })

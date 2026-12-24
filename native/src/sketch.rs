@@ -1,6 +1,6 @@
 //! Gambar sebagai daftar bentuk. Dipisah dari layar supaya hitungannya bisa diuji tanpa jendela.
-use crate::look::{TILE, font, wide};
-use nsh_core::canvas::{CanvasTextAlign, FillRule, LineCap, LineJoin, svg_path};
+use crate::look::{INK, TILE, font, wide};
+use nsh_core::canvas::{CanvasTextAlign, LineCap, LineJoin};
 use nsh_core::prelude::*;
 use std::fmt::Write;
 
@@ -14,9 +14,8 @@ pub enum Side {
 pub enum Op {
     Fill { d: String, color: AdaptiveColor },
     Stroke { d: String, color: AdaptiveColor, width: f64, dash: &'static [f32], round: bool },
-    Text { s: String, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side },
+    Text { s: String, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side, halo: bool },
     Turn { x: f64, y: f64, angle: f64 },
-    Clip { d: String },
     Back,
 }
 #[derive(Clone, Debug, Default)]
@@ -48,8 +47,16 @@ impl Sketch {
     }
     pub fn text(&mut self, s: &str, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side) {
         if !s.is_empty() {
-            self.ops.push(Op::Text { s: s.into(), x, y, weight, size, color, side });
+            self.ops.push(Op::Text { s: s.into(), x, y, weight, size, color, side, halo: false });
         }
+    }
+    /// Angka kecil di atas gambar, dengan tepi sewarna latarnya supaya tetap terbaca.
+    pub fn cap(&mut self, s: &str, x: f64, y: f64, side: Side) {
+        self.ops.push(Op::Text { s: s.into(), x, y, weight: 600, size: 11.0, color: INK, side, halo: true });
+    }
+    /// Garis yang ujungnya rata.
+    pub fn blunt(&mut self, d: impl Into<String>, color: AdaptiveColor, width: f64) {
+        self.ops.push(Op::Stroke { d: d.into(), color, width, dash: &[], round: false });
     }
     /// Tulisan besar dengan jarak antar huruf yang sedikit dirapatkan. gap: bagian dari ukuran hurufnya. Hasilnya lebar tulisan.
     pub fn tight(&mut self, s: &str, x: f64, y: f64, size: f64, gap: f64, color: AdaptiveColor) -> f64 {
@@ -81,16 +88,19 @@ impl Sketch {
                     let (cap, join) = if *round { (LineCap::Round, LineJoin::Round) } else { (LineCap::Butt, LineJoin::Miter) };
                     p.stroke_style(of(color)).line_width(*width as f32).line_cap(cap).line_join(join).line_dash(&dash).stroke_svg(d)
                 }
-                Op::Text { s, x, y, weight, size, color, side } => {
+                Op::Text { s, x, y, weight, size, color, side, halo } => {
                     let align = match side {
                         Side::Left => CanvasTextAlign::Left,
                         Side::Middle => CanvasTextAlign::Center,
                         Side::Right => CanvasTextAlign::Right,
                     };
-                    p.font(&font(*weight, *size)).text_align(align).fill_style(of(color)).fill_text(s, *x as f32, *y as f32)
+                    p = p.font(&font(*weight, *size)).text_align(align);
+                    if *halo {
+                        p = p.stroke_style(of(&TILE)).line_width(4.0f32).line_join(LineJoin::Round).line_dash(&[]).stroke_text(s, *x as f32, *y as f32);
+                    }
+                    p.fill_style(of(color)).fill_text(s, *x as f32, *y as f32)
                 }
                 Op::Turn { x, y, angle } => p.save().translate(*x as f32, *y as f32).rotate(angle.to_radians() as f32),
-                Op::Clip { d } => p.save().clip_path(&svg_path(d), FillRule::NonZero),
                 Op::Back => p.restore(),
             };
         }

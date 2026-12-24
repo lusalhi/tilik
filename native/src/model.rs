@@ -474,7 +474,7 @@ fn ranked(res: &Res, x: usize, y: usize, by: usize, adds: bool, slots: &mut Slot
         (r[x], r[y]) = (o.k.clone(), o.v.map_or(Value::Null, Value::from));
         r
     });
-    let flat = Res { cols: res.cols.clone(), rows: rows.collect(), versus: None };
+    let flat = Res { cols: res.cols.clone(), rows: rows.collect(), ..Res::default() };
     let mut m = shape(&flat, x, &[y], None, |_| adds, slots);
     let tag = |k: &Value| {
         let k = k.as_str().unwrap_or_default();
@@ -535,7 +535,7 @@ pub fn together(res: &Res, a: usize, b: usize) -> bool {
     unit(a) == unit(b) && (x == 0.0 || y == 0.0 || x.max(y) / x.min(y) <= 25.0)
 }
 /// Apakah jumlah dan hitungan di balik sebuah kolom boleh dijumlahkan lagi.
-fn additive(ask: &Value, cols: &[Col], i: usize) -> bool {
+pub fn additive(ask: &Value, cols: &[Col], i: usize) -> bool {
     let nth = cols[..i].iter().filter(|c| c.role("metric")).count();
     let agg = ask.get("query").and_then(|q| q.get("aggs")).and_then(|a| a.get(nth)).and_then(|a| a.get("fn")).and_then(Value::as_str);
     cols[i].role("metric") && matches!(agg, Some("count" | "sum"))
@@ -558,7 +558,7 @@ pub fn roles(res: &Res, viz: &Value, kind: &str) -> Pick {
         dims.push(nums.remove(0));
     }
     let time = dims.iter().copied().find(|&i| cols[i].is_time() || cols[i].bucket.is_some());
-    let x = at(viz.get("x")).or(time).or(dims.first().copied());
+    let x = at(viz.get("x")).or_else(|| if kind == "box" && !dims.is_empty() { crowd(res, &dims, &nums) } else { time.or(dims.first().copied()) });
     let mut ys: Vec<usize> = viz.get("y").and_then(Value::as_array).into_iter().flatten().filter_map(|v| at(Some(v))).collect();
     let free = |nums: &[usize]| nums.iter().copied().filter(|&i| Some(i) != x).collect::<Vec<_>>();
     if kind == "combo" {
@@ -584,6 +584,55 @@ pub fn roles(res: &Res, viz: &Value, kind: &str) -> Pick {
         by = dims.iter().copied().find(|&i| Some(i) != x);
     }
     Pick { by: by.filter(|&b| Some(b) != x), x, ys, dims, nums }
+}
+
+/// Sumbu bawaan kotak sebaran: kelompok yang tiap namanya punya banyak nilai. Waktu paling akhir, karena biasanya waktulah yang
+/// membuat nilainya berubah-ubah. Di hasil SQL, nomor hari atau nomor cabang juga bisa jadi kelompok selama masih ada angka lain.
+fn crowd(res: &Res, dims: &[usize], nums: &[usize]) -> Option<usize> {
+    let cols = &res.cols;
+    let rank = |i: usize| if cols[i].is_time() || cols[i].bucket.is_some() { 2 } else if cols[i].means("pk") || cols[i].means("fk") { 1 } else { 0 };
+    let mut list = dims.to_vec();
+    list.sort_by_key(|i| rank(*i));
+    if cols[list[0]].role("dim") {
+        return Some(list[0]);
+    }
+    let kinds = |i: usize| res.rows.iter().map(|r| key_of(&r[i])).collect::<HashSet<_>>().len();
+    let many = |i: usize| kinds(i) * 5 <= res.rows.len();
+    list.iter().copied().find(|i| many(*i)).or_else(|| nums.iter().copied().find(|i| nums.len() > 1 && cols[*i].ty == "int" && many(*i))).or_else(|| list.iter().copied().min_by_key(|i| kinds(*i)))
+}
+
+/// Dua ukuran sebagai titik. Tiga kelompok terbesar punya warnanya sendiri, sisanya jadi satu.
+fn dots(res: &Res, viz: &Value, pick: &mut Pick, slots: &mut Slots) -> Model {
+    let cols = &res.cols;
+    let at = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|n| cols.iter().position(|c| c.name == n));
+    let nums: Vec<usize> = (0..cols.len()).filter(|&i| cols[i].is_num() && !is_key(&cols[i])).collect();
+    let x = at(viz.get("x")).filter(|&i| cols[i].is_num()).or(nums.first().copied()).unwrap_or(0);
+    let y = viz.get("y").and_then(Value::as_array).into_iter().flatten().filter_map(|v| at(Some(v))).find(|&i| i != x).or(nums.iter().copied().find(|&i| i != x)).unwrap_or(1.min(cols.len() - 1));
+    let by = at(viz.get("by"));
+    (pick.x, pick.ys, pick.by) = (Some(x), vec![y], by);
+    let mut groups: Vec<(Series, usize)> = Vec::new();
+    for r in res.rows.iter().filter(|r| number(&r[x]).is_some() && number(&r[y]).is_some()) {
+        let key = by.map(|b| key_of(&r[b])).unwrap_or_default();
+        match groups.iter_mut().find(|g| g.0.key == key) {
+            Some(g) => g.1 += 1,
+            None => {
+                let name = match by {
+                    Some(b) if r[b].is_null() => "(empty)".into(),
+                    Some(b) => show(&r[b], &cols[b], &Fmt::default()),
+                    None => cols[y].label.clone(),
+                };
+                groups.push((Series { key, name, ci: y, ..Series::default() }, 1));
+            }
+        }
+    }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.1));
+    let more = groups.len().saturating_sub(3);
+    let mut series: Vec<Series> = groups.into_iter().take(3).map(|g| g.0).collect();
+    if more > 0 {
+        series.push(Series { key: "\u{1}".into(), name: format!("Other ({more})"), ci: y, rest: true, ..Series::default() });
+    }
+    paint(&mut series, slots);
+    Model { series, ..Model::default() }
 }
 
 /// Bentuk bawaan kalau pengguna belum memilih sendiri.
@@ -663,6 +712,22 @@ pub struct Chart {
     pub model: Option<Rc<Model>>,
     pub say: Option<Say>,
     pub slots: Slots,
+    pub viz: Value,
+    pub ask: Value,
+}
+impl Chart {
+    /// Pilihan tampilan yang hanya dipakai satu jenis grafik.
+    pub fn on(&self, k: &str, or: bool) -> bool {
+        self.viz.get(k).and_then(Value::as_bool).unwrap_or(or)
+    }
+    pub fn text(&self, k: &str) -> &str {
+        self.viz.get(k).and_then(Value::as_str).unwrap_or_default()
+    }
+    /// Kelompok yang jadi kolom di tabel silang dan peta panas.
+    pub fn across(&self) -> usize {
+        let (dims, name) = (&self.pick.dims, self.text("pivotCol"));
+        dims.iter().copied().find(|&i| self.res.cols[i].name == name).unwrap_or(dims[dims.len() - 1])
+    }
 }
 
 pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
@@ -744,10 +809,11 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
                 m
             }
         }),
+        _ if kind == "scatter" => Some(dots(&res, viz, &mut pick, &mut slots)),
         _ => None,
     };
     let say = model.as_ref().filter(|_| opts.head).and_then(|m| match kind.as_str() {
-        "combo" | "row" | "funnel" => None,
+        "combo" | "row" | "funnel" | "waterfall" | "scatter" => None,
         "share" | "pie" => {
             let vs = &m.series[0].values;
             let (top, all) = (peak(vs)?, vs.iter().flatten().map(|v| v.max(0.0)).sum::<f64>());
@@ -756,7 +822,7 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
         _ => headline(m, &opts, adds, &res),
     });
     SLOTS.with(|s| s.borrow_mut().insert(key, slots.clone()));
-    Chart { res, opts, pick, model: model.map(Rc::new), say, slots }
+    Chart { opts, pick, model: model.map(Rc::new), say, slots, viz: viz.clone(), ask: ask.clone(), res }
 }
 
 #[cfg(test)]

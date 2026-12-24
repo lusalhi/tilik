@@ -38,7 +38,8 @@ pub struct Cells {
 impl Cells {
     pub fn new(c: &Chart) -> Cells {
         let (cols, rows, dims) = (&c.res.cols, &c.res.rows, &c.pick.dims);
-        let (row, col) = (dims[0], dims[dims.len() - 1]);
+        let col = c.across();
+        let row = dims.iter().copied().find(|i| *i != col).unwrap_or(dims[0]);
         let val = c.pick.ys.first().copied().unwrap_or(0);
         let axis = |i: usize| {
             let mut seen = std::collections::HashSet::new();
@@ -161,7 +162,7 @@ impl Cells {
             let (i, j) = ((y / ch).floor(), ((x - left) / cw).floor());
             let k = self.cells.iter().position(|c| c.0 as f64 == i && c.1 as f64 == j)?;
             let (v, vc) = (self.cells[k].2, &c2.res.cols[self.val]);
-            let tip = Tip { title: self.full(&c2, k), rows: vec![TipRow::new(Some(self.ink(self.level(v))), value(v, vc, &c2.opts), &vc.label)], foot: "" };
+            let tip = Tip { title: self.full(&c2, k), rows: vec![TipRow::new(Some(self.ink(self.level(v))), value(v, vc, &c2.opts), &vc.label)], foot: String::new() };
             Some(Hit { act: Act::mark(k, None), tip: Some(tip), toggle: None })
         });
         vec![Part { h, tall: tall.max(h.min(tall)), sketch: g, find: Some(find), ..Part::default() }, Part { y: h.min(tall), h: 18.0 + key_h, tall: 18.0 + key_h, sketch: foot, find: None }]
@@ -319,7 +320,7 @@ impl Streams {
             let vc = &c2.res.cols[self.val];
             let hit = |on: On, i: usize, title: String, v: f64, color: AdaptiveColor| Hit {
                 act: Act { i, s: None, on },
-                tip: Some(Tip { title, rows: vec![TipRow::new(Some(color), value(v, vc, &c2.opts), &vc.label), TipRow::new(None, pct(v, self.total), "of total")], foot: "" }),
+                tip: Some(Tip { title, rows: vec![TipRow::new(Some(color), value(v, vc, &c2.opts), &vc.label), TipRow::new(None, pct(v, self.total), "of total")], foot: String::new() }),
                 toggle: None,
             };
             if let Some((.., on, i)) = zones.iter().find(|z| x >= z.0 && x < z.0 + z.1 && y >= z.2 && y < z.2 + z.3) {
@@ -372,7 +373,7 @@ fn slices(c: &Chart, m: &Model, max: usize) -> (Vec<Slice>, f64) {
 }
 fn slice_tip(c: &Chart, m: &Model, p: &Slice, total: f64) -> Tip {
     let col = &c.res.cols[m.series[0].ci];
-    Tip { title: p.name.clone(), rows: vec![TipRow::new(Some(series(p.slot)), value(p.v, col, &c.opts), &m.series[0].name), TipRow::new(None, pct(p.v, total), "of total")], foot: "" }
+    Tip { title: p.name.clone(), rows: vec![TipRow::new(Some(series(p.slot)), value(p.v, col, &c.opts), &m.series[0].name), TipRow::new(None, pct(p.v, total), "of total")], foot: String::new() }
 }
 
 #[derive(Clone, Copy, PartialEq)]
