@@ -46,18 +46,20 @@ export function Ranking({ model, opts, onPick }) {
   const wide = Math.min(150, Math.ceil(Math.max(textWidth(c.label, SMALL), ...s.values.map((v) => textWidth(text(v), "600 13.5px 'Hanken Grotesk'")))) + 4);
   const side = moves ? Math.ceil(Math.max(textWidth(moves.title, SMALL), 54)) + 2 : 0;
   const at = (e, i) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ i, x: e.clientX || r.left + 120, y: e.clientY || r.top }); };
-  // Baris yang tinggi ikut membesar tulisannya. Kalau sempit, perubahannya pindah ke bawah angkanya, atau tinggal di keterangan titiknya.
-  // Yang paling sempit (stack) menulis angkanya di bawah nama, supaya namanya tetap terbaca.
-  const n = x.keys.length, tall = h / Math.max(1, n), names = x.keys.map(name), long = Math.max(...names.map((t) => textWidth(t, BOLD))), stack = !bare && w > 0 && w - 34 - wide - 12 < Math.min(80, long);
+  // Baris yang tinggi ikut membesar tulisannya. Kalau sempit, perubahannya pindah ke bawah angkanya (under).
+  // Yang paling sempit, atau yang barisnya terlalu pendek untuk itu, menulis semuanya di bawah nama (stack).
+  const n = x.keys.length, tall = h / Math.max(1, n), names = x.keys.map(name), long = Math.max(...names.map((t) => textWidth(t, BOLD))), left = w - 34 - wide - 12;
+  const stack = !bare && w > 0 && (left < Math.min(80, long) || (!!moves && tall < 44 && left - side - 12 < Math.min(96, long)));
   const z = Math.max(1, Math.min(1.45, tall / 40, stack ? (w - 32) / long : 9)), val = bare || stack ? 0 : wide * z + 12, row = stack ? rowSize(h, n, 38, 42) : rowSize(h, n, 20, 29), gap = row < 26 ? 2 : 4;
-  const room = w ? w - 34 - val : 400, narrow = !!moves && !stack && room - side * z - 12 < Math.min(96 * z, long * z), under = narrow && !bare && tall >= 44;
+  const room = w ? w - 34 - val : 400, narrow = !!moves && !stack && room - side * z - 12 < Math.min(96 * z, long * z), under = narrow && !bare;
+  const told = (i) => `${names[i]}, ${text(s.values[i])}${moves && !empty(moves.of[i]) ? `, ${moves.of[i] < 0 ? "\u2212" : "+"}${grew(moves.of[i])} ${moves.title}` : ""}`;
   const beside = moves && !narrow && !stack, tags = clipAll(names, (room - (beside ? side * z + 12 : 0)) / z, BOLD);
   return html`<div class=${cls("rank", stack && "stack")} style=${{ "--z": z.toFixed(2), "--row": `${(row - gap).toFixed(1)}px`, "--gap": `${gap}px`, "--cols": `minmax(0, 1fr)${bare || stack ? "" : ` ${Math.ceil(wide * z)}px`}${beside ? ` ${Math.ceil(side * z)}px` : ""}` }}>
     ${!stack && html`<div class="rank-h"><span>${x.col.label.replace(/ \u2192 Name$/, "")}</span>${!bare && !stack && html`<span>${c.label}</span>`}${beside && html`<span>${moves.title}</span>`}</div>`}
     <div class="rank-l" ref=${box}>${x.keys.map((k, i) => {
       const v = s.values[i], d = moves?.of[i];
       const move = moves && (empty(d) ? html`<em>${past && s.add && v > 0 ? "New" : "\u2013"}</em>` : html`<em class=${d ? ((d > 0) === (opts.good !== "down") ? "good" : "bad") : ""}>${d !== 0 && html`<${Icon} n=${d > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${grew(d)}</em>`);
-      return html`<button type="button" key=${keyOf(k)} class=${cls("rank-r", act?.i === i && "on")} disabled=${!onPick} onPointerMove=${(e) => at(e, i)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)} onClick=${(e) => onPick?.({ i, s, x: e.clientX, y: e.clientY })}>
+      return html`<button type="button" key=${keyOf(k)} class=${cls("rank-r", act?.i === i && "on")} disabled=${!onPick} aria-label=${told(i)} onPointerMove=${(e) => at(e, i)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)} onClick=${(e) => onPick?.({ i, s, x: e.clientX, y: e.clientY })}>
         <span class="rank-n"><i style=${{ width: `${((v || 0) / top) * 100}%`, background: tint(hue), borderColor: hue }}></i><span title=${names[i]}>${tags[i]}</span>${stack && html`<b>${text(v)}${move}</b>`}</span>
         ${!bare && !stack && html`<b>${text(v)}${under && move}</b>`}
         ${beside && move}
@@ -102,7 +104,7 @@ export function Funnel({ model, opts, onPick }) {
         <text x=${x} y=${y - 7} class="step-v">${brief(p.v, c, f)}</text>
         <text x=${tx} y=${H + 18} text-anchor=${side} class="step-n">${t}</text><text x=${tx} y=${H + 35} text-anchor=${side}>${i ? pc(p.v, first) : "100%"}</text></g>`; })}
       <line x1="0" x2=${w} y1=${H + 0.5} y2=${H + 0.5} class="base" />
-    </svg>` : small ? steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} title=${`${name(p)}: ${show(p.v, c, f)}`} class=${cls("slim", two && "two", thin && "thin", act?.i === i && "on")} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
+    </svg>` : small ? steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} title=${`${name(p)}: ${show(p.v, c, f)}`} aria-label=${`${name(p)}, ${show(p.v, c, f)}, ${pc(p.v, first)}`} class=${cls("slim", two && "two", thin && "thin", act?.i === i && "on")} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
       <i style=${{ width: `${(p.v / top) * 100}%`, background: tint(hue), borderColor: hue }}></i><b>${tags[i]}</b><span>${(two || w >= 230) && brief(p.v, c, f)}<small>${pc(p.v, first)}</small></span>
     </button>`) : steps.map((p, i) => html`<button type="button" key=${i} disabled=${!onPick} class=${act?.i === i ? "on" : ""} onPointerMove=${over(i)} onPointerLeave=${() => setAct(null)} onClick=${pick(p)}>
       <span class="funnel-n"><b>${name(p)}</b>${i > 0 && html`<small>${pc(p.v, steps[i - 1].v)} of previous step</small>`}</span>

@@ -87,7 +87,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 ### And the rest
 
 - **Charts:** line, area, bar, row, combined, composition, pie, scatter, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time.
-- **Compare with the past:** put a result next to the previous period, the month before, or the same time last year, with the change in percent. A month that is still running is compared up to the same point.
+- **Compare with the past:** put a result next to the previous period, the step before (such as the previous month), or the same time last year, with the change in percent. A period that is still running is compared up to the same point.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, split into tabs, filter every card at once, refresh on a timer, and show full screen.
 - **Automatic summaries:** one click turns a table into a dashboard.

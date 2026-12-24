@@ -2,8 +2,10 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "/vendor/preact.js";
 export * from "/vendor/preact.js";
 
-/** Ukuran elemen yang selalu mengikuti tata letak. */
-/** up: yang diukur wadah luarnya. Dipakai isi yang ukurannya sendiri bergantung pada tempat yang ada. */
+/**
+ * Ukuran elemen yang selalu mengikuti tata letak.
+ * up: yang diukur wadah luarnya. Dipakai isi yang ukurannya sendiri bergantung pada tempat yang ada.
+ */
 export function useSize(up) {
   const ref = useRef(null);
   const [size, set] = useState({ w: 0, h: 0 });
@@ -18,7 +20,7 @@ export function useSize(up) {
     const ro = new ResizeObserver(read);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [up]);
   return [ref, size];
 }
 

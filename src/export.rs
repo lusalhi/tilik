@@ -141,7 +141,22 @@ mod tests {
         c.role = "change".into();
         let mut s = Sheet::new(&[OutCol::plain("Total", Ty::Float), c]).unwrap();
         s.push(&[json!(0.25), json!(-0.125)]).unwrap();
-        let back = crate::import::read(s.finish().unwrap(), "h.xlsx").unwrap().remove(0);
+        let file = s.finish().unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&file)).unwrap();
+        let mut part = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+        let (sheet, styles) = (part("xl/worksheets/sheet1.xml"), part("xl/styles.xml"));
+        let attr = |tag: &str, key: &str| tag.split_once(&format!(" {key}=\"")).and_then(|(_, t)| t.split_once('"')).map(|(v, _)| v.to_string());
+        // Format angka sebuah sel, dicari lewat nomor gayanya.
+        let format = |cell: &str| {
+            let tag = sheet.split("<c ").find(|t| t.starts_with(&format!("r=\"{cell}\""))).unwrap();
+            let style: usize = attr(tag, "s").map_or(0, |s| s.parse().unwrap());
+            let xfs = styles.split_once("<cellXfs").unwrap().1;
+            let id = attr(xfs.split("<xf").nth(style + 1).unwrap(), "numFmtId").unwrap();
+            styles.split("<numFmt ").skip(1).map(|t| format!(" {t}")).find(|t| attr(t, "numFmtId").as_ref() == Some(&id)).and_then(|t| attr(&t, "formatCode"))
+        };
+        assert_eq!(format("B2").as_deref(), Some("0.0%"));
+        assert_ne!(format("A2").as_deref(), Some("0.0%"));
+        let back = crate::import::read(file, "h.xlsx").unwrap().remove(0);
         // Nilainya tetap pecahan, hanya tampilannya yang berubah.
         assert_eq!(back.rows[0], [crate::import::Cell::Num(0.25), crate::import::Cell::Num(-0.125)]);
     }

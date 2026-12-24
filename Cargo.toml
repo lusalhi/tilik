@@ -61,6 +61,10 @@ oracledb = { path = "vendor/oracledb" }
 [build-dependencies]
 winresource = "0.1"
 
+# Membuka isi berkas Excel di tes. Versinya sama dengan yang sudah dipakai calamine dan rust_xlsxwriter.
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
 # DuckDB dikompilasi teroptimasi juga untuk versi uji, supaya tesnya tidak lambat.
 [profile.dev.package.libduckdb-sys]
 opt-level = 1

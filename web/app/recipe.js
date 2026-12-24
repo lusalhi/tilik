@@ -180,7 +180,7 @@ export function Recipe({ q, S, types, setQ, cardId }) {
   };
   const rowCols = groups.filter((g) => !g.linked).reduce((a, g) => a + g.items.length, 0);
   const sortLabel = (s) => (s.agg !== undefined ? sortedLabel(s, q, groups) : s.group !== undefined ? groupLabel(q.groups[s.group], groups) : refLabel(s.col, groups));
-  const sortItems = agg ? [...list("aggs").map((a, i) => ({ key: { agg: i }, label: aggLabel(a, groups) })), ...(q.compare ? list("aggs").map((a, i) => ({ key: { agg: i, part: "change" }, label: sortedLabel({ agg: i, part: "change" }, q, groups) })) : []), ...list("groups").map((g, i) => ({ key: { group: i }, label: groupLabel(g, groups) }))] : null;
+  const sortItems = agg ? [...list("aggs").map((a, i) => ({ key: { agg: i }, label: aggLabel(a, groups) })), ...(q.compare ? list("aggs").flatMap((a, i) => ["change", "before"].map((part) => ({ key: { agg: i, part }, label: sortedLabel({ agg: i, part }, q, groups) }))) : []), ...list("groups").map((g, i) => ({ key: { group: i }, label: groupLabel(g, groups) }))] : null;
   const addSort = (k, item) => put("sort", [...list("sort"), { ...k, desc: k.agg !== undefined || (item && (isNum(item.ty) || isTime(item.ty))) || false }]);
   const show = (k) => list(k).length || more[k];
   const ways = compares(q, groups), way = q.compare && (ways.find(([k]) => k === q.compare) || ways[0]);

@@ -345,7 +345,7 @@ export function Legend({ series, off, onToggle, mark = "box", also, rows }) {
   if (w && !lines) return html`<div class="legend" ref=${box} hidden></div>`;
   const chip = (s, i) => html`<i class=${cls(sign(s), s.was && "was")} style=${s.was ? undefined : { background: color(s.slot) }}></i><span class="legend-t">${tags[i]}</span>`;
   return html`<div class=${cls("legend", open && "open", tight && "tight")} ref=${box}>${series.slice(0, n).map((s, i) => (onToggle
-    ? html`<button type="button" key=${s.key} class=${cls("legend-i", off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${tags[i] === s.name ? "Click to hide or show" : s.name} onClick=${() => onToggle(s.key)}>${chip(s, i)}</button>`
+    ? html`<button type="button" key=${s.key} class=${cls("legend-i", off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${tags[i] === s.name ? "Click to hide or show" : s.name} aria-label=${s.name} onClick=${() => onToggle(s.key)}>${chip(s, i)}</button>`
     : html`<span key=${s.key} class="legend-i" title=${tags[i] === s.name ? undefined : s.name}>${chip(s, i)}</span>`))}${also}
     ${rest.length > 0 && html`<button type="button" class="legend-m" title=${rest.map((s) => s.name).join(", ")} aria-label=${`Show ${rest.length} more`} onClick=${() => setOpen(true)}>+${rest.length}</button>`}
     ${open && html`<button type="button" class="legend-m" onClick=${() => setOpen(false)}>Less</button>`}</div>`;
@@ -732,7 +732,7 @@ export function RowBars({ model, opts, onPick }) {
     <div class=${cls("rowbars", stack && "stack")} ref=${box} style=${{ "--row": row.toFixed(1) + "px", "--name": wide + "px", "--val": vals + "px", "--z": z.toFixed(2) }}>
       ${x.keys.map((k, i) => {
         const part_ = 100 / (hi - lo);
-        return html`<button type="button" key=${keyOf(k)} class=${cls("rowbar", act?.i === i && "on")} disabled=${!onPick} onPointerMove=${(e) => at(e, i, e.target.dataset?.s)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)}
+        return html`<button type="button" key=${keyOf(k)} class=${cls("rowbar", act?.i === i && "on")} disabled=${!onPick} aria-label=${[names[i], text(i)].filter(Boolean).join(", ")} onPointerMove=${(e) => at(e, i, e.target.dataset?.s)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)}
           onClick=${(e) => onPick?.({ i, s: series[Number(e.target.dataset?.s) || 0], all: series.length > 1 && e.target.dataset?.s === undefined, x: e.clientX, y: e.clientY })}>
           ${stack ? html`<span class="rowbar-h"><span class="rowbar-n" title=${names[i]}>${tags[i]}</span><b>${text(i)}</b></span>` : html`<span class="rowbar-n" title=${names[i]}>${tags[i]}</span>`}
           <span class="rowbar-t"><span class="rowbar-w">

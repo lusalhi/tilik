@@ -67,21 +67,26 @@ export function refLabel(ref, groups) {
 // Pembanding dengan masa sebelumnya
 
 const RANGED = ["rel", "on", "after", "between", "bucket", "="];
-/** Satuan terhalus dari kelompok waktu, misalnya "month". Kosong kalau tidak ada. */
+/**
+ * Satuan terhalus dari kelompok waktu, misalnya "month". Kosong kalau tidak ada.
+ * Sama seperti server, hanya kolom waktu pertama yang dihitung. Tanggal tanpa satuan berarti per hari.
+ */
 const stepOf = (q, groups) => {
-  const u = (q.groups || []).filter((g) => isTime(findCol(groups, g.col)?.ty) && !g.bucket?.includes("_of_")).map((g) => g.bucket || "day");
+  const clocks = (q.groups || []).filter((g) => { const ty = findCol(groups, g.col)?.ty; return g.bucket ? isTime(ty) && !g.bucket.includes("_of_") : ty === "date"; });
+  const u = clocks.filter((g) => sameRef(g.col, clocks[0].col)).map((g) => g.bucket || "day");
   return BUCKETS.map(([k]) => k).find((k) => u.includes(k));
 };
-/** Ada filter tanggal yang punya awal, jadi masa sebelumnya bisa dihitung. */
-const dated = (q, groups) => (q.filters || []).some((f) => f.col && RANGED.includes(f.op) && isTime(findCol(groups, f.col)?.ty));
+/** Ada filter tanggal yang punya awal, jadi masa sebelumnya bisa dihitung. Setahun sebelumnya cukup dengan akhir saja (ops). */
+const dated = (q, groups, ops = RANGED) => (q.filters || []).some((f) => f.col && ops.includes(f.op) && isTime(findCol(groups, f.col)?.ty));
+const yearly = (q, groups) => !!stepOf(q, groups) || dated(q, groups, [...RANGED, "before"]);
 
 /** Pilihan pembanding: [kunci, nama, alasan kalau belum bisa dipakai]. */
 export function compares(q, groups) {
-  const u = stepOf(q, groups), has = dated(q, groups), wait = "Add a date filter, here or on a dashboard, to see the comparison.";
-  return [...(u ? [["step", `Previous ${u}`]] : []), ["period", "Previous period", has ? null : wait], ["year", "Same time last year", has || u ? null : wait]];
+  const u = stepOf(q, groups), wait = "Add a date filter, here or on a dashboard, to see the comparison.";
+  return [...(u ? [["step", `Previous ${u}`]] : []), ["period", "Previous period", dated(q, groups) ? null : wait], ["year", "Same time last year", yearly(q, groups) ? null : wait]];
 }
 /** Yang paling mungkin dimaksud saat Compare baru ditekan. */
-export const firstCompare = (q, groups) => (dated(q, groups) ? "period" : stepOf(q, groups) ? "step" : "period");
+export const firstCompare = (q, groups) => (dated(q, groups) ? "period" : stepOf(q, groups) ? "step" : yearly(q, groups) ? "year" : "period");
 
 /** Judul sebuah urutan yang memakai hasil hitungan. */
 export const sortedLabel = (s, q, groups) => aggLabel(q.aggs[s.agg], groups) + ({ before: " (earlier)", change: " change" }[s.part] || "");

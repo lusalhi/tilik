@@ -142,8 +142,8 @@ export function Viz({ res, viz = {}, ask, id, mini, head, onDrill, table = {}, s
   const pick = useMemo(() => parts(res, viz, type, ask), [cols, rows, viz.x, viz.y, viz.by, type, ask]);
   const formats = useMemo(() => {
     const f = { ...(viz.formats || {}) };
-    for (const c of cols) if (c.role === "before" && !f[c.name] && f[c.of]) f[c.name] = f[c.of];
     if (viz.decimals !== undefined) for (const i of pick.ys) f[cols[i].name] = { decimals: viz.decimals, ...f[cols[i].name] };
+    for (const c of cols) if (c.role === "before" && !f[c.name] && f[c.of]) f[c.name] = f[c.of];
     return f;
   }, [viz.formats, viz.decimals, cols, pick]);
   const opts = { type, cols, formats, stack: viz.stack === true ? "stack" : viz.stack || "none", labels: viz.labels || "auto", goal: viz.goal?.value !== undefined && viz.goal.value !== "" ? { ...viz.goal, value: Number(viz.goal.value) } : null, trendline: viz.trendline, zero: viz.zero, missing: viz.missing || "line", slots: slots(id, painter(type, cols, pick), viz.colors), paint: viz.paint, min: viz.min, max: viz.max, label: viz.label, good: viz.good, exact: viz.exact, spot: viz.spot, icon: viz.icon, head: viz.head !== false };
