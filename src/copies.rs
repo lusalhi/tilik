@@ -439,10 +439,12 @@ impl App {
         // Mulai di sini datanya sudah berganti, jadi yang gagal bukan lagi penyalinannya. Susunan tabelnya dibaca ulang saja.
         if let Err(e) = self.learn(card, source, &name, &s.cols, first).await {
             eprintln!("  The copied table \"{name}\" could not be read yet: {e}");
-            let (app, card) = (self.clone(), card.clone());
+            let (app, card, mine) = (self.clone(), card.clone(), self.store.copy(card.id).ok().flatten().and_then(|c| c.at));
             tokio::spawn(async move {
                 let _turn = app.uploads.lock().await;
                 if let Err(e) = match app.sync(source).await {
+                    // Kalau sementara itu sudah disalin lagi, judul dari salinan yang ini sudah kedaluwarsa.
+                    Ok(()) if app.store.copy(card.id).ok().flatten().is_none_or(|c| c.at != mine) => Ok(()),
                     Ok(()) => app.dress(&card, source, &name, &s.cols, first),
                     e => e,
                 } {
