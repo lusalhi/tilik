@@ -136,10 +136,17 @@ impl Shell {
             let mut wait = got.as_ref().is_ok_and(|b| b.preparing);
             me.ready.set(Some(got.map(|_| ())));
             // Pembukaan pertama: tunggu data contohnya selesai dibuat, lalu segarkan daftarnya.
+            let fresh = wait;
             while wait {
                 _ = blocking(|| std::thread::sleep(std::time::Duration::from_secs(1))).await;
                 wait = get::<Boot>("/api/boot").await.is_ok_and(|b| b.preparing);
                 me.load_library();
+            }
+            if let Some(id) = FIRST.take() {
+                me.go(Page::Board(id, Rc::default()));
+            }
+            if fresh {
+                me.watch_sources().await;
             }
         });
         me.load_library();
@@ -235,12 +242,9 @@ fn obey(me: WindowRef) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let first = FIRST.with(|f| f.get());
     let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), sources: signal(None), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), ready: signal(None) };
-    if let Some(id) = first {
-        sh.go(Page::Board(id, Rc::default()));
-    }
     sh.start();
     app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true).content(move || page(sh))
 }
+// Dashboard yang langsung dibuka. Hanya dipakai saat menguji.
 thread_local! { static FIRST: std::cell::Cell<Option<i64>> = std::cell::Cell::new(std::env::var("TILIK_BOARD").ok().and_then(|v| v.parse().ok())); }

@@ -236,6 +236,8 @@ def periksa(proses, folder, jendela, pintu, foto, papan):
             ada = titik(foto)
             assert min(ada) >= 20, f"logo Tilik tidak terlihat di layar, titik warnanya hanya {ada}"
             print(f"logo Tilik terlihat di layar, titik warnanya {ada}")
+            # Batang dan garis di grafiknya memakai warna yang sama dengan logonya, jadi titiknya jauh lebih banyak.
+            assert not papan or max(ada) >= 5000, f"grafiknya tidak terlihat di layar, titik warnanya hanya {ada}"
         if sys.platform == "win32":
             print(("dashboard, " if papan else "halaman depan, ") + memori(proses.pid))
 
