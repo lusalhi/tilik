@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["svg"] }
 
 [target.'cfg(windows)'.dependencies]

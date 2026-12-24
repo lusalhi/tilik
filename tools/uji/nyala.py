@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Nyalakan Tilik dengan folder data sementara, pastikan isinya bekerja, lalu tutup lagi.
 
-Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan]]
+Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan [--salin <berkas png>]]]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
 Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto: isinya ikut diperiksa dari gambarnya. Hanya di Windows.
 Layarnya dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal. Memori yang dipakai jendelanya ikut dicatat.
 --papan membuka dashboard contoh, bukan halaman depan. Memorinya jadi memori saat grafiknya tampil.
+--salin menekan "Copy as image" di dashboard itu, memeriksa isi papan klipnya, lalu memperbesar tampilannya dengan Ctrl +.
 """
 import argparse, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
 from pathlib import Path
@@ -72,8 +73,58 @@ def memori(induk):
     return f"memori terpakai / dipesan: {jumlah([mb for _, mb in pohon.values()])} (" + ", ".join(f"{n} {len(v)} proses {jumlah(v)}" for n, v in nama.items()) + ")"
 
 
-def titik(foto):
-    """Berapa titik di foto yang warnanya persis sama dengan tiga warna logo Tilik, di tema terang atau gelap."""
+# Tombolnya dicari dari namanya, seperti yang dilakukan pembaca layar, lalu diklik dengan tetikus.
+TEKAN = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type -Namespace U -Name T -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);'
+[void][U.T]::SetProcessDPIAware()
+$A = [Windows.Automation.AutomationElement]
+function cari($di, $sifat, $isi, $lingkup) {
+  for ($i = 0; $i -lt 40; $i++) {
+    $e = $di.FindFirst($lingkup, (New-Object Windows.Automation.PropertyCondition($sifat, $isi)))
+    if ($e) { return $e }
+    Start-Sleep -Milliseconds 250
+  }
+  throw "$isi tidak ditemukan"
+}
+function klik($nama) {
+  $r = (cari $jendela $A::NameProperty $nama 'Descendants').Current.BoundingRectangle
+  [void][U.T]::SetCursorPos($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
+  Start-Sleep -Milliseconds 200
+  [U.T]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [U.T]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 800
+}
+$jendela = cari $A::RootElement $A::ProcessIdProperty ([int]$env:NOMOR) 'Children'
+[Windows.Forms.Clipboard]::Clear()
+klik 'More'
+klik 'Copy as image'
+for ($i = 0; $i -lt 40 -and -not [Windows.Forms.Clipboard]::ContainsImage(); $i++) { Start-Sleep -Milliseconds 250 }
+if (-not [Windows.Forms.Clipboard]::ContainsImage()) { throw 'papan klipnya tidak berisi gambar' }
+$g = [Windows.Forms.Clipboard]::GetImage()
+$g.Save($env:SALIN, [Drawing.Imaging.ImageFormat]::Png)
+"$($g.Width) x $($g.Height)"
+[Windows.Forms.SendKeys]::SendWait('^='); Start-Sleep -Milliseconds 500
+[Windows.Forms.SendKeys]::SendWait('^='); Start-Sleep -Milliseconds 1500
+"""
+
+
+def salin(proses, folder, gambar):
+    gambar = Path(gambar).resolve()
+    gambar.unlink(missing_ok=True)
+    pesan = powershell(TEKAN, NOMOR=str(proses.pid), SALIN=str(gambar))
+    assert gambar.is_file(), f"dashboardnya tidak tersalin: {pesan}"
+    ada = titik(gambar, 1500)
+    assert max(ada) >= 5000, f"grafiknya tidak ada di gambar yang tersalin, titik warnanya hanya {ada}"
+    print(f"dashboardnya tersalin sebagai gambar {pesan}, titik warnanya {ada}")
+    besar = folder / "window" / "zoom"
+    isi = besar.read_text() if besar.is_file() else "tidak ada"
+    assert isi == "1.25", f"Ctrl + tidak memperbesar tampilannya, yang tersimpan: {isi}"
+    print("tampilannya membesar jadi 125%")
+
+
+def titik(foto, batas=10**9):
+    """Berapa titik di foto yang warnanya persis sama dengan tiga warna logo Tilik, di tema terang atau gelap. batas: banyaknya baris yang dibaca."""
     isi = Path(foto).read_bytes()
     letak, data = 8, b""
     while letak < len(isi):
@@ -87,7 +138,7 @@ def titik(foto):
     n, mentah = {2: 3, 6: 4}[warna], zlib.decompress(data)
     logo = {bytes.fromhex(x): k for k, x in enumerate(("4355c9", "d99a12", "d2512e", "637af0", "e2a730", "e4653f"))}
     jumlah, atas, baris = [0] * 6, bytearray(lebar * n), lebar * n + 1
-    for y in range(tinggi):
+    for y in range(min(tinggi, batas)):
         saring, b = mentah[y * baris], bytearray(mentah[y * baris + 1:(y + 1) * baris])
         for i in range(len(b)):
             kiri, naik = b[i - n] if i >= n else 0, atas[i]
@@ -115,7 +166,7 @@ def keadaan():
     return powershell("Get-Process | ? MainWindowTitle | % { 'jendela: ' + $_.ProcessName + ' | ' + $_.MainWindowTitle }")
 
 
-def periksa(proses, folder, jendela, foto, papan):
+def periksa(proses, folder, jendela, foto, papan, gambar):
     def port():
         try:
             return int((folder / "tilik.port").read_text())
@@ -173,6 +224,12 @@ def periksa(proses, folder, jendela, foto, papan):
             assert not papan or max(ada) >= 5000, f"grafiknya tidak terlihat di layar, titik warnanya hanya {ada}"
         if sys.platform == "win32":
             print(("dashboard, " if papan else "halaman depan, ") + memori(proses.pid))
+        if gambar:
+            try:
+                salin(proses, folder, gambar)
+            finally:
+                if foto:
+                    print(potret(Path(foto).with_stem(Path(foto).stem + "-besar")) or "")
 
     minta(alamat, "/api/quit", {})
     kode = proses.wait(TUTUP)
@@ -186,10 +243,13 @@ def main():
     p.add_argument("--jendela", action="store_true")
     p.add_argument("--foto")
     p.add_argument("--papan", action="store_true")
+    p.add_argument("--salin")
     a = p.parse_args()
     windows = sys.platform == "win32"
     if (a.foto or a.papan) and not (a.jendela and windows):
         p.error("--foto dan --papan butuh --jendela, dan hanya bisa di Windows")
+    if a.salin and not a.papan:
+        p.error("--salin butuh --papan")
     # Di Windows, berkasnya kadang masih dipegang sebentar setelah Tilik ditutup.
     with tempfile.TemporaryDirectory(prefix="tilik-nyala-", ignore_cleanup_errors=True) as t:
         folder, catatan = Path(t) / "data", Path(t) / "keluaran.txt"
@@ -197,7 +257,7 @@ def main():
             proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *([] if a.jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar,
                                       env={**os.environ, "TILIK_BOARD": str(PAPAN)} if a.papan else None)
             try:
-                periksa(proses, folder, a.jendela, a.foto, a.papan)
+                periksa(proses, folder, a.jendela, a.foto, a.papan, a.salin)
             except (AssertionError, OSError, subprocess.TimeoutExpired) as e:
                 if windows and a.jendela:
                     print(keadaan())

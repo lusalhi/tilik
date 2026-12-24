@@ -104,6 +104,14 @@ pub async fn get<T: DeserializeOwned + Send + 'static>(path: impl Into<String>) 
 pub async fn post<T: DeserializeOwned + Send + 'static>(path: impl Into<String>, body: Value) -> Result<T, Fail> {
     call("POST", path.into(), Some(body), None).await
 }
+/// Kirim gambar PNG ke mesin.
+pub async fn send(path: String, png: Vec<u8>) -> Result<Value, Fail> {
+    let work = blocking(move || {
+        let raw = speak("POST", &path, "image/png", png.len() as u64, &mut png.as_slice(), None)?;
+        serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
+    });
+    work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
+}
 /// Jalankan kueri yang bisa dihentikan lewat sambungannya.
 pub async fn run_on(wire: &Wire, body: Value) -> Result<Res, Fail> {
     call("POST", "/api/run".into(), Some(body), Some(wire.clone())).await

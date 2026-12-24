@@ -1,6 +1,7 @@
 //! Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan. Pasangannya di web: ask.js.
 use crate::app::{Page, Shell, slim};
-use crate::tile::{Hover, plotted, save};
+use crate::shot;
+use crate::tile::{Hover, Seen, plotted, save};
 use crate::data::{Card, Col, Fail, Res, Schema, Wire, get, post, put, run_on};
 use crate::display::display;
 use crate::drill::{pin, pinned, same_ref, ways};
@@ -72,6 +73,9 @@ pub struct Desk {
     turn: Signal<u32>,
     wire: Signal<Rc<RefCell<Wire>>>,
     pub panel: Signal<bool>,
+    pub seen: Seen,
+    /// Tempat hasilnya di layar.
+    room: Signal<(f64, f64)>,
     peek: Signal<bool>,
     changed: Memo<bool>,
     /// Pekerjaan yang dimulai dari sebuah tombol tetap jalan selama halamannya terbuka.
@@ -133,7 +137,7 @@ impl Desk {
         let d = Desk {
             sh, ask, viz, vars, hand, pen: component_ref(), book, groups, card, old, changed,
             past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
-            wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), peek: signal(false), own: Owner::current(),
+            wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
         };
         // Yang menentukan isi database yang dibutuhkan, dan jenis kolom rumusnya.
         let part = move |keys: &'static [&'static str]| computed(move || ask.with(|a| (db_of(a), keys.iter().map(|k| a["query"][*k].clone()).collect::<Vec<_>>())));
@@ -693,6 +697,17 @@ impl Desk {
         }
         self.sh.menu_under(e, 34.0, 34.0, true, rows);
     }
+    /// Salin hasilnya sebagai gambar, beserta filter atau isi variabelnya.
+    fn shoot(&self) {
+        let (d, Some(c)) = (*self, self.shown.get_untracked()) else { return };
+        if d.busy.get_untracked() {
+            return shot::wait(d.sh, 0);
+        }
+        let note = untracked(|| if d.hand.get() { vars::said(d) } else {
+            d.ask.with(|a| d.groups.with(|g| list(&a["query"], "filters").iter().map(|f| filter_text(f, g)).collect::<Vec<_>>()))
+        });
+        shot::copy(d.sh, shot::Words { title: untracked(|| d.title()), note: note.join("  \u{b7}  "), page: false }, shot::answer(&c, d.room.get_untracked(), d.seen));
+    }
     fn download(&self, e: &PressEvent, w: f64) {
         let d = *self;
         let mut rows = vec![Row::Title("Download all rows".into())];
@@ -1079,13 +1094,14 @@ fn foot(d: Desk) -> View {
             let rows = if r.truncated { format!("First {} rows", num(r.limit.unwrap_or(0) as f64, 0, 0)) } else { count(r.rows.len() as i64, "row") };
             let time = r.ms.map(|ms| if ms < 1000.0 { format!("{} ms", ms.round()) } else { format!("{} s", num(ms / 1000.0, 0, 1)) });
             Some(row().gap(p(8.0)).child(say(std::iter::once(rows).chain(time).collect::<Vec<_>>().join("  \u{b7}  "), 450, 12.5, 18.75).text_color(INK2).tabular_nums().whitespace_nowrap())
+                .child(tool("Copy as image", 28.0, icon("image", 15.0)).on_press(move || d.shoot()))
                 .child(tool("Download", 28.0, icon("download", 15.0)).on_press(move |e: &PressEvent| d.download(e, 28.0))))
         }))
 }
 
 fn result(d: Desk) -> View {
-    let size = signal((0.0f64, 0.0f64));
-    let hover = Hover::new(d.sh);
+    let size = d.room;
+    let hover = Hover::new(d.sh, d.seen);
     hover.click.set(Some(Rc::new(move |dot: &Dot, row: Option<&[Value]>, at| if !dot.dims.is_empty() || row.is_some() {
         d.drill(dot, at);
     })));
@@ -1128,8 +1144,8 @@ fn drawn(d: Desk, c: Rc<Chart>, w: f64, h: f64, hover: Hover) -> View {
     }
     let click = hover.click.get_untracked();
     match kind {
-        "table" => table(d.sh, &c, w, h, None, Some(hooks(d, &c))),
-        "pivot" => pivot(d.sh, &c, w, h, click),
+        "table" => table(d.sh, &c, w, h, None, Some(hooks(d, &c)), d.seen),
+        "pivot" => pivot(d.sh, &c, w, h, click, d.seen),
         _ => view().px(p(18.0)).pt(p(16.0)).child(plotted(&c, w - 36.0, h - 24.0, hover)),
     }
 }

@@ -15,7 +15,12 @@ pub enum Op {
     Fill { d: String, color: AdaptiveColor },
     Stroke { d: String, color: AdaptiveColor, width: f64, dash: &'static [f32], round: bool },
     Text { s: String, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side, halo: bool },
+    /// Tulisan dengan huruf selain huruf biasa.
+    Word { s: String, x: f64, y: f64, font: String, color: AdaptiveColor },
     Turn { x: f64, y: f64, angle: f64 },
+    Grow { x: f64, y: f64, by: f64 },
+    /// Yang digambar setelahnya hanya tampil di kotak ini.
+    Clip { x: f64, y: f64, w: f64, h: f64 },
     Back,
 }
 #[derive(Clone, Debug, Default)]
@@ -77,6 +82,23 @@ impl Sketch {
         self.ops.extend(other.ops);
         self.ops.push(Op::Back);
     }
+    /// Pasang gambar lain di dalam sebuah kotak. Yang keluar dari kotaknya tidak tampil. by: geseran isinya.
+    pub fn inside(&mut self, other: Sketch, (x, y, w, h): (f64, f64, f64, f64), by: (f64, f64)) {
+        self.ops.push(Op::Clip { x, y, w, h });
+        self.place(other, x + by.0, y + by.1);
+        self.ops.push(Op::Back);
+    }
+    pub fn word(&mut self, s: &str, x: f64, y: f64, font: String, color: AdaptiveColor) {
+        self.ops.push(Op::Word { s: s.into(), x, y, font, color });
+    }
+    /// Ikon yang sama dengan ikon di layar.
+    pub fn mark(&mut self, name: &str, x: f64, y: f64, size: f64, thick: f64, color: AdaptiveColor) {
+        self.ops.push(Op::Grow { x, y, by: size / 24.0 });
+        for d in crate::ui::outline(name) {
+            self.stroke(d, color, thick);
+        }
+        self.ops.push(Op::Back);
+    }
     pub fn painter(&self, dark: bool) -> Painter {
         let of = |c: &AdaptiveColor| if dark { c.dark } else { c.light };
         let mut p = Painter::new();
@@ -101,6 +123,9 @@ impl Sketch {
                     p.fill_style(of(color)).fill_text(s, *x as f32, *y as f32)
                 }
                 Op::Turn { x, y, angle } => p.save().translate(*x as f32, *y as f32).rotate(angle.to_radians() as f32),
+                Op::Word { s, x, y, font, color } => p.font(font).text_align(CanvasTextAlign::Left).fill_style(of(color)).fill_text(s, *x as f32, *y as f32),
+                Op::Grow { x, y, by } => p.save().translate(*x as f32, *y as f32).scale(*by as f32, *by as f32),
+                Op::Clip { x, y, w, h } => p.save().begin_path().rect(Bounds::new(point(px(*x as f32), px(*y as f32)), size(px(*w as f32), px(*h as f32)))).clip(),
                 Op::Back => p.restore(),
             };
         }

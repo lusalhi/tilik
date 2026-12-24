@@ -12,14 +12,16 @@ use crate::look::*;
 use crate::folder::{folder, trash};
 use crate::over::{Dialog, Menu, Panel, Toast, item, overlay, toasts};
 use crate::ui::*;
-use nsh_core::desktop::WindowAttributes;
-use nsh_core::element::desktop::{WindowRef, current_window, quit, window as app_window};
+use crate::frame::{close, zoom};
+use nsh_core::desktop::{WindowAttributes, WindowMode};
+use nsh_core::element::desktop::{WindowRef, current_window, window as app_window};
+use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Mutex;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -281,6 +283,13 @@ fn page(sh: Shell) -> impl IntoElement {
     });
     on_key("alt+left", move |_| sh.turn(-1));
     on_key("alt+right", move |_| sh.turn(1));
+    // Shift ikut diterima, karena di banyak papan ketik tanda plus baru muncul bersamanya.
+    for (key, by) in [("mod+plus", 1), ("mod+shift+plus", 1), ("mod+minus", -1), ("mod+shift+minus", -1), ("mod+0", 0)] {
+        on_key_with(key, KeyOptions { when: When::Always, repeat: true, ..KeyOptions::default() }, move |_| {
+            sh.hint.set(None);
+            zoom(by);
+        });
+    }
     view().flex_1().bg(PAGE).text_color(INK).font_family(SANS).text_size(p(14.0))
         .child(when(move || !sh.full.get(), move || bar(sh)))
         .child(dynamic(move || match sh.ready.get() {
@@ -306,13 +315,16 @@ fn page(sh: Shell) -> impl IntoElement {
         .child(toasts(sh))
 }
 
-/// Perintah dari mesin. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
-static ORDERS: Mutex<Option<Receiver<Order>>> = Mutex::new(None);
-pub fn listen(from: Receiver<Order>) {
-    *ORDERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(from);
+/// Perintah dari mesin dan dari jendelanya. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
+static ORDERS: LazyLock<(Sender<Order>, Mutex<Receiver<Order>>)> = LazyLock::new(|| {
+    let (to, from) = channel();
+    (to, Mutex::new(from))
+});
+pub fn tell(o: Order) {
+    let _ = ORDERS.0.send(o);
 }
 fn next() -> Option<Order> {
-    ORDERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.recv().ok()
+    ORDERS.1.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
 }
 fn obey(me: WindowRef) {
     spawn(async move {
@@ -320,7 +332,11 @@ fn obey(me: WindowRef) {
             match o {
                 Order::Focus => me.focus(),
                 Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
-                Order::Exit => quit(),
+                Order::Full => {
+                    let full = untracked(|| me.state()).is_some_and(|s| s.mode == WindowMode::FullScreen);
+                    me.set_mode(if full { WindowMode::Normal } else { WindowMode::FullScreen });
+                }
+                Order::Exit => close(),
             }
         }
     });
@@ -337,7 +353,7 @@ pub fn App() -> impl IntoElement {
             a.close_on_press = Some(!sh.unsaved());
             a
         })
-        .on_close_press(move |_| if untracked(|| sh.unsaved()) { sh.leave(|_| quit()) })
+        .on_close_press(move |_| if untracked(|| sh.unsaved()) { sh.leave(|_| close()) })
         .content(move || page(sh))
 }
 // Dashboard atau pertanyaan yang langsung dibuka: "3" atau "ask/3". Hanya dipakai saat menguji.

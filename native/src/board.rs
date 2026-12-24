@@ -13,9 +13,11 @@ use crate::over::{Row, choice, item, risky};
 use crate::query::{Pick, both, cond_text};
 use crate::saves::{Meta, history, save_form, work};
 use crate::tabs::{join, split};
-use crate::tile::{grab, tile};
+use crate::shot;
+use crate::sketch::Sketch;
+use crate::tile::{Seen, grab, tile};
 use crate::ui::*;
-use crate::vars::{fill, param};
+use crate::vars::{fill, is_set, param};
 use crate::wire::{Books, Within, like, within};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
@@ -44,6 +46,7 @@ pub struct Cell {
     pub k: u32,
     pub tile: Signal<Rc<Tile>>,
     pub state: Signal<State>,
+    pub seen: Seen,
     turn: Signal<u32>,
     /// Permintaan yang terakhir dijalankan, dan putaran penyegarannya.
     ran: Rc<RefCell<Option<(u32, Value)>>>,
@@ -55,7 +58,7 @@ impl PartialEq for Cell {
 }
 impl Cell {
     fn new(t: &Tile) -> Cell {
-        Cell { k: t.k, tile: signal(Rc::new(t.clone())), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), turn: signal(0), ran: Rc::default() }
+        Cell { k: t.k, tile: signal(Rc::new(t.clone())), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), seen: Seen::new(), turn: signal(0), ran: Rc::default() }
     }
     /// Hitung lagi kartu yang tadi gagal.
     pub fn again(&self, b: &Bench) {
@@ -754,8 +757,9 @@ fn editing(b: Bench) -> Vec<View> {
 fn viewing(b: Bench, sh: Shell) -> Vec<View> {
     let again = tool("Refresh all", 34.0, icon("refresh", 16.0)).on_press(move || b.tick.update(|n| *n += 1));
     let edit = button(Kind::Soft, "pencil", "Edit").ml(p(4.0)).on_press(move || b.start());
+    let some = b.cells.with(|l| !l.is_empty());
     let Some(id) = b.id else {
-        return vec![again, edit, button(Kind::Main, "save", "Save dashboard").ml(p(4.0)).on_press(move || b.save())];
+        return vec![again, wait(tool("Copy as image", 34.0, icon("image", 16.0)), move || some).on_press(move || if some { shoot(b) }), edit, button(Kind::Main, "save", "Save dashboard").ml(p(4.0)).on_press(move || b.save())];
     };
     let star = view().child(dynamic(move || {
         let on = sh.starred("board", id);
@@ -771,7 +775,9 @@ fn viewing(b: Bench, sh: Shell) -> Vec<View> {
 fn more(b: Bench, id: i64) -> Vec<Row> {
     let sh = b.sh;
     let pace = |n: u64, name: &str| choice(name, b.every.get_untracked() == n, move || b.every.set(n));
-    vec![
+    let here = b.tab.with_untracked(|at| b.cells.with_untracked(|l| l.iter().any(|c| at.is_none() || c.tile.with_untracked(|t| t.tab == *at))));
+    let mut rows = if here { vec![item("image", "Copy as image", move || shoot(b)), Row::Line] } else { Vec::new() };
+    rows.extend([
         Row::Title("Auto-refresh".into()), pace(0, "Off"), pace(1, "Every minute"), pace(5, "Every 5 minutes"), pace(15, "Every 15 minutes"), pace(60, "Every hour"),
         Row::Line,
         item("pencil", "Edit details", move || {
@@ -803,7 +809,8 @@ fn more(b: Bench, id: i64) -> Vec<Row> {
         risky("trash", "Move to trash", move || if let Some(x) = b.item() {
             sh.trash(&x, move || sh.swap(Page::Folder(None)));
         }),
-    ]
+    ]);
+    rows
 }
 
 /// Keadaan semua kartu di tab yang terbuka: nama, sedang dihitung, dan kegagalannya.
@@ -904,16 +911,42 @@ fn chip(b: Bench, x: Value, edit: bool) -> View {
     let shown = value_chip(b, &x, (x["name"].as_str().unwrap_or_default().to_string(), true), now, put, move || clear(Value::Null));
     shown.when(edit, |v| v.child(tool("Edit filter", 26.0, icon("sliders", 13.0)).mr(p(3.0)).on_press(move || gear(b, id.clone()))))
 }
+/// Isi sebuah saringan dalam beberapa kata.
+fn told(v: &Value, numeric: bool) -> String {
+    match v.as_str() {
+        Some(u) => UNITS.iter().find(|x| x.0 == u).map_or(u.into(), |x| x.1.to_lowercase()),
+        None => cond_text(v["op"].as_str().unwrap_or_default(), v["args"].as_array().map_or(&[], Vec::as_slice), numeric),
+    }
+}
+/// Salin tab yang terbuka sebagai gambar.
+fn shoot(b: Bench) {
+    let (at, wide) = untracked(|| (b.tab.get(), broad()));
+    let cells: Vec<Cell> = b.cells.with_untracked(|l| l.iter().filter(|c| at.is_none() || c.tile.with_untracked(|t| t.tab == at)).cloned().collect());
+    let left = cells.iter().filter(|c| c.state.with_untracked(|s| s.busy)).count();
+    if left > 0 {
+        return shot::wait(b.sh, left);
+    }
+    let (spots, tall) = place(&cells.iter().map(|c| c.tile.with_untracked(|t| slight(t))).collect::<Vec<_>>(), wide);
+    let mut g = Sketch::default();
+    for (c, (x, y, w, h)) in cells.iter().zip(spots) {
+        let (tile, state) = (c.tile.get_untracked(), c.state.get_untracked());
+        g.place(shot::tile(&tile, state.chart.as_ref(), state.error.as_ref().map(|e| e.message.as_str()), (w, h), c.seen), x, y);
+    }
+    let now = b.now.get_untracked();
+    let tab = now.tabs.iter().find(|t| Some(&t.id) == at.as_ref()).map(|t| format!(" \u{b7} {}", t.text)).unwrap_or_default();
+    // Filter yang sedang dipakai ikut ditulis, supaya gambarnya tidak menyesatkan.
+    let note = b.params.with_untracked(|all| b.picked.with_untracked(|m| all.iter().filter_map(|x| {
+        let v = m.get(x["id"].as_str()?).filter(|v| is_set(v))?;
+        Some(format!("{}: {}", x["name"].as_str().unwrap_or_default(), told(v, x["type"] == "number")))
+    }).collect::<Vec<_>>().join("  \u{b7}  ")));
+    shot::copy(b.sh, shot::Words { title: format!("{}{tab}", now.name), note, page: true }, shot::Shot { sketch: g, w: wide, h: tall, foot: String::new() });
+}
 /// Isian untuk satu saringan, dengan penyunting yang sesuai jenisnya. calm: tanpa bingkai.
 pub fn value_chip(b: Bench, x: &Value, (name, calm): (String, bool), now: Memo<Value>, save: Rc<dyn Fn(Value)>, clear: impl Fn() + 'static) -> View {
     let (sh, x) = (b.sh, Rc::new(x.clone()));
     let kind = x["type"].as_str().unwrap_or_default().to_string();
     let (unit, numeric) = (kind == "unit", kind == "number");
-    let told = move |v: &Value| match v.as_str() {
-        Some(u) => UNITS.iter().find(|x| x.0 == u).map_or(u.into(), |x| x.1.to_lowercase()),
-        None => cond_text(v["op"].as_str().unwrap_or_default(), v["args"].as_array().map_or(&[], Vec::as_slice), numeric),
-    };
-    param(name, calm, now, told, move |me| {
+    param(name, calm, now, move |v| told(v, numeric), move |me| {
         let was = now.get_untracked();
         if unit {
             let one = |(k, l): (&'static str, &str)| {

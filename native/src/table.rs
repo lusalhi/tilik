@@ -1,15 +1,17 @@
 //! Tabel dan tabel silang. Hanya sel yang terlihat yang digambar, jadi tetap ringan untuk ribuan baris. Pasangannya di web: grid.js.
 use crate::app::Shell;
-use crate::tile::Click;
+use crate::tile::{Click, Seen};
 use crate::data::{Col, Res};
 use crate::format::{Fmt, is_pct, num, number, show};
 use crate::look::*;
 use crate::model::*;
 use crate::plot::{Dot, mood_colors};
 use crate::rules;
+use crate::shot::Shot;
+use crate::sketch::{Side, Sketch};
 use crate::ui::*;
 use nsh_base::text_view::PartStyle;
-use nsh_base::{DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement, DataTableEvent, DataTableHeaderCell, DataTablePress, DataTableRange, DataTableRows, DataTableStyles, data_table};
+use nsh_base::{DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement, DataTableEvent, DataTableHeaderCell, DataTablePress, DataTableRows, DataTableStyles, data_table};
 use nsh_core::element::StyleRefinement;
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -167,31 +169,94 @@ pub struct Acts {
     pub open: Option<Rc<dyn Fn(&[Value])>>,
 }
 
+/// Susunan kolom sebuah tabel yang mengisi tempat selebar w.
+struct Plan {
+    /// Kolom hasil yang tampil, menurut urutan tampilnya.
+    vis: Vec<usize>,
+    titles: Vec<String>,
+    rules: Vec<Vec<Value>>,
+    size: Vec<f64>,
+    right: Vec<bool>,
+}
+impl Plan {
+    fn new(c: &Chart, w: f64) -> Plan {
+        let res = &c.res;
+        let vis = shown(res, &c.viz);
+        let titles: Vec<String> = vis.iter().map(|&i| c.viz["formats"][&res.cols[i].name]["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&res.cols[i].label).to_string()).collect();
+        let rules: Vec<Vec<Value>> = vis.iter().map(|&i| c.viz["rules"].as_array().into_iter().flatten().filter(|r| r["col"].as_str() == Some(&res.cols[i].name) && rules::ready(r, &res.cols[i])).cloned().collect()).collect();
+        // Lebar kolom dikira dari isi 80 baris pertama. Sel berwarna ditebalkan, jadi butuh tempat lebih.
+        let fit: Vec<f64> = vis.iter().enumerate().map(|(k, &i)| {
+            let col = &res.cols[i];
+            if let Some(w) = c.viz["widths"][&col.name].as_f64() {
+                return w;
+            }
+            let (f, weight) = (c.opts.fmt(col), if rules[k].is_empty() { 450 } else { 600 });
+            let cells = res.rows.iter().take(80).filter(|r| !r[i].is_null()).map(|r| wide(&show(&r[i], col, f).chars().take(80).collect::<String>(), weight, 13.0) + if col.role("change") { 42.0 } else { 28.0 });
+            cells.fold(wide(&titles[k], 650, 12.5) + 28.0, f64::max).clamp(64.0, 320.0).round()
+        }).collect();
+        let right = vis.iter().map(|&i| right(&res.cols[i], c.opts.fmt(&res.cols[i]))).collect();
+        Plan { size: fill(&fit, w), vis, titles, rules, right }
+    }
+}
+/// Rupa isi satu sel: tulisan, tebal, warna, latar, dan panah di depannya.
+struct Face {
+    text: String,
+    weight: u16,
+    ink: AdaptiveColor,
+    bg: Option<AdaptiveColor>,
+    sign: &'static str,
+}
+fn face(c: &Chart, i: usize, v: &Value, rules: &[Value]) -> Face {
+    let col = &c.res.cols[i];
+    let f = c.opts.fmt(col);
+    let tone = rules.iter().find(|r| rules::fits(r, v, col)).and_then(|r| rules::tone(r["tone"].as_str()?));
+    let one = |text: String, weight: u16, ink: AdaptiveColor| Face { text, weight: if tone.is_some() { 600 } else { weight }, ink: tone.map_or(ink, |t| t.1), bg: tone.map(|t| t.0), sign: "" };
+    if v.is_null() {
+        return one(NONE.into(), 450, INK3);
+    }
+    if col.role("change") && is_pct(col, f) {
+        let n = number(v).unwrap_or(0.0);
+        let ink = match verdict(Some(n), c.text("good") == "down") {
+            Mood::Flat => INK,
+            m => mood_colors(m).1,
+        };
+        return Face { sign: crate::format::grew_mark(n), ..one(show(&Value::from(n.abs()), col, f), 600, ink) };
+    }
+    let t = show(v, col, f);
+    if v.is_boolean() || col.ty == "bool" {
+        return if t == "Yes" { one(t, 600, GOOD) } else { one(t, 450, INK2) };
+    }
+    let link = link(col, v).is_some();
+    one(t, 450, if link { LINK } else { INK })
+}
+/// Alamat yang dibuka kalau selnya diklik.
+fn link(col: &Col, v: &Value) -> Option<String> {
+    let raw = v.as_str().filter(|s| !s.is_empty())?;
+    if col.means("url") && (raw.starts_with("http://") || raw.starts_with("https://")) {
+        return Some(raw.into());
+    }
+    col.means("email").then(|| format!("mailto:{raw}"))
+}
+
+fn scrolled(sh: Shell, seen: Seen, e: &DataTableEvent) {
+    if let DataTableEvent::Scroll(at, ..) = e {
+        seen.at.set((at.x.0 as f64, at.y.0 as f64));
+        sh.hint.set(None);
+    }
+}
+
 /// Tabel biasa. Klik judul kolom mengurutkan hasilnya di layar, kecuali kalau ada kaitnya.
-pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hooks: Option<Hooks>) -> View {
+pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hooks: Option<Hooks>, seen: Seen) -> View {
     let (acts, sized) = hooks.map_or((None, None), |h| (h.acts.map(Rc::new), Some(h.wide)));
     let free = sized.is_some();
     // Kolom kecil di paling kiri untuk membuka satu baris.
     let lead = acts.as_ref().is_some_and(|h| h.open.is_some()) as usize;
     let (res, size) = (c.res.clone(), 12.5);
-    let vis = shown(&res, &c.viz);
-    let titles = c.viz["formats"].clone();
-    let title = move |c: &Col| titles[&c.name]["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&c.label).to_string();
-    let rules: Vec<Vec<Value>> = vis.iter().map(|&i| c.viz["rules"].as_array().into_iter().flatten().filter(|r| r["col"].as_str() == Some(&res.cols[i].name) && rules::ready(r, &res.cols[i])).cloned().collect()).collect();
-    // Lebar kolom dikira dari isi 80 baris pertama. Sel berwarna ditebalkan, jadi butuh tempat lebih.
-    let fit: Vec<f64> = vis.iter().zip(&rules).map(|(&i, rules)| {
-        let col = &res.cols[i];
-        if let Some(w) = c.viz["widths"][&col.name].as_f64() {
-            return w;
-        }
-        let (f, weight) = (c.opts.fmt(col), if rules.is_empty() { 450 } else { 600 });
-        let cells = res.rows.iter().take(80).filter(|r| !r[i].is_null()).map(|r| wide(&show(&r[i], col, f).chars().take(80).collect::<String>(), weight, 13.0) + if col.role("change") { 42.0 } else { 28.0 });
-        cells.fold(wide(&title(col), 650, 12.5) + 28.0, f64::max).clamp(64.0, 320.0).round()
-    }).collect();
-    let wide_ = fill(&fit, w - lead as f64 * LEAD);
-    let align: Vec<bool> = vis.iter().map(|&i| right(&res.cols[i], c.opts.fmt(&res.cols[i]))).collect();
+    let Plan { vis, titles, rules, size: wide_, right: align } = Plan::new(c, w - lead as f64 * LEAD);
     let mut cols = columns(&wide_, &align);
-    let own: Signal<Option<(usize, bool)>> = signal(None);
+    let own = seen.sort;
+    own.set(None);
+    seen.at.set((0.0, 0.0));
     let order = {
         let (res, vis) = (res.clone(), vis.clone());
         computed(move || Rc::new(match own.get() {
@@ -208,36 +273,15 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
         let (chart, rules, end) = (c.clone(), rules[k].clone(), align[k]);
         cols[k].cell_class = Some("p-0".into());
         cols[k].render_cell = Some(Renderer::new(move |at: &DataTableCell| {
-            let (res, down) = (&chart.res, chart.text("good") == "down");
-            let col = &res.cols[i];
-            let f = chart.opts.fmt(col);
-            let Some(v) = order.with(|o| o.get(at.row as usize).map(|&r| res.rows[r][i].clone())) else { return view() };
-            let tone = rules.iter().find(|r| rules::fits(r, &v, col)).and_then(|r| rules::tone(r["tone"].as_str()?));
-            let (bg, ink) = (tone.map(|t| t.0), tone.map(|t| t.1));
-            let one = |t: String, weight: u16, color: AdaptiveColor| say(t, if ink.is_some() { 600 } else { weight }, size, 33.0).text_color(ink.unwrap_or(color));
-            if v.is_null() {
-                return cell(one(NONE.into(), 450, INK3), bg, end);
+            let Some(v) = order.with(|o| o.get(at.row as usize).map(|&r| chart.res.rows[r][i].clone())) else { return view() };
+            let f = face(&chart, i, &v, &rules);
+            let t = say(f.text, f.weight, size, 33.0).text_color(f.ink);
+            if !f.sign.is_empty() {
+                return row().size_full().px(p(12.0)).justify_end().gap(p(2.0)).text_color(f.ink).when_some(f.bg, |v, c| v.bg(c)).child(icon_bold(f.sign, 12.0)).child(t.tabular_nums());
             }
-            if col.role("change") && is_pct(col, f) {
-                let n = number(&v).unwrap_or(0.0);
-                let color = match verdict(Some(n), down) {
-                    Mood::Flat => INK,
-                    m => mood_colors(m).1,
-                };
-                let sign = crate::format::grew_mark(n);
-                return row().size_full().px(p(12.0)).justify_end().gap(p(2.0)).text_color(ink.unwrap_or(color)).when_some(bg, |v, c| v.bg(c))
-                    .when(!sign.is_empty(), |v| v.child(icon_bold(sign, 12.0)))
-                    .child(one(show(&Value::from(n.abs()), col, f), 600, color).tabular_nums());
-            }
-            let t = show(&v, col, f);
-            if v.is_boolean() || col.ty == "bool" {
-                return if t == "Yes" { cell(one(t, 600, GOOD), bg, end) } else { cell(one(t, 450, INK2), bg, end) };
-            }
-            let raw = v.as_str().unwrap_or_default().to_string();
-            let link = if (col.means("url")) && (raw.starts_with("http://") || raw.starts_with("https://")) { Some(raw) } else if col.means("email") && !raw.is_empty() { Some(format!("mailto:{raw}")) } else { None };
-            match link {
-                Some(to) => cell(one(t, 450, LINK).cursor_pointer().on_press(move || drop(open_url(to.clone()))), bg, end),
-                None => cell(one(t, 450, INK), bg, end),
+            match link(&chart.res.cols[i], &v) {
+                Some(to) => cell(t.cursor_pointer().on_press(move || drop(open_url(to.clone()))), f.bg, end),
+                None => cell(t, f.bg, end),
             }
         }));
     }
@@ -262,7 +306,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
             d.texts(&k.to_string(), o.iter().map(|&r| show(&chart.res.rows[r][i], col, f)).collect::<Vec<_>>())
         }))
     };
-    let heads: Rc<Vec<(String, bool, bool)>> = Rc::new(vis.iter().zip(&align).map(|(&i, r)| (title(&res.cols[i]), *r, res.cols[i].is_num())).collect());
+    let heads: Rc<Vec<(String, bool, bool)>> = Rc::new(vis.iter().zip(&align).zip(titles).map(|((&i, r), t)| (t, *r, res.cols[i].is_num())).collect());
     let presses = heads.clone();
     let none = res.rows.is_empty();
     let (chart, spot) = (c.clone(), Rc::new(Cell::new((0.0, 0.0))));
@@ -315,7 +359,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
                     _ => Some((k, first)),
                 });
             })
-            .on_visible_rows_change(move |_: &DataTableRange| sh.hint.set(None)),
+            .on_scroll(move |e: &DataTableEvent| scrolled(sh, seen, e)),
     ).when(none, |v| v.child(row().absolute().left(p(0.0)).right(p(0.0)).top(p(HEAD + 34.0)).justify_center().child(say("No matching rows.", 450, 13.0, 19.5).text_color(INK2))))
 }
 
@@ -324,6 +368,8 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
 const MOST_ROWS: usize = 1000;
 const MOST_COLS: usize = 200;
 const TALL: f64 = 34.5;
+/// Tinggi kepala tabel silang.
+const TOP: f64 = 33.75;
 
 struct Line {
     keys: Vec<Value>,
@@ -380,80 +426,116 @@ impl Cross {
     }
 }
 
-/// Tabel silang. Jumlahnya hanya ditulis kalau nilainya memang boleh dijumlahkan.
-pub fn pivot(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> View {
-    let x = Rc::new(Cross::new(c));
-    let cols = &c.res.cols;
-    let total = c.viz["totals"].as_bool().unwrap_or(additive(&c.ask, cols, x.val));
-    let (heat, side) = (c.on("heat", true) && x.hi > x.lo, x.rows.len());
-    let (n, m) = (x.lines.len().min(MOST_ROWS), x.heads.len().min(MOST_COLS));
-    let named = |v: &Value, i: usize| if v.is_null() { "(empty)".into() } else { show(v, &cols[i], &Fmt::default()) };
-    let told = {
-        let c = c.clone();
-        let val = x.val;
-        move |v: f64| show(&Value::from(v), &c.res.cols[val], c.opts.fmt(&c.res.cols[val]))
-    };
-    let mut titles: Vec<String> = x.rows.iter().map(|&i| cols[i].label.clone()).collect();
-    titles.extend(x.heads[..m].iter().map(|h| named(&h.0, x.col)));
-    titles.extend(total.then(|| "Total".to_string()));
-    // Nama yang sama dengan baris di atasnya tidak ditulis lagi, kecuali di kolom nama yang terakhir.
-    let text = |r: usize, k: usize| -> String {
-        let l = &x.lines[r];
-        if k < side {
-            let same = k + 1 < side && r > 0 && x.lines[r - 1].keys[..=k] == l.keys[..=k];
-            if same { String::new() } else { named(&l.keys[k], x.rows[k]) }
-        } else if k < side + m {
-            l.cells.get(&(k - side)).copied().flatten().map_or(NONE.into(), &told)
+/// Isi tabel silang yang siap ditulis, dan lebar kolomnya di tempat selebar w.
+struct Weave {
+    x: Cross,
+    heat: bool,
+    /// Banyaknya kolom nama di kiri, baris, dan kolom nilai yang tampil.
+    side: usize,
+    n: usize,
+    m: usize,
+    titles: Vec<String>,
+    texts: Vec<Vec<String>>,
+    /// Baris jumlah. Kosong kalau nilainya tidak boleh dijumlahkan.
+    foot: Vec<String>,
+    size: Vec<f64>,
+}
+impl Weave {
+    fn new(c: &Rc<Chart>, w: f64) -> Weave {
+        let x = Cross::new(c);
+        let cols = &c.res.cols;
+        let total = c.viz["totals"].as_bool().unwrap_or(additive(&c.ask, cols, x.val));
+        let (heat, side) = (c.on("heat", true) && x.hi > x.lo, x.rows.len());
+        let (n, m) = (x.lines.len().min(MOST_ROWS), x.heads.len().min(MOST_COLS));
+        let named = |v: &Value, i: usize| if v.is_null() { "(empty)".into() } else { show(v, &cols[i], &Fmt::default()) };
+        let told = |v: f64| show(&Value::from(v), &cols[x.val], c.opts.fmt(&cols[x.val]));
+        let mut titles: Vec<String> = x.rows.iter().map(|&i| cols[i].label.clone()).collect();
+        titles.extend(x.heads[..m].iter().map(|h| named(&h.0, x.col)));
+        titles.extend(total.then(|| "Total".to_string()));
+        // Nama yang sama dengan baris di atasnya tidak ditulis lagi, kecuali di kolom nama yang terakhir.
+        let text = |r: usize, k: usize| -> String {
+            let l = &x.lines[r];
+            if k < side {
+                let same = k + 1 < side && r > 0 && x.lines[r - 1].keys[..=k] == l.keys[..=k];
+                if same { String::new() } else { named(&l.keys[k], x.rows[k]) }
+            } else if k < side + m {
+                l.cells.get(&(k - side)).copied().flatten().map_or(NONE.into(), told)
+            } else {
+                told(l.sum)
+            }
+        };
+        let texts: Vec<Vec<String>> = (0..titles.len()).map(|k| (0..n).map(|r| text(r, k)).collect()).collect();
+        let all: f64 = x.lines.iter().map(|l| l.sum).sum();
+        let foot: Vec<String> = if total && x.lines.len() > 1 {
+            (0..titles.len()).map(|k| if k == 0 { "Total".into() } else if k < side { String::new() } else if k < side + m { told(x.heads[k - side].1) } else { told(all) }).collect()
         } else {
-            told(l.sum)
+            Vec::new()
+        };
+        let mut made = Weave { x, heat, side, n, m, titles, texts, foot, size: Vec::new() };
+        let fit: Vec<f64> = made.titles.iter().enumerate().map(|(k, t)| {
+            let long = made.texts[k].iter().take(200).map(|t| wide(t, made.weight(k), 13.0)).fold(wide(t, 650, 12.5), f64::max);
+            long.max(made.foot.get(k).map_or(0.0, |t| wide(t, 650, 13.0))) + 24.0
+        }).collect();
+        made.size = fill(&fit, w);
+        made
+    }
+    fn weight(&self, k: usize) -> u16 {
+        if k < self.side { 600 } else if k < self.side + self.m { 450 } else { 650 }
+    }
+    /// Latar dan warna tulisan sebuah nilai.
+    fn wash(&self, r: usize, k: usize) -> (Option<AdaptiveColor>, AdaptiveColor) {
+        if k < self.side || k >= self.side + self.m {
+            return (None, INK);
         }
-    };
-    let texts: Vec<Vec<String>> = (0..titles.len()).map(|k| (0..n).map(|r| text(r, k)).collect()).collect();
-    let all: f64 = x.lines.iter().map(|l| l.sum).sum();
-    let foot: Vec<String> = (0..titles.len()).map(|k| if k == 0 { "Total".into() } else if k < side { String::new() } else if k < side + m { told(x.heads[k - side].1) } else { told(all) }).collect();
-    let show_foot = total && x.lines.len() > 1;
-    let fit: Vec<f64> = titles.iter().enumerate().map(|(k, t)| {
-        let weight = if k < side { 600 } else if k < side + m { 450 } else { 650 };
-        let long = texts[k].iter().take(200).map(|t| wide(t, weight, 13.0)).fold(wide(t, 650, 12.5), f64::max);
-        long.max(if show_foot { wide(&foot[k], 650, 13.0) } else { 0.0 }) + 24.0
-    }).collect();
-    let size: Vec<f64> = fill(&fit, w);
-    let align: Vec<bool> = (0..titles.len()).map(|k| k >= side).collect();
+        let Some(v) = self.x.lines[r].cells.get(&(k - self.side)).copied().flatten() else { return (None, INK3) };
+        let a = (0.04 + (v - self.x.lo) / (self.x.hi - self.x.lo) * 0.34) as f32;
+        (self.heat.then(|| fade(SERIES[0], a, a)), INK)
+    }
+    fn cut(&self) -> Option<String> {
+        let x = &self.x;
+        (x.heads.len() > MOST_COLS || x.lines.len() > MOST_ROWS).then(|| format!("Showing {} of {} rows and {} of {} columns.", num(self.n as f64, 0, 0), num(x.lines.len() as f64, 0, 0), num(self.m as f64, 0, 0), num(x.heads.len() as f64, 0, 0)))
+    }
+}
+
+/// Tabel silang. Jumlahnya hanya ditulis kalau nilainya memang boleh dijumlahkan.
+pub fn pivot(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, seen: Seen) -> View {
+    let t = Rc::new(Weave::new(c, w));
+    let (side, n, m) = (t.side, t.n, t.m);
+    let size = t.size.clone();
+    let align: Vec<bool> = (0..size.len()).map(|k| k >= side).collect();
+    seen.at.set((0.0, 0.0));
     let mut made = columns(&size, &align);
     for (k, col) in made.iter_mut().enumerate() {
         col.fixed = (k == 0).into();
         if k < side || k >= side + m {
-            let weight = if k < side { 600 } else { 650 };
+            let weight = t.weight(k);
             col.cell_class = Some("p-0".into());
             col.render_cell = Some(Renderer::new(move |at: &DataTableCell| cell(say(at.text.clone(), weight, 13.0, 33.5).text_color(INK), (k == 0).then_some(TILE), k >= side)));
-        } else if heat || x.lines[..n].iter().any(|l| l.cells.get(&(k - side)).copied().flatten().is_none()) {
-            let x = x.clone();
+        } else if t.heat || t.x.lines[..n].iter().any(|l| l.cells.get(&(k - side)).copied().flatten().is_none()) {
+            let t = t.clone();
             col.cell_class = Some("p-0".into());
             col.render_cell = Some(Renderer::new(move |at: &DataTableCell| {
-                let v = x.lines[at.row as usize].cells.get(&(k - side)).copied().flatten();
-                let wash = v.filter(|_| heat).map(|v| {
-                    let a = (0.04 + (v - x.lo) / (x.hi - x.lo) * 0.34) as f32;
-                    fade(SERIES[0], a, a)
-                });
-                cell(say(at.text.clone(), 450, 13.0, 33.5).text_color(if v.is_some() { INK } else { INK3 }), wash, true)
+                let (bg, ink) = t.wash(at.row as usize, k);
+                cell(say(at.text.clone(), 450, 13.0, 33.5).text_color(ink), bg, true)
             }));
         }
     }
-    let data = texts.iter().enumerate().fold(DataTableRows::new(n), |d, (k, t)| d.texts(&k.to_string(), t.clone()));
-    let (head, foot_h) = (33.75, if show_foot { TALL } else { 0.0 });
-    let cut = x.heads.len() > MOST_COLS || x.lines.len() > MOST_ROWS;
-    let body = (head + n as f64 * TALL).min(h - foot_h - if cut { 40.0 } else { 0.0 }).max(head);
-    let slid = signal(0.0_f64);
+    let data = t.texts.iter().enumerate().fold(DataTableRows::new(n), |d, (k, t)| d.texts(&k.to_string(), t.clone()));
+    let (cut, show_foot) = (t.cut(), !t.foot.is_empty());
+    let foot_h = if show_foot { TALL } else { 0.0 };
+    let body = (TOP + n as f64 * TALL).min(h - foot_h - if cut.is_some() { 40.0 } else { 0.0 }).max(TOP);
     let across: f64 = size.iter().sum();
-    let bottom = move || {
+    let bottom = |t: &Weave| {
         let one = |t: &str, k: usize| view().w(p(size[k])).h(p(TALL - 1.0)).flex_none().bg(TILE).child(cell(say(t.to_string(), 650, 13.0, 33.5).text_color(INK), None, k >= side));
         view().w(p(w)).h(p(TALL)).flex_none().border_t(p(1.0)).border_color(LINE).bg(TILE).overflow_hidden()
-            .child(row().absolute().top(p(0.0)).left(move || p(-slid.get())).w(p(across)).children(foot.iter().enumerate().map(|(k, t)| one(t, k))))
-            .child(view().absolute().top(p(0.0)).left(p(0.0)).child(one(&foot[0], 0)))
+            .child(row().absolute().top(p(0.0)).left(move || p(-seen.at.get().0)).w(p(across)).children(t.foot.iter().enumerate().map(|(k, t)| one(t, k))))
+            .child(view().absolute().top(p(0.0)).left(p(0.0)).child(one(&t.foot[0], 0)))
     };
+    let low = show_foot.then(|| bottom(&t));
     let spot = Rc::new(Cell::new((0.0, 0.0)));
-    let (x2, at) = (x.clone(), spot.clone());
+    let (t2, at) = (t.clone(), spot.clone());
     let press = click.map(|click| move |e: &DataTablePress| {
+        let x2 = &t2.x;
         let (Some(l), Some(k)) = (x2.lines.get(e.row as usize), e.column.map(|k| k as usize)) else { return };
         let Some(&(ref head, _)) = k.checked_sub(side).and_then(|k| x2.heads.get(k)).filter(|_| k < side + m) else { return };
         let Some(v) = l.cells.get(&(k - side)) else { return };
@@ -462,17 +544,125 @@ pub fn pivot(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> 
     });
     follow(view(), spot).w(p(w)).h(p(h))
         .child(
-            bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(body)).flex_none().row_height(p(TALL)).header_height(Some(p(head))).font_size(p(13.0)).styles(styles(13.0, 33.5)).columns(made).data(data)
-                .render_header_cell(move |at: &DataTableHeaderCell| cell(say(titles[at.column as usize].clone(), 650, 12.5, 32.75).text_color(INK), Some(TILE), at.column as usize >= side).pb(p(3.0)))
-                .on_scroll(move |e: &DataTableEvent| {
-                    if let DataTableEvent::Scroll(at, ..) = e {
-                        slid.set(at.x.0 as f64);
-                        sh.hint.set(None);
-                    }
-                }),
+            bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(body)).flex_none().row_height(p(TALL)).header_height(Some(p(TOP))).font_size(p(13.0)).styles(styles(13.0, 33.5)).columns(made).data(data)
+                .render_header_cell(move |at: &DataTableHeaderCell| cell(say(t.titles[at.column as usize].clone(), 650, 12.5, 32.75).text_color(INK), Some(TILE), at.column as usize >= side).pb(p(3.0)))
+                .on_scroll(move |e: &DataTableEvent| scrolled(sh, seen, e)),
         )
-        .when(show_foot, |v| v.child(bottom()))
-        .when(cut, |v| v.child(say(format!("Showing {} of {} rows and {} of {} columns.", num(n as f64, 0, 0), num(x.lines.len() as f64, 0, 0), num(m as f64, 0, 0), num(x.heads.len() as f64, 0, 0)), 450, 13.0, 19.5).text_color(INK2).px(p(12.0)).py(p(10.0))))
+        .when_some(low, |v, b| v.child(b))
+        .when_some(cut, |v, t| v.child(say(t, 450, 13.0, 19.5).text_color(INK2).px(p(12.0)).py(p(10.0))))
+}
+
+// Tabel sebagai gambar
+
+/// Baris atau kolom yang tampil utuh di tempat sepanjang `room`, kalau gulirannya sudah sejauh `at`. ends: letak ujung tiap bagian.
+/// Yang terpotong tidak ikut, karena "Rp 22" yang sebenarnya "Rp 22,500" bisa salah dibaca. slack: jarak tepi yang boleh terpotong.
+fn whole(ends: impl Iterator<Item = f64>, at: f64, room: f64, slack: f64) -> std::ops::Range<usize> {
+    let (mut from, mut to, mut left) = (None, 0, 0.0);
+    for (i, end) in ends.enumerate() {
+        if left >= at - slack && from.is_none() {
+            from = Some(i);
+        }
+        if end <= at + room + slack {
+            to = i + 1;
+        }
+        left = end;
+    }
+    let from = from.unwrap_or(0);
+    from..to.max(from)
+}
+fn ends(size: &[f64]) -> impl Iterator<Item = f64> {
+    size.iter().scan(0.0, |at, w| {
+        *at += w;
+        Some(*at)
+    })
+}
+/// first: hasilnya sendiri sudah dipotong, jadi `all` bukan seluruh datanya.
+fn range(what: &std::ops::Range<usize>, all: usize, first: bool) -> Option<String> {
+    let one = |n: usize| num(n as f64, 0, 0);
+    (!what.is_empty() && what.len() < all).then(|| format!("Rows {} of {}{}", if what.len() == 1 { one(what.end) } else { format!("{}\u{2013}{}", one(what.start + 1), one(what.end)) }, if first { "the first " } else { "" }, one(all)))
+}
+/// Satu sel. x dan w: letak dan lebar selnya.
+fn write(g: &mut Sketch, f: &Face, (x, w): (f64, f64), (y, h): (f64, f64), size: f64, right: bool) {
+    if let Some(bg) = f.bg {
+        g.rect(x, y, w, h, 0.0, bg);
+    }
+    let sign = if f.sign.is_empty() { 0.0 } else { 14.0 };
+    let t = clip(&f.text, w - 24.0 - sign, f.weight, size);
+    let (at, side) = if right { (x + w - 12.0, Side::Right) } else { (x + 12.0, Side::Left) };
+    g.text(&t, at, base(y, h, size), f.weight, size, f.ink, side);
+    if sign > 0.0 {
+        g.mark(f.sign, at - wide(&t, f.weight, size) - sign, y + h / 2.0 - 6.0, 12.0, 2.6, f.ink);
+    }
+}
+fn plain(text: &str, weight: u16, ink: AdaptiveColor) -> Face {
+    Face { text: text.into(), weight, ink, bg: None, sign: "" }
+}
+
+/// Bagian tabel yang sedang tampil, sebagai gambar. card: di dalam kartu, jadi garisnya sampai ke tepi kartunya.
+pub fn sheet(c: &Rc<Chart>, w: f64, h: f64, seen: Seen, card: bool) -> Shot {
+    let (Plan { vis, titles, rules, size, right }, res, (x, y)) = (Plan::new(c, w), &c.res, seen.at.get_untracked());
+    let order = match seen.sort.get_untracked().filter(|o| o.0 < vis.len()) {
+        Some((k, desc)) => sorted(&res.rows, vis[k], desc, &res.cols[vis[k]]),
+        None => (0..res.rows.len()).collect(),
+    };
+    let cols = whole(ends(&size), x, w, 11.0);
+    let rows = whole((1..=order.len()).map(|n| n as f64 * ROW), y, h - HEAD, 6.0);
+    let across: f64 = if cols.len() < vis.len() && !card { size[cols.clone()].iter().sum() } else { w };
+    let mut g = Sketch::default();
+    let mut at = 0.0;
+    for k in cols.clone() {
+        write(&mut g, &plain(&titles[k], 650, INK), (at, size[k]), (0.0, HEAD - 1.0), 12.5, right[k]);
+        for (n, r) in rows.clone().enumerate() {
+            write(&mut g, &face(c, vis[k], &res.rows[order[r]][vis[k]], &rules[k]), (at, size[k]), (HEAD + n as f64 * ROW, ROW - 1.0), 12.5, right[k]);
+        }
+        at += size[k];
+    }
+    g.rect(0.0, HEAD - 1.0, across, 1.0, 0.0, LINE);
+    for n in 1..=rows.len() {
+        g.rect(0.0, HEAD + n as f64 * ROW - 1.0, across, 1.0, 0.0, LINE2);
+    }
+    let mut tall = HEAD + rows.len() as f64 * ROW;
+    if order.is_empty() {
+        tall += 88.0;
+        g.text("No matching rows.", across / 2.0, base(HEAD + 34.0, 19.5, 13.0), 450, 13.0, INK2, Side::Middle);
+    }
+    let some = (cols.len() < vis.len()).then(|| format!("{} of {} columns", num(cols.len() as f64, 0, 0), num(vis.len() as f64, 0, 0)));
+    Shot { sketch: g, w: across, h: tall, foot: range(&rows, order.len(), res.truncated).into_iter().chain(some).collect::<Vec<_>>().join("  \u{b7}  ") }
+}
+/// Bagian tabel silang yang sedang tampil. Kolom pertama dan baris jumlahnya selalu ikut.
+pub fn woven(c: &Rc<Chart>, w: f64, h: f64, seen: Seen, card: bool) -> Shot {
+    let (t, (x, y)) = (Weave::new(c, w), seen.at.get_untracked());
+    let foot_h = if t.foot.is_empty() { 0.0 } else { TALL };
+    let first = t.size[0];
+    // Kolom pertama menutupi kolom lain yang tergulir ke bawahnya.
+    let cols: Vec<usize> = std::iter::once(0).chain(whole(ends(&t.size[1..]), x, w - first, 11.0).map(|k| k + 1)).collect();
+    let rows = whole((1..=t.n).map(|n| n as f64 * TALL), y, h - TOP - foot_h, 6.0);
+    let across: f64 = if cols.len() < t.size.len() && !card { cols.iter().map(|&k| t.size[k]).sum() } else { w };
+    let low = TOP + rows.len() as f64 * TALL;
+    let mut g = Sketch::default();
+    let mut at = 0.0;
+    for k in cols.iter().copied() {
+        let (spot, right) = ((at, t.size[k]), k >= t.side);
+        write(&mut g, &plain(&t.titles[k], 650, INK), spot, (0.0, TOP - 1.0), 12.5, right);
+        for (n, r) in rows.clone().enumerate() {
+            let (bg, ink) = t.wash(r, k);
+            // Nama yang dikosongkan karena sama dengan baris di atasnya ditulis lagi di baris paling atas gambar.
+            let named = n == 0 && t.texts[k][r].is_empty();
+            let text = if named { t.texts[k][..r].iter().rev().find(|s| !s.is_empty()).cloned().unwrap_or_default() } else { t.texts[k][r].clone() };
+            write(&mut g, &Face { text, weight: t.weight(k), ink, bg, sign: "" }, spot, (TOP + n as f64 * TALL, TALL - 1.0), 13.0, right);
+        }
+        if let Some(sum) = t.foot.get(k) {
+            write(&mut g, &plain(sum, 650, INK), spot, (low, TALL), 13.0, right);
+        }
+        at += t.size[k];
+    }
+    g.rect(0.0, TOP - 1.0, across, 1.0, 0.0, LINE);
+    for n in 1..=rows.len() {
+        g.rect(0.0, TOP + n as f64 * TALL - 1.0, across, 1.0, 0.0, if n == rows.len() && foot_h > 0.0 { LINE } else { LINE2 });
+    }
+    let (n, m) = (t.x.heads.len() + t.size.len() - t.m, t.x.lines.len());
+    let some = (cols.len() < n).then(|| format!("{} of {} columns", num(cols.len() as f64, 0, 0), num(n as f64, 0, 0)));
+    Shot { sketch: g, w: across, h: low + foot_h, foot: range(&rows, m, c.res.truncated).into_iter().chain(some).collect::<Vec<_>>().join("  \u{b7}  ") }
 }
 
 #[cfg(test)]
@@ -517,5 +707,17 @@ mod tests {
         assert_eq!((x.lo, x.hi), (1.0, 4.0));
         assert_eq!(fill(&[100.0, 50.0], 300.0), [200.0, 100.0]);
         assert_eq!(fill(&[100.0, 50.0], 120.0), [100.0, 50.0]);
+    }
+
+    #[test]
+    fn a_picture_only_keeps_whole_rows_and_columns() {
+        let rows = |at, room| whole((1..=10).map(|n| n as f64 * 34.0), at, room, 6.0);
+        assert_eq!([rows(0.0, 110.0), rows(20.0, 108.0), rows(34.0, 102.0), rows(300.0, 40.0)], [0..3, 1..3, 1..4, 9..10]);
+        assert_eq!(whole(ends(&[100.0, 80.0, 300.0]), 0.0, 200.0, 11.0), 0..2);
+        // Ruang yang terlalu sempit tidak membuat hitungannya terbalik.
+        assert_eq!(rows(20.0, 10.0).len(), 0);
+        assert_eq!(range(&(0..20), 2000, true).unwrap(), "Rows 1\u{2013}20 of the first 2,000");
+        assert_eq!(range(&(4..5), 9, false).unwrap(), "Rows 5 of 9");
+        assert_eq!(range(&(0..9), 9, false), None);
     }
 }

@@ -1,0 +1,184 @@
+//! Membuka jendelanya, menunggu sampai ditutup, dan mengatur besar isinya.
+//! `run_app` milik nsh tidak dipakai, karena besar isinya hanya bisa diganti lewat `AppView`, yang tidak diberikannya.
+use crate::platform::{AppOptions, AppView, Root};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Tingkat perbesaran, sama dengan di jendela web.
+const ZOOMS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+/// Besar isi yang sekarang, dan berkas tempat mengingatnya.
+static NOW: Mutex<(f32, Option<PathBuf>)> = Mutex::new((1.0, None));
+
+/// by: 1 membesar, -1 mengecil, 0 kembali ke ukuran semula.
+fn step(now: f32, by: i32) -> f32 {
+    match by {
+        0 => 1.0,
+        1 => ZOOMS.into_iter().find(|z| *z > now + 0.001).unwrap_or(2.0),
+        _ => ZOOMS.into_iter().rev().find(|z| *z < now - 0.001).unwrap_or(0.5),
+    }
+}
+pub fn zoom(by: i32) {
+    let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
+    let to = step(now.0, by);
+    if to == now.0 {
+        return;
+    }
+    now.0 = to;
+    if let Some(f) = &now.1 {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, to.to_string());
+    }
+    resize(to);
+}
+fn kept(file: &Path) -> f32 {
+    std::fs::read_to_string(file).ok().and_then(|t| t.trim().parse::<f32>().ok()).filter(|z| z.is_finite()).map_or(1.0, |z| z.clamp(0.5, 2.0))
+}
+
+/// Galat berarti jendelanya tidak sempat muncul.
+pub fn run(root: Root, mut options: AppOptions) -> Result<(), String> {
+    let file = options.data_dir.as_ref().map(|d| d.join("zoom"));
+    let zoom = file.as_deref().map_or(1.0, kept);
+    *NOW.lock().unwrap_or_else(|e| e.into_inner()) = (zoom, file);
+    options.notifications = true;
+    stay(move || {
+        let view = open(options)?;
+        view.set_ui_scale(zoom);
+        view.load(root.into());
+        Ok(view)
+    })
+}
+
+#[cfg(windows)]
+pub use win::*;
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use crate::Order;
+    use crate::platform::windows::Win32::Foundation::{LPARAM, WPARAM};
+    use crate::platform::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    use crate::platform::windows::Win32::System::Threading::GetCurrentThreadId;
+    use crate::platform::windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    use crate::platform::windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_APP, WM_KEYDOWN};
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    const F11: usize = 0x7A;
+    /// Utas yang memegang jendelanya. Hanya dia yang boleh mengubah besar isinya.
+    static THREAD: AtomicU32 = AtomicU32::new(0);
+
+    pub use nsh_core::element::desktop::quit as close;
+
+    pub(super) fn resize(to: f32) {
+        // SAFETY: hanya mengirim angka ke antrean utas kita sendiri. Kalau utasnya sudah selesai, pesannya ditolak.
+        let _ = unsafe { PostThreadMessageW(THREAD.load(Ordering::Relaxed), WM_APP, WPARAM(to.to_bits() as usize), LPARAM(0)) };
+    }
+    pub(super) fn open(options: AppOptions) -> Result<Rc<AppView>, String> {
+        AppView::new(None, options).map_err(|e| e.message())
+    }
+    /// Jendelanya punya utas sendiri, karena menggambar susunan yang dalam butuh tumpukan yang besar.
+    pub(super) fn stay(make: impl FnOnce() -> Result<Rc<AppView>, String>) -> Result<(), String> {
+        struct Move<T>(T);
+        // SAFETY: isinya pindah utuh ke utas jendela. Utas ini hanya menunggu dan tidak menyentuhnya lagi.
+        unsafe impl<T> Send for Move<T> {}
+        std::thread::scope(|s| {
+            let make = Move(make);
+            let run = move || {
+                let all = make;
+                turn(all.0)
+            };
+            let ui = std::thread::Builder::new().name("window".into()).stack_size(8 << 20).spawn_scoped(s, run).map_err(|e| e.to_string())?;
+            ui.join().unwrap_or_else(|_| Err("the window stopped unexpectedly".into()))
+        })
+    }
+    fn turn(make: impl FnOnce() -> Result<Rc<AppView>, String>) -> Result<(), String> {
+        // SAFETY: persiapan sebelum ada jendela: ketajaman per layar, dan OLE untuk papan klip serta berkas yang diseret.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = OleInitialize(None);
+        }
+        THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+        let view = make()?;
+        let mut m = MSG::default();
+        // SAFETY: putaran pesan yang biasa. Berakhir setelah jendela terakhir ditutup.
+        while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
+            if m.hwnd.is_invalid() && m.message == WM_APP {
+                view.set_ui_scale(f32::from_bits(m.wParam.0 as u32));
+                continue;
+            }
+            // Bit 30: tombolnya sudah tertekan sejak tadi.
+            if m.message == WM_KEYDOWN && m.wParam.0 == F11 && m.lParam.0 & (1 << 30) == 0 {
+                crate::tell(Order::Full);
+            }
+            unsafe {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        view.stop();
+        drop(view);
+        // SAFETY: pasangan OleInitialize di atas.
+        unsafe { OleUninitialize() };
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use lin::*;
+/// Di Linux jendela ini hanya dibuka saat mengembangkannya.
+#[cfg(target_os = "linux")]
+mod lin {
+    use super::*;
+    use gtk::glib;
+    use gtk::prelude::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    thread_local! { static VIEW: RefCell<Option<(Rc<AppView>, glib::MainLoop)>> = const { RefCell::new(None) }; }
+    fn with(f: impl FnOnce(&AppView, &glib::MainLoop) + Send + 'static) {
+        glib::MainContext::default().invoke(move || VIEW.with(|v| if let Some((view, end)) = &*v.borrow() {
+            f(view, end)
+        }));
+    }
+    pub fn close() {
+        with(|_, end| end.quit());
+    }
+    pub(super) fn resize(to: f32) {
+        with(move |view, _| view.set_ui_scale(to));
+    }
+    pub(super) fn open(options: AppOptions) -> Result<Rc<AppView>, String> {
+        gtk::init().map_err(|e| e.to_string())?;
+        Ok(AppView::new(options))
+    }
+    pub(super) fn stay(make: impl FnOnce() -> Result<Rc<AppView>, String>) -> Result<(), String> {
+        let (view, end) = (make()?, glib::MainLoop::new(None, false));
+        VIEW.set(Some((view.clone(), end.clone())));
+        let done = end.clone();
+        gtk::Window::toplevels().connect_items_changed(move |all, _, _, _| if all.n_items() == 0 {
+            done.quit();
+        });
+        end.run();
+        VIEW.take();
+        view.stop();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_moves_in_steps_and_stops_at_the_ends() {
+        assert_eq!([step(1.0, 1), step(1.1, 1), step(1.25, -1), step(1.25, 0)], [1.1, 1.25, 1.1, 1.0]);
+        assert_eq!([step(2.0, 1), step(0.5, -1)], [2.0, 0.5]);
+        // Berkas yang rusak atau dari luar batas tidak membuat jendelanya tidak terbaca.
+        let f = std::env::temp_dir().join(format!("tilik-zoom-{}", std::process::id()));
+        let read = |t: &str| {
+            std::fs::write(&f, t).unwrap();
+            kept(&f)
+        };
+        assert_eq!([read("1.25"), read("90"), read("NaN"), read("?")], [1.25, 2.0, 1.0, 1.0]);
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(kept(&f), 1.0);
+    }
+}

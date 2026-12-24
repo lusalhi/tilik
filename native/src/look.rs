@@ -142,6 +142,15 @@ fn measure(text: &str, weight: u16, size: f64) -> f64 {
 fn measure(text: &str, _: u16, size: f64) -> f64 {
     text.chars().count() as f64 * size * 0.55
 }
+/// Lebar tulisan dengan huruf apa pun.
+#[cfg(not(test))]
+pub fn span(text: &str, font: &str) -> f64 {
+    measure_text(font, text).0 as f64
+}
+#[cfg(test)]
+pub fn span(text: &str, _: &str) -> f64 {
+    text.chars().count() as f64 * 7.0
+}
 pub fn font(weight: u16, size: f64) -> String {
     format!("{weight} {size:.2}px '{SANS}'")
 }

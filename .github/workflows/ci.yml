@@ -141,9 +141,9 @@ jobs:
         run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --foto jendela.png
 
       # Memorinya juga dicatat saat grafiknya tampil, bukan hanya di halaman depan.
-      - name: Open a dashboard
+      - name: Open a dashboard, copy it as an image and zoom in
         if: ${{ !cancelled() }}
-        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --papan --foto dashboard.png
+        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --papan --foto dashboard.png --salin salinan.png
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
@@ -151,6 +151,7 @@ jobs:
           name: Window on Windows
           path: |
             jendela.png
-            dashboard.png
+            dashboard*.png
+            salinan.png
           if-no-files-found: ignore
           retention-days: 14

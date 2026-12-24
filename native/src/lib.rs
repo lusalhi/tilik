@@ -13,6 +13,7 @@ mod find;
 mod folder;
 mod format;
 mod formula;
+mod frame;
 mod grid;
 mod home;
 mod hunt;
@@ -27,6 +28,7 @@ mod rows;
 mod rules;
 mod saves;
 mod settings;
+mod shot;
 mod sketch;
 mod source;
 mod sql;
@@ -54,24 +56,17 @@ pub enum Order {
     Focus,
     /// true gelap, false terang, None ikut sistem.
     Dark(Option<bool>),
+    /// Masuk atau keluar layar penuh.
+    Full,
     Exit,
 }
 
+pub use app::tell;
+
 /// Buka jendela yang tersambung ke mesin di port ini, lalu tunggu sampai ditutup. Harus dari utas utama.
 /// `dir`: tempat jendela menyimpan ukuran terakhirnya. Galat berarti jendelanya tidak sempat muncul.
-pub fn open(port: u16, dir: Option<std::path::PathBuf>, orders: std::sync::mpsc::Receiver<Order>) -> Result<(), String> {
+pub fn open(port: u16, dir: Option<std::path::PathBuf>) -> Result<(), String> {
     data::connect(port);
-    app::listen(orders);
     let root = platform::Root::of::<app::App>().font(SANS).font(MONO);
-    let options = platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() };
-    ended(platform::run_app(platform::AppSource::Rust(root), options))
-}
-#[cfg(target_os = "linux")]
-fn ended(code: impl std::fmt::Debug) -> Result<(), String> {
-    let code = format!("{code:?}");
-    if code.contains("ExitCode(0)") { Ok(()) } else { Err(format!("The window could not be opened ({code}).")) }
-}
-#[cfg(windows)]
-fn ended<T>(_: T) -> Result<(), String> {
-    Ok(())
+    frame::run(root, platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() })
 }

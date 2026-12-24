@@ -2378,6 +2378,7 @@ name = "tilik-native"
 version = "0.5.0"
 dependencies = [
  "chrono-tz",
+ "gtk4",
  "nsh-base",
  "nsh-core",
  "nsh-platform-linux",

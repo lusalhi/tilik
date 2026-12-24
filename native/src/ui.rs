@@ -27,6 +27,27 @@ fn drawn(name: &str, size: f64, fill: bool, thick: f64) -> Svg {
     svg(ImageSrc::svg_markup(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="{fill}" stroke="currentColor" stroke-width="{thick}" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#)))
         .w(p(size)).h(p(size)).flex_none()
 }
+/// Garis sebuah ikon di kotak 24 x 24, untuk digambar di dalam gambar lain.
+pub fn outline(name: &str) -> Vec<String> {
+    let shapes = ICONS.with(|m| m.get(name).cloned().unwrap_or_default());
+    shapes.split('<').filter_map(|t| {
+        let (kind, rest) = t.split_once(' ')?;
+        let text = |k: &str| rest.split_once(&format!("{k}=\"")).filter(|(before, _)| before.is_empty() || before.ends_with(' ')).and_then(|(_, r)| r.split_once('"')).map(|(v, _)| v);
+        let n = |k: &str| text(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        Some(match kind {
+            "path" => text("d")?.to_string(),
+            "line" => format!("M{} {}L{} {}", n("x1"), n("y1"), n("x2"), n("y2")),
+            "polyline" => format!("M{}", text("points")?),
+            "rect" => crate::sketch::round(n("x"), n("y"), n("width"), n("height"), [n("rx"); 4]),
+            "circle" => crate::sketch::circle(n("cx"), n("cy"), n("r")),
+            "ellipse" => {
+                let (x, y, a, b) = (n("cx"), n("cy"), n("rx"), n("ry"));
+                format!("M{} {y}A{a} {b} 0 1 1 {} {y}A{a} {b} 0 1 1 {} {y}Z", x - a, x + a, x - a)
+            }
+            _ => return None,
+        })
+    }).collect()
+}
 pub fn icon(name: &str, size: f64) -> Svg {
     drawn(name, size, false, 2.0)
 }
@@ -261,4 +282,22 @@ pub fn hints(at: Signal<Option<Hint>>) -> AnyElement {
             .children(tip.rows.iter().map(line))
             .when(!tip.foot.is_empty(), |v| v.child(say(tip.foot.clone(), 450, 12.5, 18.75).text_color(INK2).mt(p(5.0)))))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_can_be_drawn_in_a_picture() {
+        // Bentuk yang tidak dikenal akan hilang dari gambarnya, jadi jumlahnya harus sama.
+        ICONS.with(|all| {
+            assert!(all.len() > 50);
+            for (name, shapes) in all {
+                assert_eq!(outline(name).len(), shapes.matches('<').count(), "{name}: {shapes}");
+            }
+        });
+        assert_eq!(outline("plus"), ["M5 12h14", "M12 5v14"]);
+        assert!(outline("nothing").is_empty());
+    }
 }

@@ -154,6 +154,13 @@ fn told(s: &Slot, v: &Value) -> String {
         v => word(v),
     }
 }
+/// Variabel yang sedang terisi, dalam kata-kata.
+pub fn said(d: Desk) -> Vec<String> {
+    d.book.with(|b| d.vars_of().iter().filter_map(|(k, v)| {
+        let (s, v) = (slot(k, v, b.as_deref()), d.vars.with(|v| v.get(k).cloned()).unwrap_or_else(|| v["default"].clone()));
+        is_set(&v).then(|| format!("{}: {}", s.name, told(&s, &v)))
+    }).collect())
+}
 /// Baris isian semua variabel. Tidak ada kalau SQL-nya tidak memakai variabel.
 pub fn chips(d: Desk) -> AnyElement {
     let all = computed(move || d.book.with(|b| d.vars_of().iter().map(|(k, v)| slot(k, v, b.as_deref())).collect::<Vec<_>>()));
@@ -196,7 +203,7 @@ pub fn param(name: String, calm: bool, now: Memo<Value>, told: impl Fn(&Value) -
 pub fn fill(sh: Shell, col: Pick, was: Value, save: Rc<dyn Fn(Value)>) -> View {
     if col.is_time() { dates(sh, was, col.ty == "datetime", false, save) } else { editor(sh, col, was, save, None) }
 }
-fn is_set(v: &Value) -> bool {
+pub fn is_set(v: &Value) -> bool {
     filled(v) && !v.as_array().is_some_and(Vec::is_empty)
 }
 fn input_for(sh: Shell, s: &Slot, was: Value, save: Rc<dyn Fn(Value)>) -> View {

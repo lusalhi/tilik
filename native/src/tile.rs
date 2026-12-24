@@ -79,7 +79,7 @@ pub fn tile(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement
 }
 
 /// Bagian satu baris catatan: tulisannya, tandanya (b, i, c untuk kode, a untuk tautan), dan alamat tautannya.
-fn marks(line: &str) -> Vec<(char, String, String)> {
+pub fn marks(line: &str) -> Vec<(char, String, String)> {
     let (mut out, mut plain, mut rest) = (Vec::new(), String::new(), line);
     // Yang di antara dua tanda, dan sisa setelahnya.
     let between = |s: &str, a: &str, z: &str| {
@@ -283,7 +283,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                 .child(view().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
         }
     };
-    let hover = Hover::new(sh);
+    let hover = Hover::new(sh, c.seen);
     frame().on_mouse_enter(move |_: &MouseEvent| look.set(true)).on_mouse_leave(move |_: &MouseEvent| look.set(false)).child(dynamic(move || {
         let s = state.get();
         let (w, h) = size.get();
@@ -301,7 +301,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
             (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),
             (None, None) => loading(),
             // Tabel memakai seluruh lebar kartunya.
-            (Some(c), _) if flat => if c.opts.kind == "table" { table(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| jumps || groups), None) } else { pivot(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| jumps || drills)) },
+            (Some(c), _) if flat => if c.opts.kind == "table" { table(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| jumps || groups), None, hover.seen) } else { pivot(sh, c, w - 2.0, h - 45.0, Some(click.clone()).filter(|_| jumps || drills), hover.seen) },
             (Some(c), _) => plotted(c, w - 32.0, h - 56.0, hover),
         };
         view().size_full()
@@ -314,35 +314,53 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
 pub fn save(sh: Shell, ask: Value) {
     spawn(async move {
         match post::<Value>("/api/export/save", ask).await {
-            Ok(v) => {
-                let (text, id) = (format!("Saved to {}: {}", v["folder"].as_str().unwrap_or("Downloads"), v["name"].as_str().unwrap_or_default()), v["id"].clone());
-                sh.toast(text, false, Some(("Show in folder", Rc::new(move || {
-                    let id = id.clone();
-                    spawn(async move {
-                        if let Err(e) = post::<Value>("/api/export/reveal", json!({ "id": id })).await {
-                            sh.failed(&e);
-                        }
-                    });
-                }))));
-            }
+            Ok(v) => done(sh, "", &v),
             Err(e) => sh.failed(&e),
         }
     });
 }
 
+/// Beri tahu di mana berkasnya tersimpan. why: kalimat pembukanya.
+pub fn done(sh: Shell, why: &str, v: &Value) {
+    let (text, id) = (format!("{why}Saved to {}: {}", v["folder"].as_str().unwrap_or("Downloads"), v["name"].as_str().unwrap_or_default()), v["id"].clone());
+    sh.toast(text, false, Some(("Show in folder", Rc::new(move || {
+        let id = id.clone();
+        spawn(async move {
+            if let Err(e) = post::<Value>("/api/export/reveal", json!({ "id": id })).await {
+                sh.failed(&e);
+            }
+        });
+    }))));
+}
+
 /// Yang diklik, baris tabelnya kalau ada, dan letaknya di jendela.
 pub type Click = Rc<dyn Fn(&Dot, Option<&[Value]>, (f64, f64))>;
-/// Apa yang sedang ditunjuk di satu kartu, dan deret mana yang disembunyikan.
+/// Yang diatur langsung di atas sebuah hasil. Dipisah dari tampilannya, supaya gambar yang disalin sama dengan yang terlihat.
+#[derive(Clone, Copy)]
+pub struct Seen {
+    /// Deret yang disembunyikan.
+    pub off: Signal<Rc<Off>>,
+    /// Urutan tabel yang diklik di judul kolomnya.
+    pub sort: Signal<Option<(usize, bool)>>,
+    /// Sejauh apa isinya digulir: ke kanan dan ke bawah.
+    pub at: Signal<(f64, f64)>,
+}
+impl Seen {
+    pub fn new() -> Seen {
+        Seen { off: signal(Rc::new(Off::new())), sort: signal(None), at: signal((0.0, 0.0)) }
+    }
+}
+/// Apa yang sedang ditunjuk di satu kartu.
 #[derive(Clone, Copy)]
 pub struct Hover {
     sh: Shell,
     pub act: Signal<Option<Act>>,
-    off: Signal<Rc<Off>>,
+    pub seen: Seen,
     pub click: Signal<Option<Click>>,
 }
 impl Hover {
-    pub fn new(sh: Shell) -> Hover {
-        Hover { sh, act: signal(None), off: signal(Rc::new(Off::new())), click: signal_with(None, SignalEquals::Never) }
+    pub fn new(sh: Shell, seen: Seen) -> Hover {
+        Hover { sh, act: signal(None), seen, click: signal_with(None, SignalEquals::Never) }
     }
     fn over(&self, find: &Option<Find>, e: &MouseEvent) {
         let hit = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64));
@@ -361,7 +379,7 @@ impl Hover {
             click(dot, None, (e.page_position.x.0 as f64, e.page_position.y.0 as f64 + 4.0));
         }
         if let Some(key) = hit.toggle {
-            self.off.update(|o| {
+            self.seen.off.update(|o| {
                 let mut next: HashSet<String> = (**o).clone();
                 if !next.remove(&key) {
                     next.insert(key);
@@ -411,14 +429,18 @@ pub fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover) -> View {
     }
     let chart = c.clone();
     view().w(p(w)).h(p(h)).child(dynamic(move || {
-        let sheet = Rc::new(Sheet { chart: chart.clone(), w, h, off: on.off.get(), last: RefCell::default() });
+        let sheet = Rc::new(Sheet { chart: chart.clone(), w, h, off: on.seen.off.get(), last: RefCell::default() });
         let parts = sheet.at(None);
+        on.seen.at.set((0.0, 0.0));
         parts.iter().enumerate().map(|(i, part)| {
             let sheet = sheet.clone();
             let tall = part.tall.max(part.h);
             let area = on.area(part.find.clone(), w, tall, move |dark| sheet.at(on.act.get()).get(i).map_or(Painter::new(), |p| p.sketch.painter(dark)));
             let spot = view().absolute().left(p(0.0)).top(p(part.y)).w(p(w)).h(p(part.h));
-            if tall > part.h + 0.5 { spot.child(scroll().size_full().on_scroll(move |_: &ScrollEvent| on.leave()).child(area)) } else { spot.child(area) }
+            if tall > part.h + 0.5 { spot.child(scroll().size_full().on_scroll(move |e: &ScrollEvent| {
+                on.seen.at.set((0.0, e.offset.y.0 as f64));
+                on.leave();
+            }).child(area)) } else { spot.child(area) }
         }).collect::<Vec<View>>()
     }))
 }
