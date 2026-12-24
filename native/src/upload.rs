@@ -90,7 +90,7 @@ pub fn open(sh: Shell, file: Option<PathBuf>) {
                 match file_dialog().title("Choose a file").filter(FileFilter::new("Tables", TYPES)).open_file().await {
                     Ok(Some(f)) => read(f),
                     Ok(None) => {}
-                    Err(e) => bad.set(Some(Fail { message: "The file picker could not be opened. Drag the file here instead.".into(), detail: Some(e) })),
+                    Err(e) => bad.set(Some(Fail { message: "The file picker could not be opened. Drag the file here instead.".into(), detail: Some(e), code: 0 })),
                 }
             });
         };

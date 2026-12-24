@@ -13,9 +13,9 @@ use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::rc::Rc;
 
-/// Halaman web yang menampilkan isi satu tabel.
-pub fn browse(db: i64, table: i64) -> String {
-    crate::drill::ask_url(&json!({ "query": { "db": db, "source": { "table": table } } }), &Value::Null)
+/// Halaman yang menampilkan isi satu tabel.
+pub fn browse(db: i64, table: i64) -> Page {
+    Page::query(json!({ "query": { "db": db, "source": { "table": table } } }), Value::Null)
 }
 fn kind(s: &Source) -> &'static str {
     match s.kind.as_str() {
@@ -165,14 +165,14 @@ pub fn source(sh: Shell, id: i64) -> View {
             sh.menu_under(e, 34.0, 34.0, true, rows);
         }));
         let about = told([Some(kind(&s).to_string()), s.version.clone().filter(|v| !v.is_empty()), place(&s), s.synced_at.as_deref().map(|t| format!("read {}", ago(t)))]);
-        Some(view().child(title(&s.name, about, tools)).when(s.status == "error", |v| v.child(problem(&Fail { message: "This database can't be read yet.".into(), detail: s.error.clone() }, Some(Box::new(sync))))))
+        Some(view().child(title(&s.name, about, tools)).when(s.status == "error", |v| v.child(problem(&Fail { message: "This database can't be read yet.".into(), detail: s.error.clone(), code: 0 }, Some(Box::new(sync))))))
     });
     let one = move |t: &Table| {
         let (id, db, over) = (t.id, t.db_id, signal(false));
         let about = t.description.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| if t.kind == "view" { "View".into() } else { String::new() });
         row().opacity(if t.hidden { 0.6f32 } else { 1.0 })
             .child(row().flex_1().min_w(p(0.0)).gap(p(10.0)).py(p(13.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(t.label.clone())
-                .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.web(&browse(db, id)))
+                .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.go(browse(db, id)))
                 .child(say(t.label.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).whitespace_nowrap().flex_none())
                 .when_some(t.place().map(str::to_string), |v, s| v.child(say(s, 450, 12.5, 18.75).font_family(MONO).flex_none()))
                 .child(say(about, 450, 13.0, 19.5).text_color(INK2).truncate().flex_shrink(1.0)))
@@ -203,7 +203,7 @@ const SEMANTIC: [(&str, &str); 20] = [
     ("", "No special meaning"), ("pk", "Primary key"), ("fk", "Foreign key"), ("name", "Name"), ("category", "Category"), ("money", "Money"), ("quantity", "Quantity"), ("score", "Score/rating"), ("created_at", "Created time"), ("updated_at", "Updated time"),
     ("email", "Email"), ("url", "Link"), ("image", "Image address"), ("phone", "Phone number"), ("city", "City"), ("state", "Province"), ("country", "Country"), ("latitude", "Latitude"), ("longitude", "Longitude"), ("long_text", "Long text"),
 ];
-fn type_name(ty: &str) -> &'static str {
+pub fn type_name(ty: &str) -> &'static str {
     match ty {
         "int" => "Whole number",
         "float" => "Decimal",
@@ -282,7 +282,7 @@ fn save(sh: Shell, path: String, patch: Value) {
 fn detail(sh: Shell, d: &Detail, around: Signal<Rc<Vec<Table>>>) -> View {
     let (t, id, db) = (d.table.clone(), d.table.id, d.table.db_id);
     let (name, open, hidden) = (signal(t.label.clone()), signal(None::<i64>), signal(t.hidden));
-    let mut tools = vec![button(Kind::Soft, "sparkles", "Automatic summary").on_press(move || sh.go(Page::Summary(id))), button(Kind::Main, "table", "View contents").on_press(move || sh.web(&browse(db, id)))];
+    let mut tools = vec![button(Kind::Soft, "sparkles", "Automatic summary").on_press(move || sh.go(Page::Summary(id))), button(Kind::Main, "table", "View contents").on_press(move || sh.go(browse(db, id)))];
     if d.source.kind == "uploads" {
         let label = t.label.clone();
         let drop_it = move || sh.confirm(format!("Delete table \"{label}\"?"), "This uploaded table and its contents will be deleted from this computer. Questions that use it will stop working.", "Delete table", move || {

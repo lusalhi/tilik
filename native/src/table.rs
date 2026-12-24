@@ -20,6 +20,8 @@ use std::rc::Rc;
 
 const ROW: f64 = 34.0;
 const HEAD: f64 = 36.0;
+/// Lebar kolom pembuka baris.
+const LEAD: f64 = 30.0;
 const NONE: &str = "\u{2013}";
 
 fn right(c: &Col, f: &Fmt) -> bool {
@@ -150,8 +152,21 @@ fn shown(res: &Res, viz: &Value) -> Vec<usize> {
     at
 }
 
-/// Tabel biasa. Klik judul kolom mengurutkan hasilnya di layar.
-pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> View {
+/// Yang bisa dilakukan di tabel halaman pertanyaan: menu judul kolom, klik sel, buka barisnya, dan lebar kolomnya.
+pub struct Hooks {
+    pub head: Rc<dyn Fn(usize, (f64, f64))>,
+    /// Urutan sebuah kolom di pertanyaannya. true: dari yang terbesar.
+    pub sort: Rc<dyn Fn(usize) -> Option<bool>>,
+    pub cell: Rc<dyn Fn(usize, &[Value], (f64, f64))>,
+    pub open: Option<Rc<dyn Fn(&[Value])>>,
+    pub wide: Rc<dyn Fn(&str, f64)>,
+}
+
+/// Tabel biasa. Klik judul kolom mengurutkan hasilnya di layar, kecuali kalau ada kaitnya.
+pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hooks: Option<Hooks>) -> View {
+    let hooks = hooks.map(Rc::new);
+    // Kolom kecil di paling kiri untuk membuka satu baris.
+    let lead = hooks.as_ref().is_some_and(|h| h.open.is_some()) as usize;
     let (res, size) = (c.res.clone(), 12.5);
     let vis = shown(&res, &c.viz);
     let titles = c.viz["formats"].clone();
@@ -167,7 +182,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> 
         let cells = res.rows.iter().take(80).filter(|r| !r[i].is_null()).map(|r| wide(&show(&r[i], col, f).chars().take(80).collect::<String>(), weight, 13.0) + if col.role("change") { 42.0 } else { 28.0 });
         cells.fold(wide(&title(col), 650, 12.5) + 28.0, f64::max).clamp(64.0, 320.0).round()
     }).collect();
-    let wide_ = fill(&fit, w);
+    let wide_ = fill(&fit, w - lead as f64 * LEAD);
     let align: Vec<bool> = vis.iter().map(|&i| right(&res.cols[i], c.opts.fmt(&res.cols[i]))).collect();
     let mut cols = columns(&wide_, &align);
     let own: Signal<Option<(usize, bool)>> = signal(None);
@@ -220,6 +235,19 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> 
             }
         }));
     }
+    if hooks.is_some() {
+        for c in &mut cols {
+            (c.min_width, c.max_width) = (Some(p(48.0)), Some(p(1200.0)));
+        }
+    }
+    if lead > 0 {
+        let mut c = columns(&[LEAD], &[false]).remove(0);
+        c.key = "lead".into();
+        c.resizable = Some(false);
+        c.cell_class = Some("p-0".into());
+        c.render_cell = Some(Renderer::new(move |_: &DataTableCell| row().size_full().justify_center().text_color(INK3).cursor_pointer().hover(|s| s.text_color(LINK)).accessible(true).label("Open row").child(icon("expand", 13.0))));
+        cols.insert(0, c);
+    }
     let data = {
         let (chart, vis) = (c.clone(), vis.clone());
         move || order.with(|o| vis.iter().enumerate().fold(DataTableRows::new(o.len()), |d, (k, &i)| {
@@ -232,24 +260,50 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>) -> 
     let presses = heads.clone();
     let none = res.rows.is_empty();
     let (chart, spot) = (c.clone(), Rc::new(Cell::new((0.0, 0.0))));
-    let at = spot.clone();
-    let press = click.map(|click| move |e: &DataTablePress| {
-        let (Some(&r), Some(&i)) = (order.with_untracked(|o| o.get(e.row as usize).copied()).as_ref(), e.column.and_then(|k| vis.get(k as usize))) else { return };
+    let (at, tip) = (spot.clone(), spot.clone());
+    let (sized, marks, on, heads_at) = (hooks.clone(), hooks.clone(), hooks.clone(), vis.clone());
+    let (names, sorts) = (vis.iter().map(|&i| res.cols[i].name.clone()).collect::<Vec<_>>(), vis.clone());
+    let hot = click.is_some() || hooks.is_some();
+    let press = hot.then_some(move |e: &DataTablePress| {
+        let (Some(r), Some(k)) = (order.with_untracked(|o| o.get(e.row as usize).copied()), e.column.map(|k| k as usize)) else { return };
         let (cols, row) = (&chart.res.cols, &chart.res.rows[r]);
+        if k < lead {
+            if let Some(open) = on.as_ref().and_then(|h| h.open.as_ref()) {
+                open(row);
+            }
+            return;
+        }
+        let Some(&i) = vis.get(k - lead) else { return };
+        if let Some(h) = &on {
+            return (h.cell)(i, row, at.get());
+        }
+        let Some(click) = &click else { return };
         let dims = (0..cols.len()).filter(|&i| cols[i].role("dim")).map(|i| (i, row[i].clone())).collect();
         click(&Dot { dims, metric: cols[i].role("metric").then(|| (i, number(&row[i]))) }, Some(row), at.get());
     });
     follow(view(), spot).w(p(w)).h(p(h)).child(
         bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(h)).row_height(p(ROW)).header_height(Some(p(HEAD))).font_size(p(size)).styles(styles(size, 33.0)).columns(cols).data(data)
+            .resizable_columns(hooks.is_some())
+            .on_column_resize(move |e: &DataTableEvent| {
+                let DataTableEvent::ColumnResize(key, w) = e else { return };
+                if let (Some(h), Some(name)) = (&sized, key.parse::<usize>().ok().and_then(|k| names.get(k))) {
+                    (h.wide)(name, w.0 as f64);
+                }
+            })
             .render_header_cell(move |at: &DataTableHeaderCell| {
-                let k = at.column as usize;
+                let Some(k) = (at.column as usize).checked_sub(lead) else { return row() };
                 let (t, right, _) = heads[k].clone();
+                let sort = marks.as_ref().map(|h| (h.sort)(sorts[k]));
                 row().size_full().px(p(12.0)).pb(p(1.0)).gap(p(6.0)).cursor_pointer().hover(|s| s.bg(WASH)).when(right, |v| v.justify_end())
                     .child(say(t, 650, 12.5, 34.0).truncate().flex_shrink(1.0))
-                    .child(dynamic(move || own.get().filter(|o| o.0 == k).map(|o| icon(if o.1 { "arrowDown" } else { "arrowUp" }, 12.0).text_color(INK3))))
+                    .child(dynamic(move || sort.unwrap_or_else(|| own.get().filter(|o| o.0 == k).map(|o| o.1)).map(|desc| icon(if desc { "arrowDown" } else { "arrowUp" }, 12.0).text_color(INK3))))
             })
             .on_column_press(move |e: &DataTableColumnPress| {
-                let (k, first) = (e.column as usize, presses[e.column as usize].2);
+                let Some(k) = (e.column as usize).checked_sub(lead) else { return };
+                if let Some(h) = &hooks {
+                    return (h.head)(heads_at[k], tip.get());
+                }
+                let first = presses[k].2;
                 own.update(|o| *o = match *o {
                     Some((at, desc)) if at == k => (desc == first).then_some((k, !desc)),
                     _ => Some((k, first)),

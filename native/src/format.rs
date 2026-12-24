@@ -9,23 +9,27 @@ pub struct Prefs {
     pub currency: String,
     pub sunday: bool,
     pub now: String,
+    /// Selisih jam di sini dengan UTC, dalam detik.
+    pub ahead: i64,
 }
 thread_local! {
-    static PREFS: RefCell<Prefs> = RefCell::new(Prefs { indonesian: false, currency: "Rp".into(), sunday: false, now: String::new() });
+    static PREFS: RefCell<Prefs> = RefCell::new(Prefs { indonesian: false, currency: "Rp".into(), sunday: false, now: String::new(), ahead: 0 });
 }
 pub fn prefs() -> Prefs {
     PREFS.with(|p| p.borrow().clone())
 }
 pub fn set_prefs(now: &str, s: &Map<String, Value>) {
     let text = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-    PREFS.with(|p| *p.borrow_mut() = Prefs { indonesian: text("number_style") == "id", currency: text("currency"), sunday: text("week_start") == "sunday", now: now.into() });
+    // Dibulatkan ke seperempat jam, supaya jeda saat bertanya ke mesin tidak ikut terhitung.
+    let ahead = stamp(now).map_or(0, |t| ((t - utc()) as f64 / 900.0).round() as i64 * 900);
+    PREFS.with(|p| *p.borrow_mut() = Prefs { ahead, indonesian: text("number_style") == "id", currency: text("currency"), sunday: text("week_start") == "sunday", now: now.into() });
 }
 
 const NB: char = '\u{a0}';
 const MINUS: char = '\u{2212}';
 const DASH: char = '\u{2013}';
 pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+pub const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 /// Pilihan format sebuah kolom.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +57,35 @@ pub fn number(v: &Value) -> Option<f64> {
         Value::Bool(b) => Some(*b as u8 as f64),
         _ => None,
     }
+}
+
+/// Angka yang diketik. Ok(None): kosong. Err: bukan angka.
+pub fn read_num(s: &str) -> Result<Option<f64>, ()> {
+    let t: String = s.chars().filter(|c| !c.is_whitespace()).collect::<String>().replace(MINUS, "-");
+    if t.is_empty() {
+        return Ok(None);
+    }
+    // Gaya Indonesia: "50.000" itu lima puluh ribu, tapi "12.5" dan "0.125" pasti maksudnya desimal.
+    let grouped = || {
+        let mut parts = t.trim_start_matches('-').split('.');
+        let first = parts.next().unwrap_or_default();
+        let rest: Vec<&str> = parts.collect();
+        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+        (1..=3).contains(&first.len()) && digits(first) && !first.starts_with('0') && !rest.is_empty() && rest.iter().all(|r| r.len() == 3 && digits(r))
+    };
+    let plain = match prefs().indonesian {
+        true if t.contains(',') || grouped() => t.replace('.', "").replacen(',', ".", 1),
+        true => t.clone(),
+        false => t.replace(',', ""),
+    };
+    if !plain.bytes().all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) {
+        return Err(());
+    }
+    plain.parse().ok().filter(|n: &f64| n.is_finite()).map(Some).ok_or(())
+}
+/// Angka sebagai JSON, tanpa ".0" kalau bulat.
+pub fn json_num(n: f64) -> Value {
+    if n.fract() == 0.0 && n.abs() < 9e15 { Value::from(n as i64) } else { Value::from(n) }
 }
 
 /// Bulatkan ke sejumlah desimal. Yang tepat di tengah dibulatkan menjauhi nol.
@@ -376,10 +409,16 @@ pub fn grew_mark(d: f64) -> &'static str {
 pub fn count(n: i64, word: &str) -> String {
     format!("{} {word}{}", num(n as f64, 0, 0), if n == 1 { "" } else { "s" })
 }
+fn utc() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+/// Jam UTC dari mesin sebagai tanggal dan jam di sini.
+pub fn when(at: &str) -> String {
+    stamp(at).map_or(String::new(), |t| date(&iso(t + prefs().ahead, true), Some("minute"), false))
+}
 /// Berapa lama yang lalu, dihitung dari jam UTC komputer ini.
-pub fn ago(utc: &str) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    let Some(s) = stamp(utc).map(|t| now - t) else { return String::new() };
+pub fn ago(at: &str) -> String {
+    let Some(s) = stamp(at).map(|t| utc() - t) else { return String::new() };
     let steps = [(31536000, "year"), (2592000, "month"), (604800, "week"), (86400, "day"), (3600, "hour"), (60, "minute")];
     steps.into_iter().find(|(n, _)| s >= *n).map_or("just now".into(), |(n, w)| count(s / n, w) + " ago")
 }

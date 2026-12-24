@@ -110,13 +110,17 @@ pub fn late(name: &'static str, value: &str, hold: &'static str, save: impl Fn(S
 }
 /// Beberapa pilihan pendek yang berjajar.
 pub fn seg<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn() -> T + Clone + 'static, all: Vec<(T, &'static str, &'static str)>, on: impl Fn(T) + Clone + 'static) -> View {
+    choices(name, now, all, on, false)
+}
+/// bare: hanya ikonnya. Tulisannya muncul saat ditunjuk.
+pub fn choices<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn() -> T + Clone + 'static, all: Vec<(T, &'static str, &'static str)>, on: impl Fn(T) + Clone + 'static, bare: bool) -> View {
     row().flex_none().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label(name).children(all.into_iter().map(move |(v, t, sign)| {
         let (now, on) = (now.clone(), on.clone());
         let me = v.clone();
         let is = computed(move || now() == me);
-        row().h(p(28.0)).px(p(10.0)).gap(p(6.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(t)
+        row().h(p(if bare { 22.0 } else { 28.0 })).px(p(if bare { 9.0 } else { 10.0 })).gap(p(6.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(t)
             .bg(move || if is.get() { LIFT } else { fade(WASH, 0.0, 0.0) }).text_color(move || if is.get() { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || on(v.clone()))
-            .when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).child(say(t, 600, 12.5, 18.75).whitespace_nowrap())
+            .when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).when(!bare, |b| b.child(say(t, 600, 12.5, 18.75).whitespace_nowrap())).when(bare, |b| b.tooltip(hint(t)))
     }))
 }
 pub fn switch(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
@@ -148,6 +152,21 @@ pub fn head2(t: &'static str) -> Text {
 pub fn line(text: Signal<String>, hold: &'static str, first: bool) -> Input {
     input().flex_1().h(p(34.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).text_color(INK).placeholder(hold).placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).auto_focus(first).auto_correct(false)
         .default_value(untracked(|| text.get())).on_change(move |t: &str| text.set(t.to_string()))
+}
+/// Isian satu baris yang isinya juga bisa diganti dari luar.
+pub fn bound(text: Signal<String>, hold: impl Into<String>, first: bool) -> Input {
+    line(text, "", first).placeholder(hold.into()).value(move || text.get())
+}
+/// Pilihan yang bisa dicentang.
+pub fn check(name: impl Into<String>, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
+    let (name, a, b, c, d) = (name.into(), on.clone(), on.clone(), on.clone(), on);
+    row().min_h(p(30.0)).px(p(9.0)).py(p(4.0)).gap(p(9.0)).rounded(p(6.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Checkbox).label(name.clone()).on_press(move || set(!untracked(&d)))
+        .child(row().w(p(15.0)).h(p(15.0)).flex_none().justify_center().rounded(p(3.0)).border(p(1.0)).border_color(move || if a() { ACTION } else { EDGE }).bg(move || if b() { ACTION } else { CARD }).child(when(move || c(), || icon("check", 11.0).text_color(ON_ACTION))))
+        .child(say(name, 450, 14.0, 21.0).flex_1())
+}
+/// Tombol yang menunggu isiannya lengkap terlihat pudar dan tidak menanggapi.
+pub fn wait(b: View, ok: impl Fn() -> bool + 'static) -> View {
+    b.opacity(move || if ok() { 1.0f32 } else { 0.5 })
 }
 /// Satu isian beserta namanya.
 pub fn field(name: &'static str, inside: impl IntoElement) -> View {

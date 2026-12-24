@@ -85,7 +85,7 @@ impl Frame {
 // Air terjun
 
 /// Warna naik dan turun. Kuncinya ikut tersimpan kalau pengguna menggantinya.
-const WAYS: [(&str, &str, usize); 2] = [("w:up", "Increase", 0), ("w:down", "Decrease", 1)];
+pub const WAYS: [(&str, &str, usize); 2] = [("w:up", "Increase", 0), ("w:down", "Decrease", 1)];
 
 /// Satu batang. i kosong berarti batang penuh di ujung. whole: batang penuh dari nol.
 #[derive(Clone, Copy, Debug, PartialEq)]

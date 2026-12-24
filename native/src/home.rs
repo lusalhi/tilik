@@ -88,7 +88,11 @@ pub fn home(sh: Shell) -> View {
         view().w(p(w)).self_center().pt(p(28.0)).pb(p(80.0))
             .child(say("What do you want to look at?", 700, 27.0, 33.75).letter_spacing(p(-0.54)).mt(p(10.0)).mb(p(18.0)))
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
-                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || if path == "/data" { sh.go(Page::Data) } else { sh.web(path) })
+                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
+                    "/data" => sh.go(Page::Data),
+                    "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
+                    _ => sh.web(path),
+                })
                     .child(icon(mark, 20.0).text_color(INK2).mb(p(9.0)))
                     .child(say(name, 650, 14.5, 21.75))
                     .child(say(note, 450, 13.0, 18.2).text_color(INK2))

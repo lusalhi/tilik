@@ -1,11 +1,12 @@
 //! Data dari mesin Tilik. Lewat API yang sama dengan antarmuka web, jadi keduanya selalu melihat hal yang sama.
 use nsh_core::prelude::blocking;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 static PORT: AtomicU16 = AtomicU16::new(0);
@@ -17,24 +18,40 @@ pub fn connect(port: u16) {
 pub struct Fail {
     pub message: String,
     pub detail: Option<String>,
+    /// Kode jawaban mesin. 0: tidak sampai dijawab.
+    pub code: u16,
 }
 impl Fail {
     fn new(message: &str, detail: impl ToString) -> Fail {
-        Fail { message: message.into(), detail: Some(detail.to_string()) }
+        Fail { message: message.into(), detail: Some(detail.to_string()), code: 0 }
+    }
+}
+
+/// Sambungan sebuah kueri yang boleh dihentikan. Mesin membatalkan kuerinya begitu sambungannya putus.
+#[derive(Clone, Default)]
+pub struct Wire(Arc<Mutex<Option<TcpStream>>>);
+impl Wire {
+    pub fn cut(&self) {
+        if let Some(s) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            _ = s.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
 /// Satu permintaan ke mesin di komputer ini. Dijalankan di utas lain supaya jendelanya tidak ikut menunggu.
-fn ask(method: &str, path: &str, body: Option<String>) -> Result<Vec<u8>, Fail> {
+fn ask(method: &str, path: &str, body: Option<String>, wire: Option<&Wire>) -> Result<Vec<u8>, Fail> {
     let body = body.unwrap_or_default();
-    speak(method, path, "application/json", body.len() as u64, &mut body.as_bytes())
+    speak(method, path, "application/json", body.len() as u64, &mut body.as_bytes(), wire)
 }
-fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read) -> Result<Vec<u8>, Fail> {
+fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<Vec<u8>, Fail> {
     let port = PORT.load(Ordering::Relaxed);
     let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(stopped)?;
     // Batas waktu kueri diatur mesin. Yang ini hanya menjaga agar jendelanya tidak menunggu selamanya.
     s.set_read_timeout(Some(Duration::from_secs(3700))).map_err(stopped)?;
+    if let Some(w) = wire {
+        *w.0.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
+    }
     let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
     let sent = s.write_all(head.as_bytes()).and_then(|_| std::io::copy(body, &mut s));
     let mut raw = Vec::new();
@@ -50,7 +67,7 @@ fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read) -
     }
     let v: Value = serde_json::from_slice(&body).unwrap_or_default();
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    Err(Fail { message: text("message").or_else(|| text("error")).unwrap_or_else(|| format!("The request failed ({code}).")), detail: text("detail") })
+    Err(Fail { message: text("message").or_else(|| text("error")).unwrap_or_else(|| format!("The request failed ({code}).")), detail: text("detail"), code })
 }
 
 /// Kode dan isi jawaban HTTP, termasuk yang dikirim sepotong-sepotong.
@@ -74,29 +91,33 @@ fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
     }
 }
 
-async fn call<T: DeserializeOwned + Send + 'static>(method: &'static str, path: String, body: Option<Value>) -> Result<T, Fail> {
+async fn call<T: DeserializeOwned + Send + 'static>(method: &'static str, path: String, body: Option<Value>, wire: Option<Wire>) -> Result<T, Fail> {
     let work = blocking(move || {
-        let raw = ask(method, &path, body.map(|b| b.to_string()))?;
+        let raw = ask(method, &path, body.map(|b| b.to_string()), wire.as_ref())?;
         serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
     });
     work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
 pub async fn get<T: DeserializeOwned + Send + 'static>(path: impl Into<String>) -> Result<T, Fail> {
-    call("GET", path.into(), None).await
+    call("GET", path.into(), None, None).await
 }
 pub async fn post<T: DeserializeOwned + Send + 'static>(path: impl Into<String>, body: Value) -> Result<T, Fail> {
-    call("POST", path.into(), Some(body)).await
+    call("POST", path.into(), Some(body), None).await
+}
+/// Jalankan kueri yang bisa dihentikan lewat sambungannya.
+pub async fn run_on(wire: &Wire, body: Value) -> Result<Res, Fail> {
+    call("POST", "/api/run".into(), Some(body), Some(wire.clone())).await
 }
 
 pub async fn put(path: impl Into<String>, body: Value) -> Result<Value, Fail> {
-    call("PUT", path.into(), Some(body)).await
+    call("PUT", path.into(), Some(body), None).await
 }
 /// Ganti pengaturan. Jawabannya keadaan yang baru.
 pub async fn set(body: Value) -> Result<Boot, Fail> {
-    call("PUT", "/api/settings".into(), Some(body)).await
+    call("PUT", "/api/settings".into(), Some(body), None).await
 }
 pub async fn del(path: impl Into<String>) -> Result<Value, Fail> {
-    call("DELETE", path.into(), None).await
+    call("DELETE", path.into(), None, None).await
 }
 /// Kirim satu berkas ke mesin. Isinya dialirkan, jadi berkas yang besar tidak dimuat ke memori jendela ini.
 pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
@@ -107,14 +128,14 @@ pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
         let open = std::fs::File::open(&file).map_err(bad)?;
         let info = open.metadata().map_err(bad)?;
         if !info.is_file() {
-            return Err(Fail { message: format!("\"{name}\" is a folder. Choose a file."), detail: None });
+            return Err(Fail { message: format!("\"{name}\" is a folder. Choose a file."), detail: None, code: 0 });
         }
         let size = info.len();
         let safe = name.replace('\\', "\\\\").replace('"', "%22").replace(['\r', '\n'], " ");
         let head = format!("--{MARK}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
         let tail = format!("\r\n--{MARK}--\r\n");
         let all = head.len() as u64 + size + tail.len() as u64;
-        let raw = speak("POST", "/api/upload", &format!("multipart/form-data; boundary={MARK}"), all, &mut head.as_bytes().chain(open.take(size)).chain(tail.as_bytes()))?;
+        let raw = speak("POST", "/api/upload", &format!("multipart/form-data; boundary={MARK}"), all, &mut head.as_bytes().chain(open.take(size)).chain(tail.as_bytes()), None)?;
         serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
     });
     work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
@@ -143,6 +164,10 @@ pub struct SheetCol {
     pub samples: Vec<Option<String>>,
     pub note: Option<String>,
 }
+/// Tulisan yang aman dipasang di alamat.
+pub fn escape(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
 /// Alamat satu halaman antarmuka web.
 pub fn address(path: &str) -> String {
     format!("http://localhost:{}{path}", PORT.load(Ordering::Relaxed))
@@ -169,13 +194,15 @@ pub struct Item {
     pub description: Option<String>,
     pub shape: Option<String>,
     pub folder_id: Option<i64>,
+    /// Database asal sebuah pertanyaan.
+    pub source_id: Option<i64>,
     pub updated_at: Option<String>,
     pub trashed_at: Option<String>,
     pub starred: bool,
     pub seen_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Col {
     pub name: String,
@@ -191,6 +218,14 @@ pub struct Col {
     pub r: Value,
 }
 impl Col {
+    /// Bentuk yang bisa disimpan mesin: isian yang kosong tidak ikut ditulis.
+    pub fn saved(&self) -> Value {
+        let mut v = serde_json::to_value(self).unwrap_or_default();
+        if let Some(o) = v.as_object_mut() {
+            o.retain(|_, x| !x.is_null());
+        }
+        v
+    }
     pub fn role(&self, r: &str) -> bool {
         self.role.as_deref() == Some(r)
     }
@@ -218,6 +253,8 @@ pub struct Res {
     /// Barisnya lebih banyak daripada yang dikirim.
     pub truncated: bool,
     pub limit: Option<i64>,
+    /// Lama kuerinya.
+    pub ms: Option<f64>,
 }
 
 /// Masa yang jadi pembanding.

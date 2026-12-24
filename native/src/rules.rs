@@ -1,6 +1,6 @@
 //! Aturan warna sel di tabel: syaratnya dan pencocokannya. Pasangannya di web: rules.js.
 use crate::data::Col;
-use crate::format::{Fmt, number, show};
+use crate::format::{Fmt, date, is_pct, num, number, show};
 use crate::look::*;
 use nsh_core::prelude::AdaptiveColor;
 use serde_json::Value;
@@ -17,14 +17,14 @@ pub fn tone(name: &str) -> Option<(AdaptiveColor, AdaptiveColor)> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
+pub enum Kind {
     Num,
     Time,
     Text,
     Bool,
 }
 /// Cara sebuah kolom dibandingkan. "Monday" dan sejenisnya dibaca sebagai tulisan yang tampil.
-fn kind(c: &Col) -> Kind {
+pub fn kind(c: &Col) -> Kind {
     match &c.bucket {
         Some(b) if b.contains("_of_") => Kind::Text,
         Some(_) => Kind::Time,
@@ -35,22 +35,47 @@ fn kind(c: &Col) -> Kind {
     }
 }
 
-/// Aturan yang isiannya belum lengkap, atau tidak cocok lagi dengan jenis kolomnya, tidak mewarnai apa-apa.
-pub fn ready(r: &Value, c: &Col) -> bool {
-    let (op, kind) = (r["op"].as_str().unwrap_or_default(), kind(c));
-    let known = op == "empty" || match kind {
-        Kind::Num => ["<", "<=", ">", ">=", "between", "="].contains(&op),
-        Kind::Time => ["before", "after", "between"].contains(&op),
-        Kind::Text => ["=", "!=", "contains"].contains(&op),
-        Kind::Bool => ["yes", "no"].contains(&op),
-    };
-    let given = |v: &Value| if kind == Kind::Num { v.is_number() } else { v.as_str().is_some_and(|s| !s.trim().is_empty()) };
-    let needs: &[&str] = match op {
+pub const TONES: [(&str, &str); 4] = [("bad", "Red"), ("warn", "Yellow"), ("good", "Green"), ("note", "Blue")];
+/// Syarat yang masuk akal untuk sebuah kolom.
+pub fn ops(k: Kind) -> &'static [(&'static str, &'static str)] {
+    match k {
+        Kind::Num => &[("<", "is less than"), ("<=", "is at most"), (">", "is greater than"), (">=", "is at least"), ("between", "is between"), ("=", "is exactly"), ("empty", "is empty")],
+        Kind::Time => &[("before", "is before"), ("after", "is after"), ("between", "is between"), ("empty", "is empty")],
+        Kind::Text => &[("=", "is"), ("!=", "is not"), ("contains", "contains"), ("empty", "is empty")],
+        Kind::Bool => &[("yes", "is Yes"), ("no", "is No"), ("empty", "is empty")],
+    }
+}
+/// Isian yang dibutuhkan sebuah syarat.
+pub fn needs(op: &str) -> &'static [&'static str] {
+    match op {
         "between" => &["a", "b"],
         "empty" | "yes" | "no" => &[],
         _ => &["a"],
+    }
+}
+/// Kalimat sebuah aturan, misalnya "Stock is less than 10".
+pub fn text(r: &Value, c: &Col, f: &Fmt, title: &str) -> String {
+    let (kind, op) = (kind(c), r["op"].as_str().unwrap_or_default());
+    let Some(word) = ops(kind).iter().find(|o| o.0 == op).map(|o| o.1) else { return title.into() };
+    let say = |v: &Value| match (kind, v) {
+        (Kind::Num, Value::Number(n)) => {
+            let n = n.as_f64().unwrap_or(0.0);
+            if is_pct(c, f) { num(n * 100.0, 0, 6) + "%" } else { num(n, 0, 6) }
+        }
+        (Kind::Time, Value::String(s)) if !s.trim().is_empty() => date(s, None, false),
+        (Kind::Text | Kind::Bool, Value::String(s)) if !s.trim().is_empty() => s.trim().into(),
+        _ => "\u{2026}".into(),
     };
-    known && tone(r["tone"].as_str().unwrap_or_default()).is_some() && needs.iter().all(|k| given(&r[*k]))
+    let args: Vec<String> = needs(op).iter().map(|k| say(&r[*k])).collect();
+    format!("{title} {word}{}{}", if args.is_empty() { "" } else { " " }, args.join(" and "))
+}
+
+/// Aturan yang isiannya belum lengkap, atau tidak cocok lagi dengan jenis kolomnya, tidak mewarnai apa-apa.
+pub fn ready(r: &Value, c: &Col) -> bool {
+    let (op, kind) = (r["op"].as_str().unwrap_or_default(), kind(c));
+    let known = ops(kind).iter().any(|o| o.0 == op);
+    let given = |v: &Value| if kind == Kind::Num { v.is_number() } else { v.as_str().is_some_and(|s| !s.trim().is_empty()) };
+    known && tone(r["tone"].as_str().unwrap_or_default()).is_some() && needs(op).iter().all(|k| given(&r[*k]))
 }
 
 /// Apakah isi sel memenuhi aturan. Aturannya harus sudah lolos `ready`.

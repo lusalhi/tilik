@@ -350,6 +350,16 @@ impl Streams {
     }
 }
 
+/// Warna yang baru dibagikan saat digambar, supaya ikut diingat dan bisa diganti.
+pub fn dyed(c: &Chart) -> Vec<(String, usize)> {
+    let named = |list: Vec<(String, Option<usize>)>| list.into_iter().filter_map(|(k, s)| Some((k, s?))).collect();
+    match (c.opts.kind.as_str(), &c.model) {
+        ("flow", _) if c.pick.x.is_some() && !c.res.rows.is_empty() => named(Streams::new(c).left.into_iter().map(|e| (e.keys[0].clone(), e.slot)).collect()),
+        ("share" | "pie", Some(m)) if !m.series.is_empty() => named(slices(c, m, if c.opts.kind == "pie" { 7 } else { 6 }).0.into_iter().filter(|p| !p.rest).map(|p| (key_of(&m.x.keys[p.i]), p.slot)).collect()),
+        _ => Vec::new(),
+    }
+}
+
 /// Bagian-bagian dari satu keseluruhan.
 struct Slice {
     name: String,

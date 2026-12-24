@@ -51,7 +51,7 @@ fn path(lib: &[Item], id: Option<i64>) -> Vec<Item> {
     out
 }
 /// Semua folder sebagai pilihan bertingkat. Folder tidak bisa dipindah ke dalam dirinya sendiri.
-fn places(lib: &[Item], skip: Option<i64>) -> Vec<(Option<i64>, String)> {
+pub fn places(lib: &[Item], skip: Option<i64>) -> Vec<(Option<i64>, String)> {
     fn walk(lib: &[Item], up: Option<i64>, skip: Option<i64>, deep: usize, out: &mut Vec<(Option<i64>, String)>) {
         for f in lib.iter().filter(|x| x.kind == "folder" && x.trashed_at.is_none() && x.folder_id == up && Some(x.id) != skip) {
             out.push((Some(f.id), "\u{2003}".repeat(deep) + &f.name));
@@ -79,7 +79,7 @@ impl Shell {
             }
         });
     }
-    fn trash(&self, x: &Item, then: impl Fn() + 'static) {
+    pub fn trash(&self, x: &Item, then: impl Fn() + 'static) {
         let (me, x2) = (*self, x.clone());
         self.tag(x, json!({ "trashed": true }), move || {
             let back = x2.clone();
@@ -87,7 +87,7 @@ impl Shell {
             then();
         });
     }
-    fn move_to(&self, x: &Item) {
+    pub fn move_to(&self, x: &Item) {
         let (me, x) = (*self, x.clone());
         self.dialog(format!("Move \"{}\"", x.name), 400.0, move || {
             let to = signal(x.folder_id);
@@ -155,7 +155,7 @@ impl Shell {
         match x.kind.as_str() {
             "board" => self.go(Page::Board(x.id, Rc::default())),
             "folder" => self.go(Page::Folder(Some(x.id))),
-            _ => self.web(&format!("/ask/{}", x.id)),
+            _ => self.question(x.id),
         }
     }
 }
@@ -224,7 +224,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
         if all.is_empty() {
             return match look {
                 true => empty("search", "No matches", ""),
-                false => empty("folder", "Nothing here yet", "Questions and dashboards you save here will appear in this list.").child(button(Kind::Main, "", "Create a question").mt(p(9.0)).on_press(move || sh.web("/ask"))),
+                false => empty("folder", "Nothing here yet", "Questions and dashboards you save here will appear in this list.").child(button(Kind::Main, "", "Create a question").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
             };
         }
         list(all.into_iter().map(|x| {

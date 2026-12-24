@@ -56,14 +56,19 @@ pub struct Way {
     pub ask: Value,
     pub viz: Value,
 }
+/// Kuerinya, dibatasi ke titik yang diklik.
+pub fn pinned(ask: &Value, res: &Res, dot: &Dot) -> Value {
+    let mut q = ask["query"].clone();
+    add_filters(&mut q, dot.dims.iter().map(|(i, v)| (&res.cols[*i], v)).filter(|d| d.0.r.is_object()).map(|d| pin(d.0, d.1)).collect());
+    q
+}
 /// Pilihan penelusuran untuk satu titik.
 pub fn ways(ask: &Value, res: &Res, dot: &Dot) -> Vec<Way> {
     if !ask["query"].is_object() {
         return Vec::new();
     }
     let dims: Vec<(&Col, &Value)> = dot.dims.iter().map(|(i, v)| (&res.cols[*i], v)).collect();
-    let mut base = ask["query"].clone();
-    add_filters(&mut base, dims.iter().filter(|d| d.0.r.is_object()).map(|d| pin(d.0, d.1)).collect());
+    let mut base = pinned(ask, res, dot);
     let mut rows = base.clone();
     if let Some(o) = rows.as_object_mut() {
         ["aggs", "groups", "having", "sort", "limit", "columns", "compare"].iter().for_each(|k| _ = o.remove(*k));
@@ -83,19 +88,7 @@ pub fn ways(ask: &Value, res: &Res, dot: &Dot) -> Vec<Way> {
     out
 }
 
-/// Alamat halaman pertanyaan sementara di antarmuka web. Isinya ikut di alamatnya.
-pub fn ask_url(ask: &Value, viz: &Value) -> String {
-    let mut ask = ask.clone();
-    if let Some(q) = ask.get_mut("query").and_then(Value::as_object_mut) {
-        q.retain(|k, v| match k.as_str() {
-            "joins" | "custom" | "filters" | "aggs" | "groups" | "having" | "sort" => v.as_array().is_some_and(|a| !a.is_empty()),
-            "limit" => v.as_f64().is_some_and(|n| n > 0.0),
-            "columns" | "compare" => !v.is_null(),
-            _ => true,
-        });
-    }
-    format!("/ask/new#{}", pack(&json!({ "ask": ask, "viz": if viz.is_null() { json!({}) } else { viz.clone() } })))
-}
+/// Isi halaman web yang ikut di alamatnya.
 pub fn pack(v: &Value) -> String {
     const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     v.to_string().as_bytes().chunks(3).flat_map(|c| {

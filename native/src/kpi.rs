@@ -141,17 +141,59 @@ fn glyph(kind: &str, c: &Col, o: &Opts) -> String {
 }
 
 pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>) -> Kpi {
+    paint(c, w, h, act, false)
+}
+/// Angka yang mengisi halaman pertanyaan, tanpa judul kartunya.
+pub fn large(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>) -> Kpi {
+    paint(c, w, h, act, true)
+}
+fn paint(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, page: bool) -> Kpi {
     let Some(&y) = c.pick.ys.first() else { return Kpi::default() };
     let mut k = match c.opts.kind.as_str() {
-        "trend" => trend(c, y, w, h, act),
-        kind => single(c, y, w, h, kind == "gauge"),
+        "trend" => trend(c, y, w, h, act, page),
+        kind => single(c, y, w, h, kind == "gauge", page),
     };
     k.low = lid(h) < 38.0;
     k
 }
 
+/// Angka di halaman pertanyaan ikut membesar di layar yang tinggi, dan dikecilkan kalau tidak muat. part: bagian tingginya.
+fn roomy(full: &str, short: &str, w: f64, h: f64, part: f64) -> (String, f64) {
+    let size = (h * part).min((h * 0.16).clamp(72.0, 128.0)).max(22.0);
+    let need = |t: &str| wide(t, 700, size);
+    let shrunk = |t: &str| size * (w - 4.0) / need(t);
+    if need(full) <= w - 4.0 {
+        return (full.into(), size);
+    }
+    if shrunk(full) >= 36.0 {
+        return (full.into(), shrunk(full));
+    }
+    let t = if need(short) < need(full) { short } else { full };
+    (t.into(), if need(t) > w - 4.0 { shrunk(t).max(15.0) } else { size })
+}
+/// Angka dan lencananya, sebaris kalau muat. mid: di tengah. Hasilnya tinggi yang dipakai.
+fn crown(g: &mut Sketch, y: f64, w: f64, (text, size): &(String, f64), chip: Option<&(f64, Mood, String)>, mid: bool) -> f64 {
+    let (z, tall, tw) = (zoom(*size), size * 1.12, tight_wide(text, *size, TIGHT));
+    let mut badge = Sketch::default();
+    let bw = chip.map_or(0.0, |(d, mood, t)| pill(&mut badge, 0.0, 0.0, *d, *mood, t, z));
+    let (gap, high) = (if mid { 12.0 } else { 10.0 }, if chip.is_some() { 22.0 * z } else { 0.0 });
+    let left = |used: f64| if mid { ((w - used) / 2.0).max(0.0) } else { 0.0 };
+    if chip.is_some() && tw + gap + bw <= w {
+        let (x, row) = (left(tw + gap + bw), tall.max(high));
+        g.tight(text, x, base(y + (row - tall) / 2.0, tall, *size), *size, TIGHT, INK);
+        g.place(badge, x + tw + gap, y + (row - high) / 2.0);
+        return row;
+    }
+    g.tight(text, left(tw), base(y, tall, *size), *size, TIGHT, INK);
+    if chip.is_none() {
+        return tall;
+    }
+    g.place(badge, left(bw), y + tall + 4.0);
+    tall + 4.0 + high
+}
+
 /// Satu angka, dan batangnya kalau ada batas atasnya.
-fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool) -> Kpi {
+fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool, page: bool) -> Kpi {
     let (o, cols) = (&c.opts, &c.res.cols);
     let (col, f) = (&cols[y], o.fmt(&cols[y]));
     let row = c.res.rows.first();
@@ -174,6 +216,35 @@ fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool) -> Kpi {
     let mut g = Sketch::default();
     let text = |n: Option<&Note>| n.and_then(|n| n.chip.as_ref()).map(|c| c.2.clone());
     let chip = text(note.as_ref());
+    if page {
+        let big = roomy(&full, &short, w, h, if meter { 0.36 } else if note.is_some() { 0.34 } else { 0.42 });
+        let z = zoom(big.1);
+        let line = 13.0 * z * 1.5;
+        let mut y = crown(&mut g, 0.0, w, &big, note.as_ref().and_then(|n| n.chip.as_ref()), !meter);
+        let say = |g: &mut Sketch, t: &str, y: f64| if meter {
+            g.text(t, 0.0, base(y, line, 13.0 * z), 450, 13.0 * z, INK2, Side::Left);
+        } else {
+            g.text(t, w / 2.0, base(y, line, 13.0 * z), 450, 13.0 * z, INK2, Side::Middle);
+        };
+        if !meter {
+            say(&mut g, if o.label.is_empty() { &col.label } else { &o.label }, y);
+            y += line;
+            if let Some(n) = &note {
+                say(&mut g, &n.all, y);
+                y += line;
+            }
+        } else {
+            if let Some(n) = note.as_ref().filter(|n| n.chip.is_some()) {
+                say(&mut g, &n.all, y + 7.0);
+                y += 7.0 + line;
+            }
+            let bar = (9.0 + (big.1 - 28.0) * 0.24).clamp(9.0, 30.0).round() * 0.8;
+            y = gauge(&mut g, c, col, v, y + 7.0, w, bar, 7.0, z);
+        }
+        let mut out = Sketch::default();
+        out.place(g, 0.0, ((h - y) / 2.0).max(0.0));
+        return Kpi { sketch: out, ..Kpi::default() };
+    }
     let want = Want { w, h, full: &full, short: &short, chip: chip.as_deref(), part: None, max: 160.0 };
     if !meter {
         let said = note.is_some();
@@ -207,13 +278,31 @@ fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool) -> Kpi {
     Kpi { icon: glyph("gauge", col, o), sketch: g, ..Kpi::default() }
 }
 
+/// Batang meteran dan angka batasnya, dari y ke bawah. Hasilnya letak ujung bawahnya.
+#[allow(clippy::too_many_arguments)]
+fn gauge(g: &mut Sketch, c: &Rc<Chart>, col: &Col, v: Option<f64>, y: f64, w: f64, bar: f64, gap: f64, z: f64) -> f64 {
+    let (o, f) = (&c.opts, c.opts.fmt(col));
+    let (lo, hi) = (o.min.unwrap_or(0.0), o.max.unwrap_or(100.0));
+    let p = v.map_or(0.0, |v| ((v - lo) / if hi == lo { 1.0 } else { hi - lo }).clamp(0.0, 1.0));
+    let hue = series(c.slots.get(&format!("m:{}", col.name)).copied().or(Some(0)));
+    let r = (bar / 2.0).min(8.0);
+    g.rect(0.0, y, w, bar, r, tint(hue));
+    g.fill(round(0.0, y, w * p, bar, [r; 4]), hue);
+    let (top, size) = (y + bar + gap, 12.0 * z);
+    let t = base(top, 18.0 * z, size);
+    g.text(&show(&Value::from(lo), col, f), 0.0, t, 450, size, INK2, Side::Left);
+    g.text(&o.label, w / 2.0, t, 450, size, INK2, Side::Middle);
+    g.text(&show(&Value::from(hi), col, f), w, t, 450, size, INK2, Side::Right);
+    top + 18.0 * z
+}
+
 struct Pt {
     k: Value,
     v: Option<f64>,
     old: Option<f64>,
 }
 /// Nilai terakhir dibanding sebelumnya. Garisnya kecil di pojok, atau mengisi kartu kalau tempatnya ada.
-fn trend(c: &Rc<Chart>, y: usize, w: f64, h: f64, act: Option<Act>) -> Kpi {
+fn trend(c: &Rc<Chart>, y: usize, w: f64, h: f64, act: Option<Act>, page: bool) -> Kpi {
     let (o, cols, res) = (&c.opts, &c.res.cols, &c.res);
     let (yc, f) = (&cols[y], o.fmt(&cols[y]));
     let icon = glyph("trend", yc, o);
@@ -223,6 +312,9 @@ fn trend(c: &Rc<Chart>, y: usize, w: f64, h: f64, act: Option<Act>) -> Kpi {
     let mut pts: Vec<Pt> = res.rows.iter().filter(|r| !r[x].is_null()).map(|r| Pt { k: r[x].clone(), v: number(&r[y]), old: past.and_then(|p| number(&r[p])) }).collect();
     pts.sort_by(|a, b| by_value(&a.k, &b.k));
     let mut g = Sketch::default();
+    if page && pts.is_empty() {
+        return single(c, y, w, h, false, true);
+    }
     let Some(now) = pts.last() else {
         let fit = fit(Want { w, h, full: "\u{2013}", short: "\u{2013}", chip: None, part: None, max: 160.0 }, |_, _| 0.0);
         write(&mut g, 0.0, h, w, &fit, None);
@@ -259,14 +351,14 @@ fn trend(c: &Rc<Chart>, y: usize, w: f64, h: f64, act: Option<Act>) -> Kpi {
     let note = Note { chip: has_old.then(|| chip(diff.unwrap_or(0.0), shift(now.v, old), mood, yc, f)), all, brief: first + &was };
     let known: Vec<f64> = pts.iter().filter_map(|p| p.v).collect();
     let drawn = known.len() > 2;
-    let tall = drawn && h >= 190.0;
+    let tall = !page && drawn && h >= 190.0;
     let beside = drawn && !tall && w >= 480.0 && h >= 110.0;
     let tw = if beside { w * 0.5 } else { w };
     let label = note.chip.as_ref().map(|c| c.2.clone());
     let fit = fit(Want { w: tw, h, full: &full, short: &short, chip: label.as_deref(), part: tall.then_some(0.17), max: if tall { 104.0 } else { 160.0 } }, |z, _| 3.0 + 19.5 * z + if tall { 82.0 } else { 0.0 });
     let head = if lid(h) < 38.0 { 28.0 } else { 32.0 };
     let mut k = Kpi { icon, ..Kpi::default() };
-    if !tall && !beside {
+    if !page && !tall && !beside {
         write(&mut g, 0.0, h, w, &fit, Some(&note));
         if drawn {
             let (lo, hi) = known.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
@@ -281,25 +373,41 @@ fn trend(c: &Rc<Chart>, y: usize, w: f64, h: f64, act: Option<Act>) -> Kpi {
         k.sketch = g;
         return k;
     }
-    let (sx, sy, sw) = if tall {
+    let (sx, sy, sw, sh) = if page {
+        let big = roomy(&full, &short, w, h, 0.34);
+        let z = zoom(big.1);
+        let mut t = Sketch::default();
+        let mut used = crown(&mut t, 0.0, w, &big, note.chip.as_ref(), false) + 4.0;
+        t.text(&note.all, 0.0, base(used, 19.5 * z, 13.0 * z), 450, 13.0 * z, INK2, Side::Left);
+        used += 19.5 * z;
+        let line = if drawn && h > 130.0 { (h * 0.38).min(320.0) } else { 0.0 };
+        let room = if line > 0.0 { line + 18.0 } else { 0.0 };
+        let top = ((h - used - room) / 2.0).max(0.0);
+        g.place(t, 0.0, top);
+        if line == 0.0 {
+            k.sketch = g;
+            return k;
+        }
+        (0.0, top + used + 18.0, w, line)
+    } else if tall {
         // Tulisannya di atas, garisnya mengisi sisanya.
         let mut t = Sketch::default();
         let used = write(&mut t, 0.0, 0.0, w, &fit, Some(&note));
         g.place(t, 0.0, head + 8.0 + used);
-        (0.0, head + 8.0 + used + 12.0, w)
+        let sy = head + 8.0 + used + 12.0;
+        (0.0, sy, w, h - sy)
     } else {
         write(&mut g, 0.0, h, tw, &fit, Some(&note));
         let text = wide(&note.all, 450, 13.0 * fit.z).min(tw).max(tight_wide(&fit.text, fit.size, TIGHT) + 80.0).min(tw);
-        (text + 28.0, head + 6.0, w - text - 28.0)
+        (text + 28.0, head + 6.0, w - text - 28.0, h - head - 6.0)
     };
-    let sh = h - sy;
     let (part, find) = spark(&pts, sw, sh, hue, partial && now.v.is_some(), &when, act.map(|a| a.i));
     g.place(part, sx, sy);
     if let Some(at) = find {
         let (c2, when) = (c.clone(), when.clone());
         let points: Vec<(String, Option<f64>)> = pts.iter().map(|p| (when(&p.k), p.v)).collect();
         k.find = Some(Rc::new(move |x, y| {
-            if x < sx || y < sy {
+            if x < sx || y < sy || y > sy + sh {
                 return None;
             }
             let i = at(x - sx)?;

@@ -1,4 +1,5 @@
 //! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
+use crate::ask::{Draft, ask};
 use crate::board::board;
 use crate::Order;
 use crate::data::{Boot, Fail, Item, Picked, Source, get, put};
@@ -9,10 +10,12 @@ use crate::settings::settings;
 use crate::source::{data, source, table};
 use crate::look::*;
 use crate::folder::{folder, trash};
-use crate::over::{Dialog, Menu, Toast, item, overlay, toasts};
+use crate::over::{Dialog, Menu, Panel, Toast, away, item, overlay, toasts};
 use crate::ui::*;
 use nsh_core::element::desktop::{WindowRef, current_window, quit, window as app_window};
 use nsh_core::prelude::*;
+use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
@@ -23,6 +26,9 @@ pub enum Page {
     /// Dashboard, dan isi filter yang dibawa dari dashboard sebelumnya.
     Board(i64, Rc<Picked>),
     Summary(i64),
+    /// Pertanyaan: nomornya kalau sudah tersimpan, dan isi yang belum disimpan. Halamannya terus memperbarui catatan ini,
+    /// jadi tombol kembali membukanya persis seperti saat ditinggalkan.
+    Ask(Draft),
     Folder(Option<i64>),
     Trash,
     Data,
@@ -31,41 +37,108 @@ pub enum Page {
     Settings,
 }
 
+impl Page {
+    pub fn card(id: i64) -> Page {
+        Page::Ask(Rc::new(RefCell::new(json!({ "id": id }))))
+    }
+    /// Pertanyaan sementara. Kosong: pilih datanya dulu.
+    pub fn query(ask: Value, viz: Value) -> Page {
+        Page::Ask(Rc::new(RefCell::new(if ask.is_null() { json!({}) } else { json!({ "ask": ask, "viz": viz }) })))
+    }
+}
+
+/// Yang perlu diingat saat sebuah dashboard ditinggalkan, supaya tombol kembali membukanya persis seperti tadi.
+#[derive(Clone, Default)]
+pub struct Stay {
+    pub picked: Option<Picked>,
+    pub tab: Option<String>,
+    pub down: f64,
+}
+type Trail = Vec<(Page, Rc<RefCell<Stay>>)>;
+
 /// Keadaan yang dipakai semua halaman.
 #[derive(Clone, Copy)]
 pub struct Shell {
     /// Halaman yang pernah dibuka, dan yang sedang tampil.
-    trail: Signal<(Vec<Page>, usize)>,
+    trail: Signal<(Trail, usize)>,
     pub library: Signal<Option<Rc<Vec<Item>>>>,
     pub sources: Signal<Option<Rc<Vec<Source>>>>,
     pub boot: Signal<Rc<Boot>>,
     pub hint: Signal<Option<Hint>>,
     pub full: Signal<bool>,
     pub over: Signal<Option<Menu>>,
+    pub panel: Signal<Option<Panel>>,
     pub dialog: Signal<Option<Dialog>>,
     pub toast: Signal<Option<Toast>>,
     find: Signal<bool>,
+    /// Diisi halaman yang bisa punya perubahan belum disimpan.
+    pub guard: Signal<Option<Rc<dyn Fn() -> bool>>>,
     ready: Signal<Option<Result<(), Fail>>>,
 }
 impl Shell {
     pub fn page(&self) -> Page {
-        self.trail.with(|(all, at)| all[*at].clone())
+        self.trail.with(|(all, at)| all[*at].0.clone())
     }
+    pub fn stay(&self) -> Rc<RefCell<Stay>> {
+        self.trail.with_untracked(|(all, at)| all[*at].1.clone())
+    }
+    /// Pindah halaman. Perubahan yang belum disimpan ditanyakan dulu.
     pub fn go(&self, to: Page) {
+        self.leave(move |me| me.hop(to.clone()));
+    }
+    fn leave(&self, then: impl Fn(Shell) + 'static) {
+        let me = *self;
+        self.find.set(false);
+        if self.guard.get_untracked().is_some_and(|g| untracked(|| g())) {
+            self.confirm("Discard changes?", "This page has unsaved changes.", "Discard changes", move || then(me));
+        } else {
+            then(me);
+        }
+    }
+    fn clear(&self) {
         self.hint.set(None);
-        self.over.set(None);
+        self.shut();
         self.dialog.set(None);
+        self.guard.set(None);
+    }
+    /// Pindah tanpa bertanya, misalnya ke data di balik sebuah titik. Tombol kembali mengembalikan isinya.
+    pub fn hop(&self, to: Page) {
+        self.clear();
         if untracked(|| self.page()) != to {
             self.trail.update(|(all, at)| {
                 all.truncate(*at + 1);
-                all.push(to);
+                all.push((to, Rc::default()));
                 *at += 1;
             });
         }
     }
     fn turn(&self, by: isize) {
-        self.hint.set(None);
-        self.trail.update(|(all, at)| *at = at.saturating_add_signed(by).min(all.len() - 1));
+        let (all, at) = untracked(|| self.trail.with(|(all, at)| (all.len(), *at)));
+        let to = at.saturating_add_signed(by).min(all - 1);
+        if to != at {
+            self.leave(move |me| {
+                me.clear();
+                me.trail.update(|t| t.1 = to);
+            });
+        }
+    }
+    /// Ganti halaman yang sedang tampil, tanpa menambah jejak.
+    pub fn swap(&self, to: Page) {
+        self.clear();
+        self.trail.update(|(all, at)| all[*at] = (to, Rc::default()));
+    }
+    /// Buka pertanyaan tersimpan. Yang ditulis dengan SQL masih dibuka di browser.
+    pub fn question(&self, id: i64) {
+        let me = *self;
+        away(&(Rc::new(move || {
+            spawn(async move {
+                match get::<crate::data::Card>(format!("/api/cards/{id}")).await {
+                    Ok(c) if c.ask["native"].is_object() => me.web(&format!("/ask/{id}")),
+                    Ok(_) => me.go(Page::card(id)),
+                    Err(e) => me.failed(&e),
+                }
+            });
+        }) as crate::over::Go));
     }
     /// Halaman yang belum ada di jendela ini dibuka di browser, dengan mesin yang sama.
     pub fn web(&self, path: &str) {
@@ -85,7 +158,7 @@ impl Shell {
     pub fn star(&self, kind: &'static str, id: i64) {
         let (me, on) = (*self, !untracked(|| self.starred(kind, id)));
         spawn(async move {
-            if put(format!("/api/library/{kind}/{id}"), serde_json::json!({ "starred": on })).await.is_ok() {
+            if put(format!("/api/library/{kind}/{id}"), json!({ "starred": on })).await.is_ok() {
                 me.load_library();
             }
         });
@@ -100,8 +173,8 @@ impl Shell {
         });
         self.boot.set(Rc::new(b));
     }
-    pub fn set(&self, name: &str, v: serde_json::Value) {
-        let (me, body) = (*self, serde_json::json!({ name: v }));
+    pub fn set(&self, name: &str, v: Value) {
+        let (me, body) = (*self, json!({ name: v }));
         spawn(async move {
             match crate::data::set(body).await {
                 Ok(b) => me.booted(b),
@@ -142,8 +215,12 @@ impl Shell {
                 wait = get::<Boot>("/api/boot").await.is_ok_and(|b| b.preparing);
                 me.load_library();
             }
-            if let Some(id) = FIRST.take() {
-                me.go(Page::Board(id, Rc::default()));
+            if let Some(to) = FIRST.take() {
+                me.go(match to.strip_prefix("ask/").map(str::parse) {
+                    Some(Ok(id)) => Page::card(id),
+                    Some(_) => Page::query(Value::Null, Value::Null),
+                    None => Page::Board(to.parse().unwrap_or(1), Rc::default()),
+                });
             }
             if fresh {
                 me.watch_sources().await;
@@ -176,7 +253,7 @@ fn bar(sh: Shell) -> View {
     };
     let fresh = move |e: &PressEvent| {
         let to = |sign: &str, name: &str, path: &'static str| item(sign, name, move || sh.web(path));
-        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![to("search", "Question", "/ask"), to("sql", "SQL", "/sql"), to("board", "Dashboard", "/dashboard/new")]);
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), to("sql", "SQL", "/sql"), to("board", "Dashboard", "/dashboard/new")]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
@@ -192,7 +269,12 @@ fn bar(sh: Shell) -> View {
 fn page(sh: Shell) -> impl IntoElement {
     obey(current_window());
     on_key("mod+k", move |_| {
+        // Dialog yang sedang diisi tidak ditimpa, sedangkan menu yang terbuka ditutup supaya Enter sampai ke pencarian.
+        if sh.dialog.with_untracked(|d| d.is_some()) {
+            return;
+        }
         sh.hint.set(None);
+        sh.shut();
         sh.find.set(true);
     });
     on_key("alt+left", move |_| sh.turn(-1));
@@ -211,6 +293,7 @@ fn page(sh: Shell) -> impl IntoElement {
                 Page::Source(id) => source(sh, id),
                 Page::Table(id) => table(sh, id),
                 Page::Settings => settings(sh),
+                Page::Ask(draft) => ask(sh, draft),
                 Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
             })),
         }))
@@ -242,9 +325,9 @@ fn obey(me: WindowRef) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), sources: signal(None), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![(Page::Home, Rc::default())], 0), SignalEquals::Never), library: signal(None), sources: signal(None), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     sh.start();
     app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true).content(move || page(sh))
 }
-// Dashboard yang langsung dibuka. Hanya dipakai saat menguji.
-thread_local! { static FIRST: std::cell::Cell<Option<i64>> = std::cell::Cell::new(std::env::var("TILIK_BOARD").ok().and_then(|v| v.parse().ok())); }
+// Dashboard atau pertanyaan yang langsung dibuka: "3" atau "ask/3". Hanya dipakai saat menguji.
+thread_local! { static FIRST: std::cell::Cell<Option<String>> = std::cell::Cell::new(std::env::var("TILIK_BOARD").ok()); }

@@ -217,7 +217,7 @@ pub fn mood_colors(m: Mood) -> (AdaptiveColor, AdaptiveColor) {
     }
 }
 pub fn pill_wide(t: &str, arrow: bool, z: f64) -> f64 {
-    wide(t, 700, 13.0 * z) + if arrow { 5.0 + 12.0 * z + 3.0 + 7.0 * z } else { 14.0 * z }
+    wide(t, 700, 13.0 * z) + if arrow { 27.0 * z } else { 14.0 * z }
 }
 /// Perubahan sebagai label kecil. Hasilnya lebar labelnya.
 pub fn pill(s: &mut Sketch, x: f64, y: f64, diff: f64, mood: Mood, t: &str, z: f64) -> f64 {
@@ -226,8 +226,8 @@ pub fn pill(s: &mut Sketch, x: f64, y: f64, diff: f64, mood: Mood, t: &str, z: f
     s.rect(x, y, w, h, 6.0, wash);
     let mut at = x + 7.0 * z;
     if diff != 0.0 {
-        arrow(s, x + 5.0, y + (h - 12.0 * z) / 2.0, 12.0 * z, diff > 0.0, ink);
-        at = x + 5.0 + 12.0 * z + 3.0;
+        arrow(s, x + 5.0 * z, y + (h - 12.0 * z) / 2.0, 12.0 * z, diff > 0.0, ink);
+        at = x + 20.0 * z;
     }
     s.text(t, at, base(y, h, 13.0 * z), 700, 13.0 * z, ink, Side::Left);
     w

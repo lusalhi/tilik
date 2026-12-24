@@ -55,6 +55,16 @@ pub struct Dialog {
     w: f64,
     make: Rc<dyn Fn() -> (View, Vec<View>)>,
 }
+/// Kotak melayang yang isinya bebas, misalnya penyunting filter. Menu tetap bisa dibuka di atasnya.
+#[derive(Clone)]
+pub struct Panel {
+    x: f64,
+    /// Tepi atas dan bawah tombol yang membukanya.
+    top: f64,
+    low: f64,
+    w: f64,
+    make: Rc<dyn Fn() -> View>,
+}
 #[derive(Clone)]
 pub struct Toast {
     text: String,
@@ -70,9 +80,30 @@ impl Shell {
         let (x, y) = ((at.x.0 - on.x.0) as f64, (at.y.0 - on.y.0) as f64);
         self.pop(if end { x + w } else { x }, y + h + 6.0, end, rows);
     }
+    /// Buka kotak melayang tepat di bawah sebuah tombol.
+    pub fn panel_by(&self, me: &ElementRef, w: f64, make: impl Fn() -> View + 'static) {
+        let (sh, me, make) = (*self, me.clone(), Rc::new(make));
+        sh.hint.set(None);
+        spawn(async move {
+            if let Some(m) = me.measure().await {
+                let (x, y) = (m.page.x.0 as f64, m.page.y.0 as f64);
+                sh.panel.set(Some(Panel { x, top: y - 6.0, low: y + m.frame.size.height.0 as f64 + 6.0, w, make }));
+            }
+        });
+    }
+    /// Buka kotak melayang di sebuah titik.
+    pub fn panel_at(&self, x: f64, y: f64, w: f64, make: impl Fn() -> View + 'static) {
+        self.hint.set(None);
+        self.panel.set(Some(Panel { x, top: y - 2.0, low: y + 2.0, w, make: Rc::new(make) }));
+    }
+    /// Tutup menu dan kotak melayangnya.
+    pub fn shut(&self) {
+        self.over.set(None);
+        self.panel.set(None);
+    }
     pub fn dialog(&self, title: impl Into<String>, w: f64, make: impl Fn() -> (View, Vec<View>) + 'static) {
         self.hint.set(None);
-        self.over.set(None);
+        self.shut();
         self.dialog.set(Some(Dialog { title: title.into(), w, make: Rc::new(make) }));
     }
     /// Tanya dulu sebelum mengerjakan yang tidak bisa dibatalkan.
@@ -92,14 +123,19 @@ impl Shell {
         });
     }
     pub fn sql(&self, title: &'static str, text: String) {
+        self.sql_with(title, text, None);
+    }
+    /// more: tombol tambahan di sebelah kanan.
+    pub fn sql_with(&self, title: &'static str, text: String, more: Option<(&'static str, Go)>) {
         let me = *self;
         self.dialog(title, 720.0, move || {
-            let copy = text.clone();
+            let (copy, more) = (text.clone(), more.clone());
             let body = view().bg(WASH).rounded(p(8.0)).px(p(16.0)).py(p(14.0)).child(say(text.clone(), 500, 12.8, 21.12).font_family(MONO).selectable(true));
-            (body, vec![button(Kind::Soft, "copy", "Copy").on_press(move || {
+            let first = button(Kind::Soft, "copy", "Copy").on_press(move || {
                 drop(set_clipboard_text(copy.clone()));
                 me.toast("SQL copied.", false, None);
-            })])
+            });
+            (body, std::iter::once(first).chain(more.map(|(name, go)| button(Kind::Main, "sql", name).on_press(move || away(&go)))).collect())
         });
     }
     pub fn pop(&self, x: f64, y: f64, end: bool, rows: Vec<Row>) {
@@ -133,6 +169,7 @@ const ITEM_H: f64 = 33.0;
 pub fn overlay(sh: Shell) -> AnyElement {
     view().absolute().left(p(0.0)).top(p(0.0)).size_full().pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || Some(frame(sh, sh.dialog.get()?))))
+        .child(dynamic(move || Some(sheet(sh, sh.panel.get()?))))
         .child(dynamic(move || Some(menu(sh, sh.over.get()?))))
         .into_element()
 }
@@ -323,11 +360,33 @@ fn menu(sh: Shell, m: Menu) -> View {
             .child(scroll().element_ref(&list).flex_1().child(view().p(p(5.0)).child(body))))
 }
 
+fn sheet(sh: Shell, m: Panel) -> View {
+    on_key_with("escape", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
+        if untracked(|| sh.over.with(|o| o.is_none())) {
+            sh.shut();
+        }
+    });
+    let tall = signal(0.0f64);
+    let Panel { x, top, low, w, make } = m;
+    let size = move || (window().width.0 as f64, window().height.0 as f64);
+    // Di bawah tombolnya. Kalau tidak muat, di atasnya. Kalau tidak muat juga, digeser sampai muat.
+    let y = move || {
+        let (h, wh) = (tall.get(), size().1);
+        if low + h > wh - 8.0 && top - h > 8.0 { top - h } else { low.min(wh - h - 8.0).max(8.0) }
+    };
+    view().absolute().left(p(0.0)).top(p(0.0)).size_full()
+        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().on_press(move || sh.shut()))
+        .child(view().absolute().left(move || p(x.min(size().0 - w - 8.0).max(8.0))).top(move || p(y())).w(p(w)).max_h(move || p(size().1 - 16.0)).opacity(move || if tall.get() > 0.0 { 1.0f32 } else { 0.0 })
+            .bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Dialog).label("Options")
+            .on_layout(move |b: &Bounds<Points>| tall.set(b.size.height.0 as f64))
+            .child(scroll().max_h(move || p(size().1 - 18.0)).child(make())))
+}
+
 fn frame(sh: Shell, d: Dialog) -> View {
     let shut = move || sh.dialog.set(None);
     on_key_with("escape", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| {
         // Menu yang terbuka di atas dialog ditutup lebih dulu.
-        if untracked(|| sh.over.with(|o| o.is_none())) {
+        if untracked(|| sh.over.with(|o| o.is_none()) && sh.panel.with(|o| o.is_none())) {
             shut();
         }
     });

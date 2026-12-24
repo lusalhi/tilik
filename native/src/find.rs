@@ -12,6 +12,7 @@ use std::rc::Rc;
 #[derive(Clone, PartialEq)]
 enum Goal {
     Here(Page),
+    Card(i64),
     Web(String),
 }
 #[derive(Clone, PartialEq)]
@@ -51,7 +52,7 @@ fn library(sh: Shell) -> Vec<Found> {
             icon: sign(x),
             goal: match kind {
                 "board" => Goal::Here(Page::Board(x.id, Rc::default())),
-                "card" => Goal::Web(format!("/ask/{}", x.id)),
+                "card" => Goal::Card(x.id),
                 _ => Goal::Here(Page::Folder(Some(x.id))),
             },
         }).collect::<Vec<_>>()
@@ -70,12 +71,13 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         let mut out = Vec::new();
         for s in get::<Vec<Source>>("/api/sources").await.unwrap_or_default() {
             let all = get::<Schema>(format!("/api/sources/{}/schema", s.id)).await.unwrap_or_default().tables;
-            out.extend(all.into_iter().filter(|t| !t.hidden).map(|t| Found { group: "Tables", name: t.label, more: t.name, hint: s.name.clone(), icon: "table", goal: Goal::Web(crate::source::browse(s.id, t.id)) }));
+            out.extend(all.into_iter().filter(|t| !t.hidden).map(|t| Found { group: "Tables", name: t.label, more: t.name, hint: s.name.clone(), icon: "table", goal: Goal::Here(crate::source::browse(s.id, t.id)) }));
         }
         tables.set(Rc::new(out));
     });
     let shown = computed(move || {
         let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: match path {
+            "/ask" => Goal::Here(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
             "/collection" => Goal::Here(Page::Folder(None)),
             "/trash" => Goal::Here(Page::Trash),
             "/data" => Goal::Here(Page::Data),
@@ -89,6 +91,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         open.set(false);
         match &f.goal {
             Goal::Here(p) => sh.go(p.clone()),
+            Goal::Card(id) => sh.question(*id),
             Goal::Web(path) => sh.web(path),
         }
     };

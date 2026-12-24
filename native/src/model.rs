@@ -524,10 +524,10 @@ impl Opts {
     }
 }
 
-fn is_key(c: &Col) -> bool {
+pub fn is_key(c: &Col) -> bool {
     ["pk", "fk", "latitude", "longitude"].iter().any(|s| c.means(s))
 }
-fn extra(c: &Col) -> bool {
+pub fn extra(c: &Col) -> bool {
     c.role("before") || c.role("change")
 }
 /// Dua ukuran masih enak dibaca dalam satu sumbu kalau satuannya sama dan besarnya tidak terpaut jauh.
@@ -707,6 +707,11 @@ thread_local! {
     static SLOTS: RefCell<HashMap<(String, String), Slots>> = RefCell::default();
 }
 
+/// Lupakan warna satu kartu, supaya warnanya dibagi ulang.
+pub fn forget(id: &str) {
+    SLOTS.with(|s| s.borrow_mut().retain(|k, _| k.0 != id));
+}
+
 /// Semua yang dibutuhkan untuk menggambar satu kartu.
 pub struct Chart {
     pub res: Rc<Res>,
@@ -717,8 +722,14 @@ pub struct Chart {
     pub slots: Slots,
     pub viz: Value,
     pub ask: Value,
+    /// Kolom yang isinya menentukan warna. Kosong: warnanya menempel ke ukuran.
+    pub by: String,
 }
 impl Chart {
+    /// Warna yang sedang dipakai, untuk disimpan bersama pertanyaannya.
+    pub fn colors(&self) -> Option<Value> {
+        (self.slots.len() > 1).then(|| serde_json::json!({ "by": self.by, "set": self.slots }))
+    }
     /// Pilihan tampilan yang hanya dipakai satu jenis grafik.
     pub fn on(&self, k: &str, or: bool) -> bool {
         self.viz.get(k).and_then(Value::as_bool).unwrap_or(or)
@@ -824,8 +835,11 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
         }
         _ => headline(m, &opts, adds, &res),
     });
-    SLOTS.with(|s| s.borrow_mut().insert(key, slots.clone()));
-    Chart { opts, pick, model: model.map(Rc::new), say, slots, viz: viz.clone(), ask: ask.clone(), res }
+    let mut c = Chart { by: key.1.clone(), opts, pick, model: model.map(Rc::new), say, slots, viz: viz.clone(), ask: ask.clone(), res };
+    let more = crate::cells::dyed(&c);
+    c.slots.extend(more);
+    SLOTS.with(|s| s.borrow_mut().insert(key, c.slots.clone()));
+    c
 }
 
 #[cfg(test)]
