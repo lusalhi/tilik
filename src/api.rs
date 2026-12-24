@@ -109,6 +109,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/fields/{id}", put(field_edit))
         .route("/api/fields/{id}/values", get(field_values))
         .route("/api/run", post(run))
+        .route("/api/last", post(last))
         .route("/api/sql", post(sql))
         .route("/api/check", post(check))
         .route("/api/export", post(export_file))
@@ -147,6 +148,7 @@ async fn boot(State(a): Ax) -> Out {
         "settings": {
             "theme": s("theme", "system"), "week_start": s("week_start", "monday"), "timezone": s("timezone", "system"),
             "timeout": a.timeout().as_secs(), "currency": s("currency", "Rp"), "number_style": s("number_style", "en"),
+            "remember": s("remember", "on"),
         },
     })))
 }
@@ -161,12 +163,16 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
             "timezone" => v == "system" || v.parse::<chrono_tz::Tz>().is_ok(),
             "timeout" => v.parse::<u64>().is_ok_and(|n| (5..=3600).contains(&n)),
             "currency" => v.chars().count() <= 8,
+            "remember" => matches!(v.as_str(), "on" | "off"),
             _ => false,
         };
         if !ok {
             return Err(Fail::new("That setting value can't be used."));
         }
         a.store.set_setting(k, &v)?;
+        if k == "remember" && v == "off" {
+            a.last.clear();
+        }
         if k == "theme" {
             a.window.send(Cmd::Dark(match v.as_str() {
                 "dark" => Some(true),
@@ -300,6 +306,7 @@ async fn source_edit(State(a): Ax, Path(id): Path<i64>, Json(mut s): Json<Source
     Engine::new(old.engine, &s.spec).ping().await?;
     a.store.update_source(id, &s.name, &s.spec)?;
     a.forget_engine(id);
+    a.last.forget(id);
     a.sync_later(id);
     Ok(Json(json!({ "id": id })))
 }
@@ -310,6 +317,7 @@ async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     let cards = a.store.cards_using(id)?;
     a.store.delete_source(id)?;
     a.forget_engine(id);
+    a.last.forget(id);
     // Hanya berkas buatan Tilik sendiri yang ikut dihapus, bukan database pengguna.
     if matches!(s.kind.as_str(), "sample" | "uploads") {
         if let Some(p) = s.spec.path.map(std::path::PathBuf::from).filter(|p| p.parent() == Some(a.dir.as_path())) {
@@ -374,6 +382,7 @@ async fn table_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     tokio::task::spawn_blocking(move || import::drop_table(&path, &name))
         .await
         .map_err(|e| Fail::with("The table could not be deleted.", e))??;
+    a.last.forget(t.db_id);
     a.sync(t.db_id).await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -430,10 +439,56 @@ struct RunIn {
     ask: Ask,
     #[serde(default, flatten)]
     extra: Extra,
+    /// Diminta kartu dashboard: simpan hasilnya untuk `last`.
+    #[serde(default)]
+    keep: bool,
 }
 
-async fn run(State(a): Ax, Json(r): Json<RunIn>) -> Out {
-    Ok(Json(json!(a.run(&r.ask, &r.extra).await?)))
+fn json_text(body: impl Into<Body>) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], body.into()).into_response()
+}
+
+async fn run(State(a): Ax, Json(r): Json<RunIn>) -> Result<Response, Fail> {
+    let out = a.run(&r.ask, &r.extra).await?;
+    let text = serde_json::to_string(&out).map_err(|e| Fail::with("The result could not be read.", e))?;
+    if !r.keep || !a.remembers() {
+        return Ok(json_text(text));
+    }
+    let body = Bytes::from(text);
+    let copy = body.clone();
+    // Disimpan setelah jawabannya dikirim, supaya tidak menambah waktu tunggu.
+    tokio::task::spawn_blocking(move || {
+        let Ok(text) = std::str::from_utf8(&copy) else { return };
+        let source = r.ask.db();
+        a.last.put(&a.key(&r.ask, &r.extra), source, text);
+        // Diperiksa setelah disimpan: sumbernya bisa dihapus, atau penyimpanannya dimatikan, selama kuerinya berjalan.
+        if !a.remembers() {
+            a.last.clear();
+        } else if a.store.source(source).is_err() {
+            a.last.forget(source);
+        }
+    });
+    Ok(json_text(body))
+}
+
+#[derive(Deserialize)]
+struct LastIn {
+    items: Vec<Value>,
+}
+
+/// Hasil terakhir beberapa kartu sekaligus, urut sesuai permintaannya. Yang belum ada berisi null.
+async fn last(State(a): Ax, Json(x): Json<LastIn>) -> Result<Response, Fail> {
+    let find = move || {
+        let on = a.remembers();
+        let one = |v: Value| -> Option<String> {
+            let r: RunIn = serde_json::from_value(v).ok()?;
+            let k = a.last.get(&a.key(&r.ask, &r.extra))?;
+            Some(format!("{{\"at\":\"{}\",\"res\":{}}}", k.at, k.body))
+        };
+        let all: Vec<String> = x.items.into_iter().map(|v| if on { one(v) } else { None }.unwrap_or_else(|| "null".into())).collect();
+        format!("[{}]", all.join(","))
+    };
+    Ok(json_text(tokio::task::spawn_blocking(find).await.map_err(|e| Fail::with("The saved results could not be read.", e))?))
 }
 
 async fn sql(State(a): Ax, Json(r): Json<RunIn>) -> Out {
@@ -751,6 +806,8 @@ async fn library_edit(State(a): Ax, Path((kind, id)): Path<(String, i64)>, Json(
 
 async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Out {
     a.store.purge(&kind, id)?;
+    // Hasilnya tidak mencatat milik pertanyaan mana, jadi semuanya dibuang. Dashboard berikutnya mengisinya lagi.
+    a.last.clear();
     Ok(Json(json!({ "ok": true })))
 }
 

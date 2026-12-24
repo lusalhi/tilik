@@ -1,6 +1,7 @@
 //! Keadaan aplikasi yang sedang berjalan dan jalur menjalankan pertanyaan.
 use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
+use crate::last::Last;
 use crate::query::compile::{self, Ctx};
 use crate::query::past::Versus;
 use crate::query::sql::{Dialect, Sql, WeekStart};
@@ -10,7 +11,7 @@ use crate::types::{OutCol, Res};
 use chrono::{NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use crate::window::Remote;
@@ -35,6 +36,7 @@ pub struct Pending {
 
 pub struct App {
     pub store: Store,
+    pub last: Last,
     pub dir: PathBuf,
     engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
     pending: Mutex<HashMap<String, Pending>>,
@@ -78,8 +80,8 @@ pub struct Answer {
 }
 
 impl App {
-    pub fn new(store: Store, dir: PathBuf) -> App {
-        App { store, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+    pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
+        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {
@@ -165,6 +167,17 @@ impl App {
         let job = self.job(&r);
         let rows = collect(r.engine.clone(), job).await?;
         Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus })
+    }
+
+    /// true kalau hasil kartu dashboard boleh disimpan. Bisa dimatikan di Pengaturan.
+    pub fn remembers(&self) -> bool {
+        self.store.setting("remember").as_deref() != Some("off")
+    }
+
+    /// Penanda satu hasil: pertanyaannya, isian dashboardnya, dan pengaturan yang ikut menentukan angkanya.
+    pub fn key(&self, ask: &Ask, extra: &Extra) -> String {
+        let vars: std::collections::BTreeMap<_, _> = extra.vars.iter().collect();
+        json!([ask, extra.filters, vars, extra.unit, self.tz().name(), self.week() == WeekStart::Sunday]).to_string()
     }
 
     pub async fn sync(self: &Arc<App>, id: i64) -> Res<()> {
@@ -284,7 +297,7 @@ mod tests {
 
     #[tokio::test]
     async fn uploads_that_are_never_saved_are_let_go() {
-        let app = Arc::new(App::new(Store::memory().unwrap(), std::env::temp_dir()));
+        let app = Arc::new(App::new(Store::memory().unwrap(), Last::none(), std::env::temp_dir()));
         let held = || {
             let mut k: Vec<String> = app.pending.lock().unwrap().keys().cloned().collect();
             k.sort();
@@ -323,7 +336,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tilik-settle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("mine.db"), "").unwrap();
-        let app = App::new(Store::memory().unwrap(), dir.clone());
+        let app = App::new(Store::memory().unwrap(), Last::none(), dir.clone());
         let add = |kind: &str, path: &str| app.store.add_source("x", Dialect::Sqlite, &ConnSpec { path: Some(path.into()), ..Default::default() }, kind).unwrap();
         let ids = [add("uploads", "/before/mine.db"), add("sample", "/before/other.db"), add("user", "/before/mine.db")];
         app.settle().unwrap();

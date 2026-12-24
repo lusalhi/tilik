@@ -8,6 +8,7 @@ mod export;
 mod history;
 mod import;
 mod insight;
+mod last;
 mod query;
 mod sample;
 mod starter;
@@ -176,7 +177,7 @@ fn start(a: Args) -> Res<()> {
         return desk::detach(&dir);
     }
     let _ = std::fs::remove_file(&port_file);
-    let app = Arc::new(app::App::new(store::Store::open(&dir.join("tilik.db"))?, dir.clone()));
+    let app = Arc::new(app::App::new(store::Store::open(&dir.join("tilik.db"))?, last::Last::new(dir.join("results.db")), dir.clone()));
     app.settle()?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let l = rt.block_on(listen(a.port))?;

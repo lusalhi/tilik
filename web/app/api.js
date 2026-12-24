@@ -97,6 +97,21 @@ export async function withCards(s, ask) {
   return s;
 }
 
+let asked = null;
+/**
+ * Hasil terakhir yang tersimpan untuk satu kartu, atau null: { at, res }. Pertanyaan dari kartu-kartu yang muncul
+ * bersamaan dikirim sekali jalan, supaya tidak mengantre di belakang kuerinya.
+ */
+export function lastResult(body) {
+  if (boot.get()?.settings.remember === "off") return Promise.resolve(null);
+  if (!asked) {
+    const items = [];
+    asked = { items, got: Promise.resolve().then(() => { asked = null; return post("/api/last", { items }); }).catch(() => []) };
+  }
+  const i = asked.items.push(body) - 1;
+  return asked.got.then((all) => all[i] || null);
+}
+
 // Koleksi
 
 export const library = store(null);
