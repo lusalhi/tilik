@@ -58,12 +58,12 @@ export const renewing = store(false);
 /** Perbarui semua salinan. Yang dari database yang sama bergantian, supaya database itu tidak dibebani sekaligus. */
 export async function updateCopies() {
   if (renewing.get()) return;
-  const by = {}, done = [], bad = [];
-  for (const c of list.get() || []) if (!c.busy) (by[c.source] ||= []).push(c);
+  const by = new Map(), done = [], bad = [];
+  for (const c of list.get() || []) if (!c.busy) by.set(c.source, [...(by.get(c.source) || []), c]);
   const busy = (id, on) => list.set((l) => (l || []).map((c) => (c.card === id ? { ...c, busy: on } : c)));
   renewing.set(true);
   const slow = setTimeout(() => toast("Updating copies. You can keep working."), 1500);
-  await Promise.all(Object.values(by).map(async (some) => {
+  await Promise.all([...by.values()].map(async (some) => {
     for (const c of some) {
       busy(c.card, true);
       try { await post(`/api/cards/${c.card}/copy`); done.push(c); } catch (e) { if (e.message !== "Copying was stopped.") bad.push({ c, e }); }

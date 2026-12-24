@@ -92,23 +92,26 @@ const APART = ["created_at", "updated_at", "long_text", "url", "image", "score",
 /** Kolom yang bernama dan berjenis sama di kedua sisi. */
 function sameNames(q, S, source) {
   const key = (i) => i.label.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const fits = (i) => !VAGUE.has(key(i)) && !APART.includes(i.semantic) && (["text", "date"].includes(i.ty) || (i.ty === "int" && CODE.test(i.label.trim())));
+  const fits = (i) => !VAGUE.has(key(i)) && !APART.includes(i.semantic) && (["text", "date", "datetime"].includes(i.ty) || (i.ty === "int" && CODE.test(i.label.trim())));
   const right = (columnsOf({ db: q.db, source }, S)[0]?.items || []).filter(fits);
   const left = columnsOf(q, S).filter((g) => !g.linked && g.title !== "Formula column").flatMap((g) => g.items).filter(fits);
-  return right.flatMap((r) => { const l = left.find((x) => key(x) === key(r) && x.ty === r.ty); return l ? [{ left: l.ref, right: r.ref }] : []; });
+  const pairs = right.flatMap((r) => { const l = left.find((x) => key(x) === key(r) && x.ty === r.ty); return l ? [{ on: { left: l.ref, right: r.ref }, exact: r.ty === "datetime" }] : []; });
+  // Tanggal beserta jamnya jarang persis sama, jadi baru dipakai kalau tidak ada pasangan lain.
+  const best = pairs.filter((p) => !p.exact);
+  return (best.length ? best : pairs).map((p) => p.on);
 }
 
-/** Tebak pasangan kolom penghubung: dari relasi yang dikenal, atau dari nama kolomnya. */
+/** Tebak pasangan kolom penghubung: dari relasi yang dikenal, atau dari nama kolomnya. `named` menandai yang kedua. */
 function guessOn(q, S, source) {
   const t = S.byId.get(source.table), base = q.source.table && S.byId.get(q.source.table);
   const from = !t ? [] : [base && { t: base }, ...(q.joins || []).map((j) => j.source.table && { t: S.byId.get(j.source.table), join: j.alias })].filter((x) => x?.t);
   for (const { t: b, join } of from) {
     const j = join ? { join } : {};
-    for (const f of b.fields) if (f.fk_field && t.fields.some((x) => x.id === f.fk_field)) return [{ left: { field: f.id, ...j }, right: { field: f.fk_field } }];
-    for (const f of t.fields) if (f.fk_field && b.fields.some((x) => x.id === f.fk_field)) return [{ left: { field: f.fk_field, ...j }, right: { field: f.id } }];
+    for (const f of b.fields) if (f.fk_field && t.fields.some((x) => x.id === f.fk_field)) return { on: [{ left: { field: f.id, ...j }, right: { field: f.fk_field } }] };
+    for (const f of t.fields) if (f.fk_field && b.fields.some((x) => x.id === f.fk_field)) return { on: [{ left: { field: f.fk_field, ...j }, right: { field: f.id } }] };
   }
   const same = sameNames(q, S, source);
-  return same.length ? same : [{}];
+  return same.length ? { on: same, named: true } : { on: [{}] };
 }
 
 function JoinEditor({ q, S, types, value, index, onSave, onDrop, close, engine }) {
@@ -118,9 +121,9 @@ function JoinEditor({ q, S, types, value, index, onSave, onDrop, close, engine }
     const base = sourceName(source, S), used = [sourceName(q.source, S), ...(q.joins || []).map((x) => x.alias)].map((s) => s.toLowerCase());
     let alias = base, n = 2;
     while (used.includes(alias.toLowerCase())) alias = `${base} ${n++}`;
-    const on = guessOn(q, S, source);
+    const { on, named } = guessOn(q, S, source);
     set({ alias, source, kind: "left", on, show: true });
-    setAuto(!!on[0].left);
+    setAuto(!!named);
   }} />`;
   const before = { ...q, joins: (q.joins || []).slice(0, value ? index : undefined) };
   const L = columnsOf(before, S, types).filter((g) => !g.linked && g.title !== "Formula column"), R = columnsOf({ db: q.db, source: j.source }, S).slice(0, 1);
