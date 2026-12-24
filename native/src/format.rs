@@ -307,7 +307,7 @@ pub fn between(from: &str, to: &str, this_year: Option<i64>) -> String {
     format!("{from}{DASH}{}{}", day(b), year(b.y))
 }
 
-fn part(v: &Value, bucket: &str) -> String {
+pub fn part(v: &Value, bucket: &str) -> String {
     let raw = || v.as_str().map_or_else(|| v.to_string(), str::to_string);
     let Some(n) = number(v).map(|n| n as usize) else { return raw() };
     match bucket {

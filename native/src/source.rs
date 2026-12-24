@@ -5,6 +5,7 @@ use crate::data::{Col, Fail, Field, Schema, Source, Table, del, get, post, put};
 use crate::folder::{broad, crumbs, list, sheet, title};
 use crate::format::{Fmt, ago, count, date, num, show};
 use crate::look::*;
+use crate::query::mark;
 use crate::over::{Row, dropdown, item, risky, select};
 use crate::ui::*;
 use crate::upload::{dropped, pick};
@@ -217,20 +218,6 @@ fn type_name(ty: &str) -> &'static str {
         _ => "Unknown",
     }
 }
-/// Ikon sebuah kolom, dari arti dan jenis isinya.
-fn mark(f: &Field) -> &'static str {
-    match (f.semantic.as_deref().unwrap_or_default(), f.ty.as_str()) {
-        ("pk" | "fk", _) => "key",
-        (_, "date" | "datetime") => "calendar",
-        ("latitude" | "longitude", "int" | "float") => "pin",
-        (_, "int" | "float") => "number",
-        (_, "bool") => "bool",
-        (_, "json") => "json",
-        (_, "binary") => "binary",
-        (_, "time") => "clock",
-        _ => "text",
-    }
-}
 /// Ringkasan isi kolom, dari baris yang dibaca saat sinkronisasi.
 fn facts(f: &Field) -> Vec<(&'static str, String)> {
     let Some(s) = f.stats.as_ref().filter(|s| s.sampled > 0.0) else { return Vec::new() };
@@ -354,7 +341,7 @@ fn column(sh: Shell, f: Signal<Rc<Field>>, open: Signal<Option<i64>>, around: Si
         let f = f.get();
         let kind = target().map(|t| format!("to {}", t.0)).or_else(|| f.semantic.as_deref().and_then(|s| SEMANTIC.iter().find(|x| x.0 == s)).map(|s| s.1.to_string())).unwrap_or_else(|| type_name(&f.ty).into());
         row().gap(p(11.0)).px(p(16.0)).h(p(43.0)).opacity(if f.hidden { 0.55f32 } else { 1.0 })
-            .child(icon(mark(&f), 15.0).text_color(INK3)).child(say(f.label.clone(), 650, 14.0, 21.0).whitespace_nowrap().flex_none())
+            .child(icon(mark(f.semantic.as_deref(), &f.ty), 15.0).text_color(INK3)).child(say(f.label.clone(), 650, 14.0, 21.0).whitespace_nowrap().flex_none())
             .child(say(f.name.clone(), 450, 12.5, 18.75).font_family(MONO).text_color(INK2).truncate().flex_shrink(1.0))
             .child(say(f.description.clone().unwrap_or_default(), 450, 12.5, 18.75).text_color(INK2).truncate().flex_1())
             .child(tag(kind)).child(icon(if on.get() { "chevUp" } else { "chevDown" }, 14.0).text_color(INK3))
@@ -385,7 +372,7 @@ fn column(sh: Shell, f: Signal<Rc<Field>>, open: Signal<Option<i64>>, around: Si
                     let keys: Vec<&Field> = t.fields.iter().filter(|x| x.semantic.as_deref() == Some("pk") || x.name.eq_ignore_ascii_case("id")).collect();
                     (!keys.is_empty()).then(|| std::iter::once(Row::Title(t.label.clone())).chain(keys.into_iter().map(|x| {
                         let to = x.id;
-                        item(mark(x), x.label.clone(), move || edit(|f, v| f.fk_field = v.as_i64(), "fk_field", to.into()))
+                        item(mark(x.semantic.as_deref(), &x.ty), x.label.clone(), move || edit(|f, v| f.fk_field = v.as_i64(), "fk_field", to.into()))
                     })).collect::<Vec<_>>())
                 }).flatten().collect());
                 return Some(field("References", dropdown(sh, "References", shown, Some("Search target tables"), rows)));

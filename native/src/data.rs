@@ -242,6 +242,8 @@ pub struct Card {
     pub ask: Value,
     pub viz: Value,
     pub trashed: bool,
+    pub cols: Vec<Col>,
+    pub folder_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -297,6 +299,7 @@ pub struct Source {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Schema {
+    pub source: Source,
     pub tables: Vec<Table>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

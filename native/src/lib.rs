@@ -14,6 +14,7 @@ mod look;
 mod model;
 mod over;
 mod plot;
+mod query;
 mod rows;
 mod rules;
 mod settings;
