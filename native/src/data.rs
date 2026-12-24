@@ -26,16 +26,24 @@ impl Fail {
 
 /// Satu permintaan ke mesin di komputer ini. Dijalankan di utas lain supaya jendelanya tidak ikut menunggu.
 fn ask(method: &str, path: &str, body: Option<String>) -> Result<Vec<u8>, Fail> {
+    let body = body.unwrap_or_default();
+    speak(method, path, "application/json", body.len() as u64, &mut body.as_bytes())
+}
+fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read) -> Result<Vec<u8>, Fail> {
     let port = PORT.load(Ordering::Relaxed);
     let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);
     let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(stopped)?;
     // Batas waktu kueri diatur mesin. Yang ini hanya menjaga agar jendelanya tidak menunggu selamanya.
     s.set_read_timeout(Some(Duration::from_secs(3700))).map_err(stopped)?;
-    let body = body.unwrap_or_default();
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes())).map_err(stopped)?;
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
+    let sent = s.write_all(head.as_bytes()).and_then(|_| std::io::copy(body, &mut s));
     let mut raw = Vec::new();
-    s.read_to_end(&mut raw).map_err(stopped)?;
+    let got = s.read_to_end(&mut raw);
+    // Mesin boleh menolak sebelum semuanya terkirim, dan jawabannya itulah yang menjelaskan sebabnya.
+    if raw.is_empty() {
+        sent.map_err(stopped)?;
+        got.map_err(stopped)?;
+    }
     let (code, body) = answer(&raw).ok_or_else(|| Fail::new("Tilik's engine gave an answer that can't be read.", path))?;
     if (200..300).contains(&code) {
         return Ok(body);
@@ -83,8 +91,57 @@ pub async fn post<T: DeserializeOwned + Send + 'static>(path: impl Into<String>,
 pub async fn put(path: impl Into<String>, body: Value) -> Result<Value, Fail> {
     call("PUT", path.into(), Some(body)).await
 }
+/// Ganti pengaturan. Jawabannya keadaan yang baru.
+pub async fn set(body: Value) -> Result<Boot, Fail> {
+    call("PUT", "/api/settings".into(), Some(body)).await
+}
 pub async fn del(path: impl Into<String>) -> Result<Value, Fail> {
     call("DELETE", path.into(), None).await
+}
+/// Kirim satu berkas ke mesin. Isinya dialirkan, jadi berkas yang besar tidak dimuat ke memori jendela ini.
+pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
+    let work = blocking(move || {
+        const MARK: &str = "----tilik-berkas-7c1e5a90";
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let bad = |e: std::io::Error| Fail::new("This file can't be opened.", e);
+        let open = std::fs::File::open(&file).map_err(bad)?;
+        let info = open.metadata().map_err(bad)?;
+        if !info.is_file() {
+            return Err(Fail { message: format!("\"{name}\" is a folder. Choose a file."), detail: None });
+        }
+        let size = info.len();
+        let safe = name.replace('\\', "\\\\").replace('"', "%22").replace(['\r', '\n'], " ");
+        let head = format!("--{MARK}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        let tail = format!("\r\n--{MARK}--\r\n");
+        let all = head.len() as u64 + size + tail.len() as u64;
+        let raw = speak("POST", "/api/upload", &format!("multipart/form-data; boundary={MARK}"), all, &mut head.as_bytes().chain(open.take(size)).chain(tail.as_bytes()))?;
+        serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
+    });
+    work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
+}
+/// Hasil baca sebuah berkas, sebelum disimpan sebagai tabel.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub token: String,
+    pub file: String,
+    pub sheets: Vec<Sheet>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Sheet {
+    pub name: String,
+    pub rows: i64,
+    pub cols: Vec<SheetCol>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SheetCol {
+    pub name: String,
+    pub kind: String,
+    pub options: Vec<String>,
+    pub samples: Vec<Option<String>>,
+    pub note: Option<String>,
 }
 /// Alamat satu halaman antarmuka web.
 pub fn address(path: &str) -> String {
@@ -95,6 +152,9 @@ pub fn address(path: &str) -> String {
 #[serde(default)]
 pub struct Boot {
     pub now: String,
+    pub version: String,
+    pub data_dir: String,
+    pub timezone: String,
     /// Data contoh masih dibuat.
     pub preparing: bool,
     pub settings: Map<String, Value>,
@@ -225,6 +285,13 @@ pub struct Source {
     pub name: String,
     pub kind: String,
     pub status: String,
+    pub engine: String,
+    pub error: Option<String>,
+    pub version: Option<String>,
+    pub synced_at: Option<String>,
+    pub spec: Value,
+    pub has_password: bool,
+    pub tables: i64,
     pub suggested: Vec<i64>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -239,7 +306,48 @@ pub struct Table {
     pub name: String,
     pub hidden: bool,
     pub label: String,
+    pub db_id: i64,
+    pub schema: Option<String>,
+    pub description: Option<String>,
+    pub kind: String,
     pub row_count: Option<i64>,
+    pub fields: Vec<Field>,
+}
+impl Table {
+    /// Ada kata yang dicari di nama atau keterangannya.
+    pub fn has(&self, q: &str) -> bool {
+        let q = q.trim().to_lowercase();
+        q.is_empty() || format!("{} {} {} {}", self.label, self.name, self.schema.as_deref().unwrap_or_default(), self.description.as_deref().unwrap_or_default()).to_lowercase().contains(&q)
+    }
+    /// Skema yang perlu disebut. `public` di PostgreSQL adalah tempat bawaan.
+    pub fn place(&self) -> Option<&str> {
+        self.schema.as_deref().filter(|s| !s.is_empty() && *s != "public")
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Field {
+    pub id: i64,
+    pub name: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub ty: String,
+    pub db_type: String,
+    pub semantic: Option<String>,
+    pub fk_field: Option<i64>,
+    pub coerce: Option<String>,
+    pub hidden: bool,
+    pub stats: Option<Stats>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Stats {
+    pub sampled: f64,
+    pub distinct: f64,
+    pub nulls: f64,
+    pub min: Value,
+    pub max: Value,
+    pub avg: Option<f64>,
 }
 
 /// Hasil yang diingat dari pembukaan sebelumnya, dan kapan itu dihitung.

@@ -98,7 +98,7 @@ impl Shell {
                 let to = untracked(|| to.get());
                 me.tag(&x, json!({ "folder_id": to }), move || me.toast("Moved.", false, None));
             });
-            (field("In folder", select(me, "In folder", 354.0, to, Rc::new(places(&all, skip)))), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Main, "", "Move").on_press(move || {
+            (field("In folder", select(me, "In folder", move || to.get(), places(&all, skip), move |v| to.set(v))), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Main, "", "Move").on_press(move || {
                 away(&go);
                 shut();
             })])
@@ -161,23 +161,23 @@ impl Shell {
 }
 
 /// Lebar isi halaman yang tidak memenuhi jendela.
-fn broad() -> f64 {
+pub fn broad() -> f64 {
     (window().width.0 as f64 - 48.0).min(1032.0)
 }
-fn sheet() -> View {
+pub fn sheet() -> View {
     view().w(move || p(broad())).self_center().pt(p(28.0)).pb(p(80.0))
 }
-fn title(name: &str, note: &'static str, tools: Vec<View>) -> View {
+pub fn title(name: &str, note: impl Into<String>, tools: Vec<View>) -> View {
+    let note = note.into();
     view().flex_row().items_start().gap(p(8.0)).mb(p(20.0))
-        .child(view().flex_1().child(say(name.to_string(), 700, 23.0, 28.75).letter_spacing(p(-0.46))).when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(3.0)))))
+        .child(view().flex_1().child(say(name.to_string(), 700, 23.0, 28.75).letter_spacing(p(-0.46))).when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(3.0)).max_w(p(560.0)))))
         .children(tools)
 }
 /// Jalan kembali ke folder di atasnya.
-fn crumbs(sh: Shell, ups: &[Item]) -> View {
-    let one = |name: String, to: Option<i64>| say(name.clone(), 600, 13.0, 19.5).hover(|s| s.text_color(LINK)).cursor_pointer().accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || sh.go(Page::Folder(to)));
-    let mut out = row().gap(p(5.0)).mb(p(7.0)).text_color(INK3).child(one("Collection".into(), None));
-    for f in ups {
-        out = out.child(icon("chevRight", 13.0)).child(one(f.name.clone(), Some(f.id)));
+pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
+    let mut out = row().gap(p(5.0)).mb(p(7.0)).text_color(INK3);
+    for (i, (name, to)) in ups.into_iter().enumerate() {
+        out = out.when(i > 0, |v| v.child(icon("chevRight", 13.0))).child(say(name.clone(), 600, 13.0, 19.5).hover(|s| s.text_color(LINK)).cursor_pointer().accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || sh.go(to.clone())));
     }
     out
 }
@@ -185,7 +185,7 @@ fn badge(x: &Item) -> View {
     row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(NOOK).text_color(INK2).child(icon(sign(x), 17.0))
 }
 /// Daftar berbingkai. Garis pemisahnya milik baris di bawahnya, seperti di web.
-fn list(rows: Vec<View>) -> View {
+pub fn list(rows: Vec<View>) -> View {
     let n = rows.len();
     view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).children(rows.into_iter().enumerate().map(move |(i, r)| {
         let (top, end) = (if i == 0 { 11.0 } else { 0.0 }, if i + 1 == n { 11.0 } else { 0.0 });
@@ -213,7 +213,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
             }));
         }
         let note = if id.is_none() { "All saved questions and dashboards." } else { "" };
-        Some(view().when(id.is_some(), |v| v.child(crumbs(sh, &ups[..ups.len().saturating_sub(1)]))).child(title(me.as_ref().map_or("Collection", |x| &x.name), note, tools)))
+        Some(view().when(id.is_some(), |v| v.child(crumbs(sh, std::iter::once(("Collection".to_string(), Page::Folder(None))).chain(ups[..ups.len().saturating_sub(1)].iter().map(|f| (f.name.clone(), Page::Folder(Some(f.id))))).collect()))).child(title(me.as_ref().map_or("Collection", |x| &x.name), note, tools)))
     });
     let find = row().h(p(40.0)).px(p(13.0)).gap(p(9.0)).mb(p(12.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3)
         .child(icon("search", 16.0)).child(line(q, "Search the whole collection", false));
@@ -284,7 +284,7 @@ pub fn trash(sh: Shell) -> View {
                     .child(tool("Delete forever", 28.0, icon("trash", 14.0)).on_press(move || purge(vec![gone.clone()])))
             }).collect())
         };
-        view().child(crumbs(sh, &[])).child(title("Trash", "You can restore items at any time until they are deleted forever.", tools)).child(body)
+        view().child(crumbs(sh, vec![("Collection".into(), Page::Folder(None))])).child(title("Trash", "You can restore items at any time until they are deleted forever.", tools)).child(body)
     }))))
 }
 

@@ -90,7 +90,59 @@ pub fn small(sign: &str, name: &'static str) -> View {
 }
 /// Kotak isian satu baris. Bingkainya sama dengan yang di web.
 pub fn typed(text: Signal<String>, hold: &'static str, first: bool, done: impl Fn() + 'static) -> View {
-    row().h(p(36.0)).px(p(11.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS)).child(line(text, hold, first).on_submit(move |_: &str| done()))
+    boxed(line(text, hold, first).on_submit(move |_: &str| done()))
+}
+/// Bingkai sebuah isian.
+pub fn boxed(inside: Input) -> View {
+    row().h(p(36.0)).px(p(11.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS)).child(inside)
+}
+/// Isian yang baru disimpan setelah selesai diketik.
+pub fn late(name: &'static str, value: &str, hold: &'static str, save: impl Fn(String) + 'static) -> View {
+    let (text, last, me) = (signal(value.to_string()), signal(value.to_string()), element_ref());
+    me.on_focus_out(move || {
+        let t = untracked(|| text.get()).trim().to_string();
+        if t != untracked(|| last.get()) {
+            last.set(t.clone());
+            save(t);
+        }
+    });
+    field(name, typed(text, hold, false, || ()).element_ref(&me))
+}
+/// Beberapa pilihan pendek yang berjajar.
+pub fn seg<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn() -> T + Clone + 'static, all: Vec<(T, &'static str, &'static str)>, on: impl Fn(T) + Clone + 'static) -> View {
+    row().flex_none().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label(name).children(all.into_iter().map(move |(v, t, sign)| {
+        let (now, on) = (now.clone(), on.clone());
+        let me = v.clone();
+        let is = computed(move || now() == me);
+        row().h(p(28.0)).px(p(10.0)).gap(p(6.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(t)
+            .bg(move || if is.get() { LIFT } else { fade(WASH, 0.0, 0.0) }).text_color(move || if is.get() { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || on(v.clone()))
+            .when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).child(say(t, 600, 12.5, 18.75).whitespace_nowrap())
+    }))
+}
+pub fn switch(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
+    let (a, b, c) = (on.clone(), on.clone(), on.clone());
+    row().gap(p(9.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Switch).label(name).on_press(move || set(!untracked(&on)))
+        .child(view().w(p(34.0)).h(p(20.0)).flex_none().rounded(p(10.0)).bg(move || if a() { ACTION } else { EDGE })
+            .child(view().absolute().top(p(3.0)).left(move || p(if b() { 17.0 } else { 3.0 })).w(p(14.0)).h(p(14.0)).rounded(p(7.0)).bg(move || if c() { ON_ACTION } else { CARD })))
+        .child(say(name, 550, 14.0, 21.0).whitespace_nowrap())
+}
+/// Kotak merah berisi apa yang gagal dan rinciannya.
+pub fn problem(e: &crate::data::Fail, again: Option<Box<dyn Fn()>>) -> View {
+    view().flex_row().items_start().gap(p(11.0)).px(p(15.0)).py(p(13.0)).my(p(10.0)).rounded(p(12.0)).bg(DANGER_WASH).accessible(true).role(AccessibilityRole::Alert)
+        .child(icon("alert", 20.0).text_color(DANGER).mt(p(1.0)))
+        .child(view().flex_1().min_w(p(0.0)).items_start().child(say(e.message.clone(), 650, 14.0, 21.0))
+            .when_some(e.detail.clone(), |v, d| v.child(say(d, 500, 12.5, 18.75).font_family(MONO).text_color(INK2).mt(p(5.0)).selectable(true)))
+            .when_some(again, |v, go| v.child(small("refresh", "Try again").mt(p(10.0)).on_press(move || go()))))
+}
+pub fn note(sign: &str, t: impl Into<String>, good: bool) -> View {
+    view().flex_row().items_start().gap(p(8.0)).text_color(if good { GOOD } else { INK2 }).child(icon(sign, 15.0).mt(p(2.0))).child(say(t.into(), if good { 600 } else { 450 }, 13.0, 19.5).flex_1())
+}
+/// Label kecil di ujung baris.
+pub fn tag(t: impl Into<String>) -> View {
+    row().px(p(8.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).flex_none().child(say(t.into(), 600, 11.5, 17.25).text_color(INK2).whitespace_nowrap())
+}
+pub fn head2(t: &'static str) -> Text {
+    say(t, 700, 16.0, 21.6)
 }
 /// Isian tanpa bingkai.
 pub fn line(text: Signal<String>, hold: &'static str, first: bool) -> Input {

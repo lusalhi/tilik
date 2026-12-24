@@ -1,10 +1,12 @@
 //! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
 use crate::board::board;
 use crate::Order;
-use crate::data::{Boot, Item, Picked, get, put};
+use crate::data::{Boot, Fail, Item, Picked, Source, get, put};
 use crate::find::finder;
 use crate::format::set_prefs;
 use crate::home::home;
+use crate::settings::settings;
+use crate::source::{data, source, table};
 use crate::look::*;
 use crate::folder::{folder, trash};
 use crate::over::{Dialog, Menu, Toast, item, overlay, toasts};
@@ -23,6 +25,10 @@ pub enum Page {
     Summary(i64),
     Folder(Option<i64>),
     Trash,
+    Data,
+    Source(i64),
+    Table(i64),
+    Settings,
 }
 
 /// Keadaan yang dipakai semua halaman.
@@ -31,13 +37,15 @@ pub struct Shell {
     /// Halaman yang pernah dibuka, dan yang sedang tampil.
     trail: Signal<(Vec<Page>, usize)>,
     pub library: Signal<Option<Rc<Vec<Item>>>>,
+    pub sources: Signal<Option<Rc<Vec<Source>>>>,
+    pub boot: Signal<Rc<Boot>>,
     pub hint: Signal<Option<Hint>>,
     pub full: Signal<bool>,
     pub over: Signal<Option<Menu>>,
     pub dialog: Signal<Option<Dialog>>,
     pub toast: Signal<Option<Toast>>,
     find: Signal<bool>,
-    ready: Signal<Option<Result<(), crate::data::Fail>>>,
+    ready: Signal<Option<Result<(), Fail>>>,
 }
 impl Shell {
     pub fn page(&self) -> Page {
@@ -82,18 +90,48 @@ impl Shell {
             }
         });
     }
+    /// Pasang pengaturan yang baru dibaca.
+    fn booted(&self, b: Boot) {
+        set_prefs(&b.now, &b.settings);
+        set_color_scheme(match b.settings.get("theme").and_then(|t| t.as_str()) {
+            Some("dark") => Appearance::Dark,
+            Some("light") => Appearance::Light,
+            _ => Appearance::default(),
+        });
+        self.boot.set(Rc::new(b));
+    }
+    pub fn set(&self, name: &str, v: serde_json::Value) {
+        let (me, body) = (*self, serde_json::json!({ name: v }));
+        spawn(async move {
+            match crate::data::set(body).await {
+                Ok(b) => me.booted(b),
+                Err(e) => me.failed(&e),
+            }
+        });
+    }
+    /// Baca daftar sumber data, dan ulangi selama masih ada yang tabelnya sedang dibaca.
+    pub async fn watch_sources(self) {
+        loop {
+            match get::<Vec<Source>>("/api/sources").await {
+                Ok(all) => {
+                    let busy = all.iter().any(|s| s.status == "syncing");
+                    self.sources.set(Some(Rc::new(all)));
+                    if !busy {
+                        return;
+                    }
+                }
+                Err(e) => return self.failed(&e),
+            }
+            _ = blocking(|| std::thread::sleep(std::time::Duration::from_millis(1200))).await;
+        }
+    }
     fn start(&self) {
         let me = *self;
         me.ready.set(None);
         spawn(async move {
             let got = get::<Boot>("/api/boot").await;
             if let Ok(b) = &got {
-                set_prefs(&b.now, &b.settings);
-                set_color_scheme(match b.settings.get("theme").and_then(|t| t.as_str()) {
-                    Some("dark") => Appearance::Dark,
-                    Some("light") => Appearance::Light,
-                    _ => Appearance::default(),
-                });
+                me.booted(b.clone());
             }
             let mut wait = got.as_ref().is_ok_and(|b| b.preparing);
             me.ready.set(Some(got.map(|_| ())));
@@ -115,22 +153,18 @@ pub fn slim() -> bool {
 
 fn bar(sh: Shell) -> View {
     let small = |sign, name, by: isize| tool(name, 28.0, icon(sign, 16.0)).on_press(move || sh.turn(by));
-    let link = move |sign: &str, name: &'static str, to: Option<Page>, path: &'static str| {
+    let link = move |sign: &str, name: &'static str, to: Page| {
         let mine = to.clone();
         let here = move || match (&mine, sh.page()) {
-            (Some(Page::Folder(_)), Page::Folder(_) | Page::Trash) => true,
-            (Some(m), now) => *m == now,
-            _ => false,
+            (Page::Folder(_), Page::Folder(_) | Page::Trash) | (Page::Data, Page::Data | Page::Source(_) | Page::Table(_)) => true,
+            (m, now) => *m == now,
         };
         let lit = here.clone();
         row().h(p(34.0)).px(move || p(if slim() { 10.0 } else { 12.0 })).gap(p(7.0)).rounded(p(8.0)).flex_none().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name)
             .bg(move || if here() { WASH } else { fade(PAGE, 0.0, 0.0) })
             .text_color(move || if lit() { INK } else { INK2 })
             .hover(|s| s.text_color(INK))
-            .on_press(move || match &to {
-                Some(p) => sh.go(p.clone()),
-                None => sh.web(path),
-            })
+            .on_press(move || sh.go(to.clone()))
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
     let fresh = move |e: &PressEvent| {
@@ -140,12 +174,12 @@ fn bar(sh: Shell) -> View {
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
         .child(row().mr(move || p(if slim() { 2.0 } else { 14.0 })).cursor_pointer().accessible(true).label("Tilik, go to home").on_press(move || sh.go(Page::Home)).child(logo()))
-        .child(row().gap(p(2.0)).child(link("home", "Home", Some(Page::Home), "/")).child(link("database", "Data", None, "/data")).child(link("folder", "Collection", Some(Page::Folder(None)), "/collection")))
+        .child(row().gap(p(2.0)).child(link("home", "Home", Page::Home)).child(link("database", "Data", Page::Data)).child(link("folder", "Collection", Page::Folder(None))))
         .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
             .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say("Ctrl K", 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
         .child(button(Kind::Main, "plus", "New").on_press(move |e: &PressEvent| fresh(e)))
-        .child(tool("Settings", 34.0, icon("settings", 16.0)).on_press(move || sh.web("/settings")))
+        .child(tool("Settings", 34.0, icon("settings", 16.0)).on_press(move || sh.go(Page::Settings)))
 }
 
 fn page(sh: Shell) -> impl IntoElement {
@@ -166,6 +200,10 @@ fn page(sh: Shell) -> impl IntoElement {
                 Page::Board(id, from) => board(sh, format!("/api/boards/{id}"), Some(id), from),
                 Page::Folder(id) => folder(sh, id),
                 Page::Trash => trash(sh),
+                Page::Data => data(sh),
+                Page::Source(id) => source(sh, id),
+                Page::Table(id) => table(sh, id),
+                Page::Settings => settings(sh),
                 Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
             })),
         }))
@@ -198,7 +236,7 @@ fn obey(me: WindowRef) {
 #[component]
 pub fn App() -> impl IntoElement {
     let first = FIRST.with(|f| f.get());
-    let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), ready: signal(None) };
+    let sh = Shell { trail: signal((vec![Page::Home], 0)), library: signal(None), sources: signal(None), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), ready: signal(None) };
     if let Some(id) = first {
         sh.go(Page::Board(id, Rc::default()));
     }

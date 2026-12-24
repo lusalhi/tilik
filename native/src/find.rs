@@ -70,7 +70,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         let mut out = Vec::new();
         for s in get::<Vec<Source>>("/api/sources").await.unwrap_or_default() {
             let all = get::<Schema>(format!("/api/sources/{}/schema", s.id)).await.unwrap_or_default().tables;
-            out.extend(all.into_iter().filter(|t| !t.hidden).map(|t| Found { group: "Tables", name: t.label, more: t.name, hint: s.name.clone(), icon: "table", goal: Goal::Web(format!("/table/{}", t.id)) }));
+            out.extend(all.into_iter().filter(|t| !t.hidden).map(|t| Found { group: "Tables", name: t.label, more: t.name, hint: s.name.clone(), icon: "table", goal: Goal::Web(crate::source::browse(s.id, t.id)) }));
         }
         tables.set(Rc::new(out));
     });
@@ -78,6 +78,8 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: match path {
             "/collection" => Goal::Here(Page::Folder(None)),
             "/trash" => Goal::Here(Page::Trash),
+            "/data" => Goal::Here(Page::Data),
+            "/settings" => Goal::Here(Page::Settings),
             _ => Goal::Web(path.into()),
         } });
         let all = [library(sh), tables.get().to_vec(), pages.to_vec()].concat();

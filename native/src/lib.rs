@@ -2,6 +2,7 @@
 mod app;
 mod board;
 mod cells;
+mod connect;
 mod data;
 mod drill;
 mod find;
@@ -15,11 +16,14 @@ mod over;
 mod plot;
 mod rows;
 mod rules;
+mod settings;
 mod sketch;
+mod source;
 mod steps;
 mod table;
 mod tabs;
 mod ui;
+mod upload;
 
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;

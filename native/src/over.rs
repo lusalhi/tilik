@@ -44,6 +44,8 @@ pub struct Menu {
     y: f64,
     end: bool,
     least: f64,
+    /// Kotak cari di atasnya, untuk daftar yang panjang.
+    find: Option<&'static str>,
     rows: Rc<Vec<Row>>,
 }
 /// Dialog yang sedang terbuka. Isi dan tombolnya dibuat saat dialognya tampil, jadi keadaannya ikut hilang saat ditutup.
@@ -74,8 +76,8 @@ impl Shell {
         self.dialog.set(Some(Dialog { title: title.into(), w, make: Rc::new(make) }));
     }
     /// Tanya dulu sebelum mengerjakan yang tidak bisa dibatalkan.
-    pub fn confirm(&self, title: impl Into<String>, text: &'static str, yes: &'static str, go: impl Fn() + 'static) {
-        let (me, go) = (*self, Rc::new(go) as Go);
+    pub fn confirm(&self, title: impl Into<String>, text: impl Into<String>, yes: &'static str, go: impl Fn() + 'static) {
+        let (me, go, text) = (*self, Rc::new(go) as Go, text.into());
         self.dialog(title, 420.0, move || {
             let (go, enter) = (go.clone(), go.clone());
             let shut = move || me.dialog.set(None);
@@ -83,7 +85,7 @@ impl Shell {
                 shut();
                 away(&enter);
             });
-            (view().child(say(text, 450, 14.0, 21.0)), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Danger, "", yes).on_press(move || {
+            (view().child(say(text.clone(), 450, 14.0, 21.0)), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Danger, "", yes).on_press(move || {
                 shut();
                 away(&go);
             })])
@@ -102,7 +104,7 @@ impl Shell {
     }
     pub fn pop(&self, x: f64, y: f64, end: bool, rows: Vec<Row>) {
         self.hint.set(None);
-        self.over.set(Some(Menu { x, y, end, least: 190.0, rows: Rc::new(rows) }));
+        self.over.set(Some(Menu { x, y, end, least: 190.0, find: None, rows: Rc::new(rows) }));
     }
     pub fn toast(&self, text: impl Into<String>, bad: bool, act: Option<(&'static str, Go)>) {
         let (toast, n) = (self.toast, untracked(|| self.toast.with(|t| t.as_ref().map_or(0, |t| t.n))) + 1);
@@ -135,25 +137,81 @@ pub fn overlay(sh: Shell) -> AnyElement {
         .into_element()
 }
 
-/// Pilihan yang isinya terbuka sebagai menu. w: lebar kotaknya.
-pub fn select<T: Clone + PartialEq + 'static>(sh: Shell, name: &'static str, w: f64, now: Signal<T>, all: Rc<Vec<(T, String)>>) -> View {
-    let shown = all.clone();
-    row().w(p(w)).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name)
-        .child(say(move || SharedString::from(now.with(|n| shown.iter().find(|(v, _)| v == n).map_or(String::new(), |(_, t)| t.trim_start().to_string()))), 550, 14.0, 21.0).truncate().flex_1())
-        .child(icon("chevDown", 14.0).text_color(INK3))
-        .on_press(move |e: &PressEvent| {
-            let rows = all.iter().map(|(v, t)| {
-                let (on, v) = (untracked(|| now.with(|n| n == v)), v.clone());
-                choice(t.clone(), on, move || now.set(v.clone()))
-            }).collect();
-            let (at, own) = (e.page_position, e.position);
+/// Tombol yang membuka daftar tepat di bawahnya, selebar tombolnya. find: tulisan di kotak carinya.
+pub fn dropdown(sh: Shell, name: &'static str, shown: impl Fn() -> String + 'static, find: Option<&'static str>, rows: impl Fn() -> Vec<Row> + 'static) -> View {
+    let me = element_ref();
+    let rows = Rc::new(rows);
+    row().element_ref(&me).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label(name)
+        .child(say(move || SharedString::from(shown()), 550, 14.0, 21.0).text_color(INK).truncate().flex_1()).child(icon("chevDown", 14.0).text_color(INK3))
+        .on_press(move || {
+            let (me, rows) = (me.clone(), rows.clone());
             sh.hint.set(None);
-            sh.over.set(Some(Menu { x: (at.x.0 - own.x.0) as f64, y: (at.y.0 - own.y.0) as f64 + 42.0, end: false, least: w, rows: Rc::new(rows) }));
+            spawn(async move {
+                if let Some(m) = me.measure().await {
+                    let (w, h) = (m.frame.size.width.0 as f64, m.frame.size.height.0 as f64);
+                    sh.over.set(Some(Menu { x: m.page.x.0 as f64, y: m.page.y.0 as f64 + h + 6.0, end: false, least: w, find, rows: Rc::new(untracked(|| rows())) }));
+                }
+            });
         })
 }
+/// Satu dari beberapa pilihan. Daftar yang panjang bisa dicari.
+pub fn select<T: Clone + PartialEq + 'static>(sh: Shell, name: &'static str, now: impl Fn() -> T + Clone + 'static, all: Vec<(T, String)>, on: impl Fn(T) + Clone + 'static) -> View {
+    let (all, see) = (Rc::new(all), now.clone());
+    let (mine, find) = (all.clone(), (all.len() > 14).then_some("Search"));
+    let shown = move || {
+        let v = see();
+        mine.iter().find(|(x, _)| *x == v).map_or(String::new(), |(_, t)| t.trim_start().to_string())
+    };
+    dropdown(sh, name, shown, find, move || {
+        let v = now();
+        all.iter().map(|(x, t)| {
+            let (x, on) = (x.clone(), on.clone());
+            choice(t.clone(), x == v, move || on(x.clone()))
+        }).collect()
+    })
+}
 
+impl Row {
+    fn tall(&self) -> f64 {
+        match self {
+            Row::Line => LINE_H,
+            Row::Title(_) => TITLE_H,
+            Row::Head(..) => HEAD_H,
+            Row::Item(_) => ITEM_H,
+        }
+    }
+}
+/// Yang cocok dengan semua kata yang diketik, beserta judul kelompoknya. Paling banyak 200, supaya tetap ringan.
+fn sift(rows: &[Row], q: &str) -> Vec<Row> {
+    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let mut out: Vec<Row> = Vec::new();
+    let mut group: Option<&Row> = None;
+    for r in rows {
+        match r {
+            Row::Title(_) => group = Some(r),
+            Row::Item(i) => {
+                let t = format!("{} {}", i.name, match group {
+                    Some(Row::Title(g)) => g.as_str(),
+                    _ => "",
+                }).to_lowercase();
+                if words.iter().all(|w| t.contains(w)) {
+                    out.extend(group.take().cloned());
+                    out.push(r.clone());
+                }
+            }
+            _ if words.is_empty() => out.push(r.clone()),
+            _ => {}
+        }
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}
+
+const FIND_H: f64 = 43.0;
 fn menu(sh: Shell, m: Menu) -> View {
-    let Menu { x, y, end, least, rows } = m;
+    let Menu { x, y, end, least, find, rows } = m;
     let wide_of = |r: &Row| match r {
         Row::Line => 0.0,
         Row::Title(t) => wide(t, 650, 12.0) + 20.0,
@@ -161,48 +219,82 @@ fn menu(sh: Shell, m: Menu) -> View {
         Row::Item(i) => wide(&i.name, 550, 13.5) + 20.0 + if i.icon.is_empty() { 0.0 } else { 26.0 } + if i.tick.is_some() { 26.0 } else { 0.0 },
     };
     let w = (rows.iter().map(wide_of).fold(0.0, f64::max) + 13.0).ceil().clamp(least, least.max(360.0));
-    let tall: f64 = rows.iter().map(|r| match r {
-        Row::Line => LINE_H,
-        Row::Title(_) => TITLE_H,
-        Row::Head(..) => HEAD_H,
-        Row::Item(_) => ITEM_H,
-    }).sum::<f64>() + 12.0;
+    let extra = if find.is_some() { FIND_H } else { 0.0 };
+    let tall = rows.iter().map(Row::tall).sum::<f64>() + 12.0 + extra;
     let (ww, wh) = untracked(|| (window().width.0 as f64, window().height.0 as f64));
-    let h = tall.min(wh - 16.0);
+    let h = tall.min(wh - 16.0).min(if find.is_some() { 380.0 } else { f64::MAX });
     let left = if end { x - w } else { x }.min(ww - w - 8.0).max(8.0);
     let top = y.min(wh - h - 8.0).max(8.0);
 
     let shut = move || sh.over.set(None);
-    let items: Rc<Vec<usize>> = Rc::new(rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Item(_))).map(|(i, _)| i).collect());
-    let at: Signal<Option<usize>> = signal(None);
-    let always = || KeyOptions { when: When::Always, ..KeyOptions::default() };
-    let step = move |items: Rc<Vec<usize>>, by: isize| {
-        let n = items.len().max(1) as isize;
-        at.update(|a| *a = Some(match a {
-            Some(i) => (*i as isize + by).rem_euclid(n) as usize,
-            None if by > 0 => 0,
-            None => n as usize - 1,
-        }));
-    };
-    let (up, down, rows2, items2) = (items.clone(), items.clone(), rows.clone(), items.clone());
-    on_key_with("escape", always(), move |_| shut());
-    on_key_with("up", always(), move |_| step(up.clone(), -1));
-    on_key_with("down", always(), move |_| step(down.clone(), 1));
-    on_key_with("enter", always(), move |_| {
-        if let Some(Row::Item(i)) = at.get_untracked().and_then(|a| rows2.get(items2[a])) {
-            shut();
-            away(&i.go);
+    let q = signal(String::new());
+    let all = rows.clone();
+    let shown: Signal<Rc<Vec<Row>>> = signal_with(Rc::new(if find.is_some() { sift(&all, "") } else { all.to_vec() }), SignalEquals::Never);
+    // Yang sedang dipilih, dihitung dari baris yang tampil. Daftar yang bisa dicari mulai dari pilihan yang sekarang dipakai.
+    let ticked = |rows: &[Row]| rows.iter().position(|r| matches!(r, Row::Item(i) if i.tick == Some(true)));
+    let at: Signal<Option<usize>> = signal(if find.is_some() { untracked(|| shown.with(|r| ticked(r))) } else { None });
+    let list = element_ref();
+    let bring = {
+        let list = list.clone();
+        move |i: usize| {
+            let y: f64 = untracked(|| shown.with(|r| r[..i].iter().map(Row::tall).sum()));
+            list.scroll_to(point(px(0.0), p((y - h / 2.0 + extra).max(0.0))), false);
         }
-    });
-    let draw = |(k, r): (usize, &Row)| match r {
+    };
+    let always = || KeyOptions { when: When::Always, ..KeyOptions::default() };
+    let step = {
+        let bring = bring.clone();
+        move |by: isize| {
+            let rows = untracked(|| shown.get());
+            let items: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Item(_))).map(|(i, _)| i).collect();
+            if items.is_empty() {
+                return;
+            }
+            let n = items.len() as isize;
+            let here = untracked(|| at.get()).and_then(|a| items.iter().position(|i| *i == a));
+            let to = match here {
+                Some(i) => (i as isize + by).rem_euclid(n),
+                None if by > 0 => 0,
+                None => n - 1,
+            };
+            at.set(Some(items[to as usize]));
+            bring(items[to as usize]);
+        }
+    };
+    let take = move || {
+        let go = untracked(|| at.get()).and_then(|a| untracked(|| shown.with(|r| match r.get(a) {
+            Some(Row::Item(i)) => Some(i.go.clone()),
+            _ => None,
+        })));
+        if let Some(go) = go {
+            shut();
+            away(&go);
+        }
+    };
+    let down = step.clone();
+    on_key_with("escape", always(), move |_| shut());
+    on_key_with("up", always(), move |_| step(-1));
+    on_key_with("down", always(), move |_| down(1));
+    on_key_with("enter", always(), move |_| take());
+    if let Some(i) = untracked(|| at.get()) {
+        set_timeout(Duration::from_millis(30), move || bring(i));
+    }
+    let mouse = Rc::new(std::cell::Cell::new(None::<(f32, f32)>));
+    let draw = move |k: usize, r: &Row| match r {
         Row::Line => view().h(p(1.0)).mx(p(4.0)).my(p(5.0)).flex_none().bg(LINE2),
         Row::Title(t) => view().h(p(TITLE_H)).px(p(10.0)).pt(p(9.0)).flex_none().child(say(t.clone(), 650, 12.0, 18.0).text_color(INK2).truncate()),
         Row::Head(a, b) => view().h(p(HEAD_H)).px(p(9.0)).pt(p(6.0)).flex_none().child(say(a.clone(), 650, 13.5, 20.0).truncate()).child(say(b.clone(), 450, 12.5, 18.75).text_color(INK2).truncate()),
         Row::Item(i) => {
-            let me = items.iter().position(|n| *n == k);
-            let (go, ink) = (i.go.clone(), if i.danger { DANGER } else { INK });
+            let (go, ink, mouse) = (i.go.clone(), if i.danger { DANGER } else { INK }, mouse.clone());
             row().h(p(ITEM_H)).px(p(10.0)).gap(p(10.0)).rounded(p(8.0)).flex_none().cursor_pointer().accessible(true).role(AccessibilityRole::Menuitem).label(i.name.clone())
-                .bg(move || if at.get() == me { WASH } else { fade(RAISE, 0.0, 0.0) }).on_mouse_enter(move |_: &MouseEvent| at.set(me))
+                .bg(move || if at.get() == Some(k) { WASH } else { fade(RAISE, 0.0, 0.0) })
+                .on_mouse_move(move |e: &MouseEvent| {
+                    // Daftar yang bergeser di bawah tetikus yang diam tidak mengubah pilihan.
+                    let now = (e.page_position.x.0, e.page_position.y.0);
+                    if mouse.replace(Some(now)) != Some(now) && untracked(|| at.get()) != Some(k) {
+                        at.set(Some(k));
+                    }
+                })
                 .on_press(move || {
                     shut();
                     away(&go);
@@ -212,10 +304,23 @@ fn menu(sh: Shell, m: Menu) -> View {
                 .when_some(i.tick, |v, on| v.child(view().w(p(16.0)).flex_none().when(on, |v| v.child(icon("check", 16.0)))))
         }
     };
+    let body = dynamic(move || {
+        let rows = shown.get();
+        if rows.is_empty() {
+            return vec![say("No matches.", 450, 13.0, 19.5).text_color(INK2).p(p(12.0)).into_element()];
+        }
+        rows.iter().enumerate().map(|(k, r)| draw(k, r).into_element()).collect()
+    });
     view().absolute().left(p(0.0)).top(p(0.0)).size_full()
         .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().on_press(shut).on_wheel(move |_: &WheelEvent| shut()))
-        .child(view().absolute().left(p(left)).top(p(top)).w(p(w)).h(p(h)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Menu)
-            .child(scroll().flex_1().child(view().p(p(5.0)).children(rows.iter().enumerate().map(draw)))))
+        .child(view().absolute().left(p(left)).top(p(top)).w(p(w)).h(move || p(if find.is_some() { shown.with(|r| r.iter().map(Row::tall).sum::<f64>().max(43.0) + 12.0 + extra).min(h) } else { h })).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Menu)
+            .when_some(find, |v, hold| v.child(row().h(p(FIND_H - 1.0)).flex_none().px(p(13.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 15.0))
+                .child(line(q, hold, true).on_change(move |t: &str| {
+                    let rows = sift(&all, t);
+                    at.set(rows.iter().position(|r| matches!(r, Row::Item(_))));
+                    shown.set(Rc::new(rows));
+                }))))
+            .child(scroll().element_ref(&list).flex_1().child(view().p(p(5.0)).child(body))))
 }
 
 fn frame(sh: Shell, d: Dialog) -> View {
@@ -253,4 +358,23 @@ pub fn toasts(sh: Shell) -> AnyElement {
                 })))
                 .child(small().px(p(5.0)).py(p(5.0)).child(icon("x", 14.0).text_color(rgb(link))).on_press(shut))))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn searching_a_menu_keeps_only_groups_with_a_match() {
+        let rows = [Row::Title("Orders".into()), item("", "ID", || ()), item("", "City", || ()), Row::Title("Members".into()), item("", "ID", || ())];
+        let names = |q: &str| sift(&rows, q).iter().map(|r| match r {
+            Row::Title(t) => format!("# {t}"),
+            Row::Item(i) => i.name.clone(),
+            _ => String::new(),
+        }).collect::<Vec<_>>();
+        assert_eq!(names("id"), ["# Orders", "ID", "# Members", "ID"]);
+        assert_eq!(names("members id"), ["# Members", "ID"]);
+        assert_eq!(names("").len(), 5);
+        assert!(names("zzz").is_empty());
+    }
 }
