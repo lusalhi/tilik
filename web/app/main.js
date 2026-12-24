@@ -12,7 +12,7 @@ import { askUrl, newQuery } from "./model.js";
 import { FolderDialog } from "./dialogs.js";
 import { inWindow, tooOld, openInBrowser } from "./window.js";
 
-const Logo = () => html`<svg width="52" height="25" aria-hidden="true" viewBox="0 0 1488 712"><g fill="var(--ink)"><path transform="matrix(1 0 0 -1 0 700)" d="M248.6 -9.8Q209.4 -9.8 175.2 5.2Q141 20.2 120.5 54.1Q100 88 100 144.6V607.6L225.6 675.4V179.2Q225.6 136.4 237.4 114.2Q249.2 92 282.6 92Q292.6 92 305.4 94.2Q318.2 96.4 333 100.4V5Q312.2 -2.6 291.2 -6.2Q270.2 -9.8 248.6 -9.8ZM10 396.4V493H333V396.4Z"/><path transform="matrix(1 0 0 -1 945 700)" d="M394.8 0 252.4 225.2 175.2 138.6V294.4L363.8 493H522L343.2 308.6L542.6 0ZM61.2 0V697H185.8V0Z"/></g><path fill="var(--nila)" d="M397 207h125v493h-125z"/><circle fill="var(--nila)" cx="459.5" cy="73" r="70"/><path fill="var(--kunyit)" d="M600 3h125v697h-125z"/><path fill="var(--bata)" d="M803 207h125v493h-125z"/><circle fill="var(--bata)" cx="865.5" cy="73" r="70"/></svg>`;
+const Logo = () => html`<svg width="24" height="25" aria-hidden="true" viewBox="0 0 100 104"><path fill="var(--nila)" d="M0 48h28v56H0z"/><circle fill="var(--nila)" cx="14" cy="26" r="14"/><path fill="var(--kunyit)" d="M36 0h28v104H36z"/><path fill="var(--bata)" d="M72 48h28v56H72z"/><circle fill="var(--bata)" cx="86" cy="26" r="14"/></svg>`;
 
 const ROUTES = [
   [/^\/$/, () => html`<${HomePage} />`, "Home"],
