@@ -88,7 +88,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 
 - **Charts:** line, area, bar, row, combined, composition, pie, scatter, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
-- **Dashboards:** drag to arrange, filter every card at once, refresh on a timer, and show full screen.
+- **Dashboards:** drag to arrange, split into tabs, filter every card at once, refresh on a timer, and show full screen.
 - **Automatic summaries:** one click turns a table into a dashboard.
 - **Version history:** look at earlier versions of a question or dashboard, and go back to one. Tilik keeps up to 50 of each.
 - **Copy as image:** one click puts a chart, a table or a whole dashboard on the clipboard, ready to paste into a chat or a slide.

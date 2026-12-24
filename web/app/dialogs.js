@@ -6,6 +6,7 @@ import { Btn, Icon, Dialog, Field, Input, Area, Select, toast, failed, Loading, 
 import { show, num, when, ago } from "./format.js";
 import { askUrl, typeIcon } from "./model.js";
 import { go } from "./router.js";
+import { split, join } from "./layout.js";
 
 /** Folder sebagai pilihan bertingkat. */
 export function folderOptions(lib, skip) {
@@ -44,7 +45,7 @@ export function MoveDialog({ item, onClose }) {
   <//>`;
 }
 
-const PARTS = { name: "name", description: "description", data: "data", formulas: "formulas", filters: "filters", summary: "summary", sorting: "sorting", sql: "SQL", variables: "variables", display: "display", titles: "card titles", layout: "layout", text: "text" };
+const PARTS = { name: "name", description: "description", data: "data", formulas: "formulas", filters: "filters", summary: "summary", sorting: "sorting", sql: "SQL", variables: "variables", display: "display", titles: "card titles", tabs: "tabs", layout: "layout", text: "text" };
 const listed = (l) => (l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0]);
 const named = (l) => (l.length > 3 ? `${l.length} cards` : listed(l.map((n) => `"${n}"`)));
 /** Satu kalimat tentang apa yang berubah di sebuah versi dibanding versi sebelumnya. */
@@ -95,18 +96,26 @@ export async function trashItem(item, after) {
 export function AddToBoard({ card, onClose }) {
   const lib = library.use();
   const boards = (lib || []).filter((x) => x.kind === "board" && !x.trashed_at);
-  const add = async (id) => {
+  const [found, setFound] = useState(null);
+  const pick = async (id) => {
     try {
       const b = id ? await get(`/api/boards/${id}`) : { name: card.name, description: null, folder_id: card.folder_id ?? null, params: [], tiles: [] };
-      const y = b.tiles.reduce((m, t) => Math.max(m, t.y + t.h), 0), small = ["number", "trend", "gauge"].includes(card.viz?.type);
-      const body = { ...b, tiles: [...b.tiles.map(({ card, ...t }) => t), { kind: "card", card_id: card.id, x: 0, y, w: small ? 6 : 12, h: small ? 4 : 8, opts: {} }] };
-      const r = id ? await put(`/api/boards/${id}`, body) : await post("/api/boards", body);
-      loadLibrary().catch(() => {});
-      onClose();
-      toast(`Already in "${b.name}".`, { action: { label: "Open", on: () => go(`/dashboard/${r.id}`) } });
+      const d = { ...b, ...split(b.tiles.map((t, k) => ({ ...t, k }))) };
+      if (d.tabs.length) setFound(d); else await add(d);
     } catch (e) { failed(e); }
   };
-  return html`<${Dialog} title="Add to dashboard" width=${420} class="flush" onClose=${onClose}><${SearchList} groups=${[{ items: [{ key: "new", label: "New dashboard", icon: "plus" }] }, { title: "Dashboard", items: boards.map((b) => ({ key: b.id, label: b.name, icon: "board" })) }]} placeholder="Search dashboards" onPick=${(x) => add(x.key === "new" ? null : x.key)} /><//>`;
+  const add = async (b, tab) => {
+    try {
+      const y = b.tiles.filter((t) => t.tab === tab).reduce((m, t) => Math.max(m, t.y + t.h), 0), small = ["number", "trend", "gauge"].includes(card.viz?.type);
+      const body = { ...b, tiles: join({ ...b, tiles: [...b.tiles, { tab, kind: "card", card_id: card.id, x: 0, y, w: small ? 6 : 12, h: small ? 4 : 8, opts: {} }] }).map(({ card, k, ...t }) => t) };
+      const r = b.id ? await put(`/api/boards/${b.id}`, body) : await post("/api/boards", body);
+      loadLibrary().catch(() => {});
+      onClose();
+      toast(`Already in "${b.name}".`, { action: { label: "Open", on: () => go(`/dashboard/${r.id}${tab ? `?_tab=${encodeURIComponent(tab)}` : ""}`) } });
+    } catch (e) { failed(e); }
+  };
+  if (found) return html`<${Dialog} key="tab" title="Add to which tab?" sub=${found.name} width=${420} class="flush" onClose=${onClose}><${SearchList} groups=${[{ items: found.tabs.map((x) => ({ key: x.id, label: x.text, icon: "tabs" })) }]} placeholder="Search tabs" onPick=${(x) => add(found, x.key)} /><//>`;
+  return html`<${Dialog} title="Add to dashboard" width=${420} class="flush" onClose=${onClose}><${SearchList} groups=${[{ items: [{ key: "new", label: "New dashboard", icon: "plus" }] }, { title: "Dashboard", items: boards.map((b) => ({ key: b.id, label: b.name, icon: "board" })) }]} placeholder="Search dashboards" onPick=${(x) => pick(x.key === "new" ? null : x.key)} /><//>`;
 }
 
 /** Menu unduh hasil lengkap, bukan hanya yang tampil di layar. */
