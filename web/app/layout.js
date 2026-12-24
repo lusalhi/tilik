@@ -99,7 +99,7 @@ export function Grid({ tiles, edit, onLayout, render }) {
     return html`<div ref=${box} class="grid narrow">${list.map((t) => html`<div key=${t.k} class=${cls("tile", t.kind, t.w > 8 && "full")} style=${{ height: t.kind === "text" ? "auto" : (t.kind === "heading" ? 1 : Math.max(t.h, least(t)[1])) * ROW - GAP + "px" }}>${render(t, {})}</div>`)}</div>`;
   }
   return html`<div ref=${box} class=${cls("grid", edit && "edit")} style=${{ height: Math.max(0, tall) + "px", "--cw": cw + "px" }}>
-    ${w > 0 && drag && (() => { const p = show.find((t) => t.k === drag.k); return html`<div class="ghost" style=${{ left: p.x * cw + "px", top: p.y * ROW + "px", width: p.w * cw - GAP + "px", height: p.h * ROW - GAP + "px" }}></div>`; })()}
+    ${w > 0 && drag && (() => { const p = show.find((t) => t.k === drag.k); return html`<div class="ghost" style=${{ left: Math.round(p.x * cw) + "px", top: p.y * ROW + "px", width: wide(p) + "px", height: p.h * ROW - GAP + "px" }}></div>`; })()}
     ${w > 0 && show.map((t) => {
       const me = drag?.k === t.k, o = me && tiles.find((x) => x.k === t.k);
       const px = me && drag.mode === "move" ? { left: o.x * cw + drag.dx, top: o.y * ROW + drag.dy, width: wide(o), height: o.h * ROW - GAP } : { left: t.x * cw, top: t.y * ROW, width: wide(t), height: t.h * ROW - GAP };
@@ -111,9 +111,51 @@ export function Grid({ tiles, edit, onLayout, render }) {
   </div>`;
 }
 
+const foot = (tiles) => tiles.reduce((m, t) => Math.max(m, t.y + t.h), 0);
+
 /** Tempat kosong pertama untuk kotak baru. */
 export function room(tiles, w, h) {
-  const bottom = tiles.reduce((m, t) => Math.max(m, t.y + t.h), 0);
+  const bottom = foot(tiles);
   for (let y = Math.max(0, bottom - h); y <= bottom; y++) for (let x = 0; x + w <= COLS; x++) if (!tiles.some((t) => hit(t, { x, y, w, h }))) return { x, y, w, h };
   return { x: 0, y: bottom, w, h };
 }
+
+// Tab disimpan sebagai judul selebar halaman yang membawa `opts.tab`, dan kotak di bawahnya jadi isinya.
+// Tilik lama menampilkannya sebagai satu halaman panjang berjudul, jadi datanya tetap bisa dipakai di sana.
+const marks = (t) => t.kind === "heading" && typeof t.opts?.tab === "string";
+
+/** Pisahkan kotak dari penyimpanan menjadi tab dan isinya. Letak tiap kotak dihitung dari atas tabnya. */
+export function split(all) {
+  const heads = all.filter(marks).sort((a, b) => a.y - b.y);
+  // Tab yang tinggal satu, misalnya karena yang lain dihapus di Tilik lama, jadi judul biasa.
+  if (heads.length < 2) return { tabs: [], tiles: all.map((t) => (marks(t) ? { ...t, opts: { text: t.opts.text } } : t)) };
+  const tabs = [];
+  for (const h of heads) tabs.push({ id: tabs.some((x) => x.id === h.opts.tab) ? nextTab([...tabs, ...heads.map((x) => ({ id: x.opts.tab }))]) : h.opts.tab, text: h.opts.text || `Tab ${tabs.length + 1}` });
+  const tiles = all.filter((t) => !marks(t)).map((t) => {
+    // Kotak yang berada di atas tab pertama ikut tab pertama.
+    const i = Math.max(0, heads.filter((h) => h.y <= t.y).length - 1), h = heads[i];
+    return { ...t, tab: tabs[i].id, y: t.y < h.y ? t.y : Math.max(0, t.y - h.y - h.h) };
+  });
+  // Tilik lama bisa menaruh kotak di samping judulnya, jadi yang bertumpuk dirapikan lagi.
+  const tidy = new Map(tabs.flatMap((x) => {
+    const mine = tiles.filter((t) => t.tab === x.id);
+    return (mine.some((a, i) => mine.some((b, j) => j > i && hit(a, b))) ? settle(mine) : mine).map((t) => [t.k, t]);
+  }));
+  return { tabs, tiles: tiles.map((t) => tidy.get(t.k)) };
+}
+
+/** Kebalikan dari `split`: satu deret kotak yang siap disimpan. */
+export function join({ tabs, tiles }) {
+  const bare = ({ tab, ...t }, down) => ({ ...t, y: t.y + down });
+  if (!tabs.length) return tiles.map((t) => bare(t, 0));
+  let y = 0;
+  return tabs.flatMap((x) => {
+    const mine = tiles.filter((t) => t.tab === x.id), top = y + 1;
+    const head = { kind: "heading", card_id: null, x: 0, y, w: COLS, h: 1, opts: { text: x.text, tab: x.id } };
+    y = top + foot(mine);
+    return [head, ...mine.map((t) => bare(t, top))];
+  });
+}
+
+/** Tanda pengenal untuk tab baru, yang belum dipakai tab lain. */
+export const nextTab = (tabs) => `t${1 + Math.max(0, ...tabs.map((x) => Number(/^t(\d{1,9})$/.exec(x.id)?.[1] || 0)))}`;

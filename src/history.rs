@@ -101,8 +101,12 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
     add(a["params"] != b["params"], "filters");
     let (p, q) = (tiles(a), tiles(b));
     let (gone, new) = moved(&p, &q);
+    let (m, n) = (tabs(&p), tabs(&q));
+    let named = |l: &[&Value]| l.iter().map(|t| t["opts"].clone()).collect::<Vec<_>>();
+    add(named(&m) != named(&n), "tabs");
+    let is_tab = |t: &Value| m.iter().chain(&n).any(|x| std::ptr::eq(*x, t));
     let texts = |l: &[&Value]| {
-        let mut v: Vec<_> = l.iter().filter(|t| t["kind"] != "card").map(|t| format!("{} {}", t["kind"], t["opts"])).collect();
+        let mut v: Vec<_> = l.iter().filter(|t| t["kind"] != "card" && !is_tab(t)).map(|t| format!("{} {}", t["kind"], t["opts"])).collect();
         v.sort();
         v
     };
@@ -114,13 +118,25 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
     };
     // Penghuninya ikut dibandingkan, supaya dua kartu seukuran yang bertukar tempat tetap tercatat.
     let who = |t: &Value| if t["kind"] == "card" { t["card_id"].clone() } else { json!([t["kind"], if written { &Value::Null } else { &t["opts"] }]) };
-    let place = |l: &[&Value]| l.iter().map(|t| (["x", "y", "w", "h"].map(|k| t[k].clone()), who(t))).collect::<Vec<_>>();
+    // Letak dihitung dari atas tabnya, supaya mengubah satu tab tidak dianggap menggeser isi tab lain.
+    let place = |l: &[&Value], own: &[&Value], other: &[&Value]| {
+        let mut v = vec![];
+        for t in l.iter().filter(|t| !is_tab(t)) {
+            let i = own.iter().rposition(|h| h["y"].as_i64() <= t["y"].as_i64()).unwrap_or(0);
+            let top = own.get(i).map_or(0, |h| h["y"].as_i64().unwrap_or(0) + 1);
+            // Dashboard yang baru dibagi: isinya yang lama ada di tab pertama.
+            let tab = own.get(i).filter(|_| i > 0 || !other.is_empty()).map(|h| h["opts"]["tab"].to_string());
+            v.push((tab, t["y"].as_i64().unwrap_or(0) - top, ["x", "w", "h"].map(|k| t[k].clone()), who(t)));
+        }
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
     add(!gone.is_empty() || !new.is_empty(), "cards");
     if gone.is_empty() && new.is_empty() {
         let (c, d) = (cards(&p), cards(&q));
         add(c.iter().zip(&d).any(|(m, n)| m.1["maps"] != n.1["maps"]), "filters");
         add(c.iter().zip(&d).any(|(m, n)| m.1["title"] != n.1["title"]), "titles");
-        add(place(&p) != place(&q), "layout");
+        add(place(&p, &m, &n) != place(&q, &n, &m), "layout");
     }
     add(written, "text");
     out
@@ -128,6 +144,12 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
 
 fn tiles(v: &Value) -> Vec<&Value> {
     v["tiles"].as_array().map(|l| l.iter().collect()).unwrap_or_default()
+}
+
+/// Judul yang menandai awal sebuah tab, seperti `split` di web/app/layout.js. Kalau cuma satu, itu judul biasa.
+fn tabs<'a>(l: &[&'a Value]) -> Vec<&'a Value> {
+    let v: Vec<_> = l.iter().copied().filter(|t| t["kind"] == "heading" && t["opts"]["tab"].is_string()).collect();
+    if v.len() > 1 { v } else { vec![] }
 }
 
 /// Nama pertanyaan yang hilang dari dashboard dan yang baru ditambahkan.
@@ -310,6 +332,31 @@ mod tests {
             s.save_board(&board(id, tiles)).unwrap();
             let l = s.versions("board", id).unwrap();
             assert_eq!((l.len(), &l[0]["changes"]), (n + 2, &want));
+        }
+    }
+
+    #[test]
+    fn tabs_are_told_apart_from_the_layout() {
+        let s = Store::memory().unwrap();
+        let (a, b) = (s.save_card(&card(0, "Omzet", "SELECT 1")).unwrap(), s.save_card(&card(0, "Stok", "SELECT 1")).unwrap());
+        let on = |id: i64, y| Tile { y, ..tile(Some(id), 0, json!({})) };
+        let tab = |id: &str, text: &str, y| Tile { kind: "heading".into(), y, w: 24, h: 1, ..tile(None, 0, json!({ "text": text, "tab": id })) };
+        let id = s.save_board(&board(0, vec![on(a, 0), on(b, 4)])).unwrap();
+        let steps = [
+            // Dibagi: kartu yang ada jadi isi tab pertama.
+            (vec![tab("t1", "Satu", 0), on(a, 1), on(b, 5), tab("t2", "Dua", 9)], json!(["tabs"])),
+            (vec![tab("t1", "Satu", 0), on(a, 1), tab("t2", "Dua", 5), on(b, 6)], json!(["layout"])),
+            (vec![tab("t1", "Penjualan", 0), on(a, 1), tab("t2", "Dua", 5), on(b, 6)], json!(["tabs"])),
+            (vec![tab("t2", "Dua", 0), on(b, 1), tab("t1", "Penjualan", 5), on(a, 6)], json!(["tabs"])),
+            // Catatan di tab pertama tidak membuat isi tab kedua tampak bergeser.
+            (vec![tab("t2", "Dua", 0), on(b, 1), Tile { y: 5, ..tile(None, 0, json!({ "text": "Catatan" })) }, tab("t1", "Penjualan", 9), on(a, 10)], json!(["layout", "text"])),
+            (vec![on(b, 0), Tile { y: 4, ..tile(None, 0, json!({ "text": "Catatan" })) }], json!(["tabs", "cards"])),
+            (vec![tab("t1", "Sendiri", 0), on(b, 1), Tile { y: 5, ..tile(None, 0, json!({ "text": "Catatan" })) }], json!(["layout", "text"])),
+        ];
+        for (n, (tiles, want)) in steps.into_iter().enumerate() {
+            s.save_board(&board(id, tiles)).unwrap();
+            let l = s.versions("board", id).unwrap();
+            assert_eq!((n, l.len(), &l[0]["changes"]), (n, n + 2, &want));
         }
     }
 

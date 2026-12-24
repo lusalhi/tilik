@@ -1,5 +1,5 @@
 // Halaman dashboard: melihat, menyaring, dan menyusun.
-import { html, memo, useState, useEffect, useMemo, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
+import { html, memo, useState, useEffect, useLayoutEffect, useMemo, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
 import { get, post, put, schema, withCards, loadLibrary, library, tag } from "./api.js";
 import { download } from "./window.js";
 import { copyImage, picked } from "./picture.js";
@@ -11,7 +11,7 @@ import { Param, filled } from "./params.js";
 import { DrillMenu } from "./ask.js";
 import { SaveDialog, MoveDialog, SqlDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { columnsOf, refLabel, sameRef, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
-import { Grid, settle, room } from "./layout.js";
+import { Grid, settle, room, split, join, nextTab } from "./layout.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 let serial = 0;
@@ -25,7 +25,14 @@ function fromUrl(p, raw) {
   if (p.type === "date") return /^\d{4}-\d\d-\d\d$/.test(v) ? { op: "on", args: [v] } : undefined;
   return { op: "=", args: [].concat(v) };
 }
-const withKeys = (b) => ({ ...b, params: b.params || [], tiles: b.tiles.map((t) => ({ ...t, opts: t.opts || {}, k: t.k || `k${++serial}` })) });
+const withKeys = (b) => ({ ...b, params: b.params || [], ...split(b.tiles.map((t) => ({ ...t, opts: t.opts || {}, k: t.k || `k${++serial}` }))) });
+/** Ganti beberapa kotak tanpa mengubah urutan yang lain. */
+const swap = (d, list) => ({ ...d, tiles: d.tiles.map((t) => list.find((n) => n.k === t.k) || t) });
+/** Lepas satu kotak dari tabnya, lalu rapikan yang tersisa di sana. */
+const without = (d, k) => {
+  const t = d.tiles.find((x) => x.k === k), rest = d.tiles.filter((x) => x.k !== k);
+  return swap({ ...d, tiles: rest }, settle(rest.filter((x) => x.tab === t.tab)));
+};
 
 export function BoardPage({ id, query }) {
   // Isi halaman yang diganti dari dalam: membuka versi lama, atau kembali dari sana.
@@ -126,6 +133,13 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
     return v;
   });
   const [arrived] = useState(values);
+  // Garis bawah di depan dipakai supaya tidak pernah sama dengan nama filter.
+  const [at, setAt] = useState(() => query.get("_tab"));
+  const [naming, setNaming] = useState(null);
+  const tab = b.tabs.find((x) => x.id === at) || b.tabs[0];
+  const here = tab ? b.tiles.filter((t) => t.tab === tab.id) : b.tiles;
+  // Hasil tiap kartu diingat, supaya pindah tab tidak menjalankan semuanya lagi.
+  const kept = useRef(new Map());
   const dbs = [...new Set(b.tiles.filter((t) => t.card).map((t) => cardDb(t.card)))].sort().join();
   const srcs = b.tiles.map((t) => t.card?.ask.query?.source.card || "").join();
   useEffect(() => {
@@ -142,8 +156,9 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   useEffect(() => {
     const u = new URLSearchParams();
     for (const p of b.params) if (filled(values[p.id]) ? !same(values[p.id], p.default) : p.default !== undefined) u.set(p.id, JSON.stringify(values[p.id] ?? null));
+    if (tab && tab !== b.tabs[0]) u.set("_tab", tab.id);
     rewrite(path + (u.size ? "?" + u : ""));
-  }, [JSON.stringify(values), path]);
+  }, [JSON.stringify(values), path, tab?.id, b.tabs[0]?.id]);
   useEffect(() => { document.title = `${b.name} \u00b7 Tilik`; }, [b.name]);
   useEffect(() => { if (!every) return; const t = setInterval(() => setTick((n) => n + 1), every * 60e3); return () => clearInterval(t); }, [every]);
   useEffect(() => { document.documentElement.classList.toggle("full", full); return () => document.documentElement.classList.remove("full"); }, [full]);
@@ -158,7 +173,9 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const change = (patch) => setDraft((d) => ({ ...d, ...patch }));
   const setTile = (k, f) => setDraft((d) => ({ ...d, tiles: d.tiles.map((t) => (t.k === k ? f(t) : t)) }));
   const add = (t, w, h) => setDraft((d) => {
-    const n = { opts: {}, card_id: null, ...t, ...room(d.tiles, w, h), k: `k${++serial}` };
+    // Tabnya bisa saja sudah dihapus selama kartunya dimuat.
+    const to = (d.tabs.find((x) => x.id === tab?.id) || d.tabs[0])?.id;
+    const n = { opts: {}, card_id: null, ...t, ...room(d.tiles.filter((x) => x.tab === to), w, h), tab: to, k: `k${++serial}` };
     if (n.card) n.opts = { ...n.opts, maps: Object.fromEntries(d.params.map((p) => [p.id, guess(p, n.card, schemas?.get(cardDb(n.card)))]).filter(([, m]) => m)) };
     setTimeout(() => document.querySelector(".grid .tile:last-child")?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 60);
     return { ...d, tiles: [...d.tiles, n] };
@@ -171,6 +188,40 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       add({ kind: "card", card_id: c.id, card: c }, small ? 6 : 12, small ? 4 : 8);
     } catch (e) { failed(e); }
   };
+  const openTab = (id) => {
+    setAt(id);
+    // Kepala halaman selalu terlihat, jadi isi tab yang baru dimulai dari atas. Di layar HP tabnya ikut tergulung, jadi tidak perlu.
+    if (page.current?.querySelector(".board-head").offsetHeight) scrollTo(0, 0);
+  };
+  const addTab = () => {
+    // Kartu yang sudah ada jadi isi tab pertama.
+    const had = b.tabs.length ? b.tabs : [{ id: "t1", text: "Tab 1" }], id = nextTab(had);
+    setDraft((d) => ({ ...d, tabs: [...had, { id, text: `Tab ${had.length + 1}` }], tiles: d.tabs.length ? d.tiles : d.tiles.map((t) => ({ ...t, tab: "t1" })) }));
+    openTab(id);
+    setNaming(id);
+  };
+  const dropTab = async (x) => {
+    if (b.tiles.some((t) => t.tab === x.id) && !(await confirm({ title: `Delete "${x.text}"?`, text: "Everything on this tab is removed from the dashboard. The questions themselves stay in your collection.", yes: "Delete tab", danger: true }))) return;
+    const i = b.tabs.indexOf(x);
+    openTab((b.tabs[i + 1] || b.tabs[i - 1]).id);
+    setDraft((d) => {
+      const tabs = d.tabs.filter((o) => o.id !== x.id), tiles = d.tiles.filter((t) => t.tab !== x.id);
+      // Tab yang tinggal satu tidak ada gunanya, jadi dashboard kembali jadi satu halaman.
+      return tabs.length > 1 ? { ...d, tabs, tiles } : { ...d, tabs: [], tiles: tiles.map(({ tab, ...t }) => t) };
+    });
+  };
+  const shiftTab = (x, by) => setDraft((d) => {
+    const tabs = d.tabs.filter((o) => o.id !== x.id);
+    tabs.splice(d.tabs.findIndex((o) => o.id === x.id) + by, 0, x);
+    return { ...d, tabs };
+  });
+  const toTab = (k, to) => {
+    setDraft((d) => {
+      const t = d.tiles.find((x) => x.k === k), left = without(d, k);
+      return { ...d, tiles: d.tiles.map((o) => (o.k === k ? { ...t, ...room(d.tiles.filter((x) => x.tab === to.id), t.w, t.h), tab: to.id } : left.tiles.find((x) => x.k === o.k))) };
+    });
+    toast(`Moved to "${to.text}".`, { action: { label: "Open tab", on: () => openTab(to.id) } });
+  };
   const addParam = (p) => {
     let id = p.name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "filter", n = 2;
     while (b.params.some((x) => x.id === id)) id = `${id.replace(/_\d+$/, "")}_${n++}`;
@@ -182,12 +233,13 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
     setBusy(true);
     try {
       const src = { ...b, ...meta };
-      const body = { name: src.name, description: src.description || null, folder_id: src.folder_id ?? null, params: src.params, tiles: src.tiles.map(({ k, card, id, ...t }) => (t.kind === "card" && !t.card_id ? { ...t, card: { name: card.name, description: card.description ?? null, ask: card.ask, viz: { ...card.viz, colors: card.viz.colors } } } : t)) };
+      const body = { name: src.name, description: src.description || null, folder_id: src.folder_id ?? null, params: src.params, tiles: join(src).map(({ k, card, id, ...t }) => (t.kind === "card" && !t.card_id ? { ...t, card: { name: card.name, description: card.description ?? null, ask: card.ask, viz: { ...card.viz, colors: card.viz.colors } } } : t)) };
       if (insight) body.folder_id = (await post("/api/folders", { name: src.name, parent_id: body.folder_id })).id;
       const r = board.id ? await put(`/api/boards/${board.id}`, body) : await post("/api/boards", body);
       loadLibrary().catch(() => {});
       unsaved.check = null;
       if (!board.id) { toast("Dashboard saved."); return go(`/dashboard/${r.id}`, { force: true, replace: true }); }
+      kept.current.clear();
       setBoard(withKeys(await get(`/api/boards/${r.id}`)));
       setDraft(null);
       setOld(null);
@@ -203,6 +255,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
       // Filter yang diubah selama melihat versi lama ikut dibawa kembali. Yang lain tetap seperti sebelumnya.
       const q = new URLSearchParams(query);
       for (const p of b.params) if (!same(values[p.id], arrived[p.id])) q.set(p.id, JSON.stringify(values[p.id] ?? null));
+      if (tab) q.set("_tab", tab.id);
       return onTurn({ first: board, query: q });
     }
     setDraft(null);
@@ -210,7 +263,7 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
   const star = !!library.use()?.some((x) => x.kind === "board" && x.id === board.id && x.starred);
   const cards = b.tiles.filter((t) => t.kind === "card");
   const page = useRef(null);
-  const shot = () => copyImage({ from: page.current.querySelector(":scope > .grid"), title: b.name, note: picked(page.current), page: true });
+  const shot = () => copyImage({ from: page.current.querySelector(":scope > .grid"), title: tab ? `${b.name} \u00b7 ${tab.text}` : b.name, note: picked(page.current), page: true });
 
   if (bad) return html`<main class="page"><${Problem} error=${bad} /></main>`;
   if (!schemas) return html`<main class="page"><${Loading} /></main>`;
@@ -225,37 +278,69 @@ function BoardView({ first, query, fresh, insight, version, onTurn }) {
         return html`<${Param} key=${p.id} p=${{ ...p, col: paramCol(p) }} value=${values[p.id]} onChange=${(v) => setValue(p.id, v)} extra=${gear} />`;
       })}${!edit && b.params.some((p) => !same(values[p.id], p.default)) && html`<button type="button" class="link" onClick=${() => setValues(Object.fromEntries(b.params.filter((p) => p.default !== undefined).map((p) => [p.id, p.default])))}>Reset</button>`}</div>`}
       <div class="acts">${edit ? html`${!old && html`<${Btn} kind="bare" onClick=${cancel}>Cancel<//>`}<${Btn} kind="main" icon="save" busy=${busy} disabled=${!!board.id && !changed} onClick=${saveRef}>${old ? "Restore" : "Save"}<//>`
-        : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="image" kind="bare" aria-label="Copy as image" title="Copy as image" disabled=${!b.tiles.length} onClick=${shot} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
+        : insight ? html`<${Btn} icon="refresh" kind="bare" aria-label="Refresh" onClick=${() => setTick(tick + 1)} /><${Btn} icon="image" kind="bare" aria-label="Copy as image" title="Copy as image" disabled=${!here.length} onClick=${shot} /><${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//><${Btn} kind="main" icon="save" onClick=${() => setDlg("save")}>Save dashboard<//>`
         : html`<${Btn} kind="bare" icon="refresh" aria-label="Refresh all" title="Refresh all" onClick=${() => setTick(tick + 1)} />
           <${Btn} kind="bare" class=${star && "starred"} aria-label="Star" aria-pressed=${star} onClick=${() => tag("board", board.id, { starred: !star }).catch(failed)}><${Icon} n="star" fill=${star} /><//>
           <${Btn} kind="bare" icon=${full ? "shrink" : "expand"} aria-label=${full ? "Exit full screen" : "Full screen"} title=${full ? "Exit full screen" : "Full screen"} onClick=${() => setFull(!full)} />
           <${Menu} items=${[
-            { label: "Copy as image", icon: "image", disabled: !b.tiles.length, on: shot }, "-",
+            { label: "Copy as image", icon: "image", disabled: !here.length, on: shot }, "-",
             { title: "Auto-refresh" }, ...[[0, "Off"], [1, "Every minute"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [60, "Every hour"]].map(([n, label]) => ({ label, checked: every === n, on: () => setEvery(n) })), "-",
-            { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, { label: "Duplicate", icon: "copy", on: () => post("/api/boards", { ...strip(board), name: `${board.name} (copy)`, tiles: board.tiles.map(({ k, id, card, ...t }) => t) }).then((r) => { loadLibrary(); go(`/dashboard/${r.id}`); toast("Copy created."); }, failed) },
+            { label: "Edit details", icon: "pencil", on: () => setDlg("about") }, { label: "Duplicate", icon: "copy", on: () => post("/api/boards", { ...strip(board), name: `${board.name} (copy)`, tiles: join(board).map(({ k, id, card, ...t }) => t) }).then((r) => { loadLibrary(); go(`/dashboard/${r.id}`); toast("Copy created."); }, failed) },
             { label: "Move", icon: "folder", on: () => setDlg("move") }, { label: "Version history", icon: "history", on: () => setDlg("history") }, "-", { label: "Move to trash", icon: "trash", danger: true, on: () => trashItem({ kind: "board", id: board.id, name: board.name }, () => go("/collection", { force: true })) },
           ]} />
           <${Btn} icon="pencil" onClick=${() => setDraft(clone(board))}>Edit<//>`}</div>
+      ${tab && html`<${Tabs} tabs=${b.tabs} at=${tab.id} edit=${edit} naming=${naming} onOpen=${openTab} onNaming=${setNaming} onName=${(id, text) => setDraft((d) => ({ ...d, tabs: d.tabs.map((x) => (x.id === id ? { ...x, text } : x)) }))} onShift=${shiftTab} onDrop=${dropTab} />`}
     </header>
     ${old && html`<${OldVersion} at=${version.at} lost=${version.lost} onBack=${cancel} />`}
     ${b.description && html`<p class="muted about">${b.description}</p>`}
     ${edit && html`<div class="toolbar"><${Drop} class="btn soft small" width=${340} panel=${(close) => html`<${CardPicker} onPick=${(id) => { close(); addCard(id); }} />`}><${Icon} n="plus" size=${14} /><span>Card</span><//>
       <${Btn} small icon="heading" onClick=${() => add({ kind: "heading", opts: { text: "Section heading" } }, 24, 1)}>Heading<//><${Btn} small icon="text" onClick=${() => add({ kind: "text", opts: { text: "" } }, 8, 4)}>Text<//>
-      <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//>
+      <${Drop} class="btn soft small" width=${320} disabled=${!cards.length} panel=${(close) => html`<${NewParam} cards=${cards} schemas=${schemas} close=${close} onAdd=${addParam} />`}><${Icon} n="filter" size=${14} /><span>Filter</span><//><${Btn} small icon="tabs" onClick=${addTab}>Tab<//>
       <span class="muted">Drag a card's title to move it, or its corner to resize it.</span></div>`}
-    ${!b.tiles.length ? html`<${Empty} icon="board" title="This dashboard is empty">${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//>`
-      : html`<${Grid} tiles=${b.tiles} edit=${edit} onLayout=${(tiles) => change({ tiles })} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight}
-          onDrop=${() => setDraft((d) => ({ ...d, tiles: settle(d.tiles.filter((x) => x.k !== t.k)) }))} onChange=${(f) => setTile(t.k, f)} />`} />`}
+    ${!here.length ? html`<${Empty} icon="board" title=${tab ? "This tab is empty" : "This dashboard is empty"}>${edit ? "Add cards from saved questions, headings, or notes with the buttons above." : "Press Edit to start adding cards."}<//>`
+      : html`<${Grid} tiles=${here} edit=${edit} onLayout=${(list) => setDraft((d) => swap(d, list))} render=${(t, grab) => html`<${Tile} t=${t} S=${t.card && schemas.get(cardDb(t.card))} params=${b.params} values=${values} edit=${edit} tick=${tick} grab=${grab} setValue=${setValue} insight=${!!insight} kept=${kept.current} others=${b.tabs.filter((x) => x !== tab)} onTab=${(x) => toTab(t.k, x)}
+          onDrop=${() => setDraft((d) => without(d, t.k))} onChange=${(f) => setTile(t.k, f)} />`} />`}
     ${dlg === "save" && html`<${SaveDialog} title="Save dashboard" what="dashboard" name=${b.name} description=${insight ? "" : b.description} onClose=${() => setDlg(null)} onSave=${(m) => save(m)} />`}
     ${dlg === "about" && html`<${SaveDialog} title="Name and description" what="dashboard" name=${board.name} description=${board.description} folder=${board.folder_id ?? ""} onClose=${() => setDlg(null)} onSave=${async (m) => { await save(m); setDlg(null); }} />`}
     ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "board", ...board }} onClose=${() => setDlg(null)} />`}
     ${dlg === "history" && html`<${HistoryDialog} kind="board" id=${board.id} onOpen=${(v) => onTurn({ first: board, version: v, query: new URLSearchParams(location.search) })} onClose=${() => setDlg(null)} />`}
-    ${dlg?.param && b.params.some((p) => p.id === dlg.param) && html`<${ParamDialog} p=${b.params.find((p) => p.id === dlg.param)} cards=${cards} schemas=${schemas} col=${paramCol(b.params.find((p) => p.id === dlg.param))} value=${values[dlg.param]} onClose=${() => setDlg(null)}
+    ${dlg?.param && b.params.some((p) => p.id === dlg.param) && html`<${ParamDialog} p=${b.params.find((p) => p.id === dlg.param)} cards=${cards} tabs=${b.tabs} schemas=${schemas} col=${paramCol(b.params.find((p) => p.id === dlg.param))} value=${values[dlg.param]} onClose=${() => setDlg(null)}
       onChange=${(p) => change({ params: b.params.map((x) => (x.id === p.id ? p : x)) })} onMap=${(k, m) => setTile(k, (t) => { const maps = { ...t.opts.maps }; if (m) maps[dlg.param] = m; else delete maps[dlg.param]; return { ...t, opts: { ...t.opts, maps } }; })}
       onDrop=${() => { const id = dlg.param; setDlg(null); setValue(id, undefined); setDraft((d) => ({ ...d, params: d.params.filter((x) => x.id !== id), tiles: d.tiles.map((t) => { if (!t.opts.maps?.[id]) return t; const { [id]: _, ...maps } = t.opts.maps; return { ...t, opts: { ...t.opts, maps } }; }) })); }} />`}
   </main>`;
 }
-const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tiles: b.tiles.map(({ kind, card_id, x, y, w, h, opts, card }) => ({ kind, card_id: card_id ?? null, x, y, w, h, opts, name: card?.name })) });
+const strip = (b) => ({ name: b.name, description: b.description || null, folder_id: b.folder_id ?? null, params: b.params, tabs: b.tabs, tiles: b.tiles.map(({ tab, kind, card_id, x, y, w, h, opts, card }) => ({ tab, kind, card_id: card_id ?? null, x, y, w, h, opts, name: card?.name })) });
+
+/** Deretan tab di bawah judul. Saat menyusun, tab yang terbuka punya menu untuk mengubahnya. */
+function Tabs({ tabs, at, edit, naming, onOpen, onNaming, onName, onShift, onDrop }) {
+  const box = useRef(null);
+  useEffect(() => { box.current.querySelector("[aria-selected=true], input")?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [at, tabs.length]);
+  const keys = (e) => {
+    const i = tabs.findIndex((x) => x.id === at), to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to === undefined || e.target.getAttribute("role") !== "tab") return;
+    e.preventDefault();
+    const n = (to + tabs.length) % tabs.length;
+    onOpen(tabs[n].id);
+    box.current.querySelectorAll(".tab")[n].querySelector("[role=tab]")?.focus();
+  };
+  return html`<div class="tabs" role="tablist" aria-label="Tabs" ref=${box} onKeyDown=${keys}>${tabs.map((x, i) => html`<span key=${x.id} class=${cls("tab", x.id === at && "on")} role="presentation">
+    ${edit && naming === x.id ? html`<${TabName} value=${x.text} onSave=${(text) => { onNaming(null); if (text) onName(x.id, text); }} />`
+      : html`<button type="button" role="tab" aria-selected=${x.id === at} tabindex=${x.id === at ? 0 : -1} onClick=${() => onOpen(x.id)} onDblClick=${() => edit && onNaming(x.id)}>${x.text}</button>`}
+    ${edit && x.id === at && naming !== x.id && html`<${Menu} class="btn bare small square" icon="chevDown" label="Tab options" align="start" items=${[
+      { label: "Rename", icon: "pencil", on: () => onNaming(x.id) }, { label: "Move left", icon: "chevLeft", disabled: !i, on: () => onShift(x, -1) }, { label: "Move right", icon: "chevRight", disabled: i === tabs.length - 1, on: () => onShift(x, 1) }, "-",
+      { label: "Delete tab", icon: "trash", danger: true, on: () => onDrop(x) },
+    ]} />`}</span>`)}</div>`;
+}
+function TabName({ value, onSave }) {
+  const [v, set] = useState(value);
+  const ref = useRef(null), over = useRef(false);
+  // Fokusnya langsung, bukan menyusul, supaya ketikan pertama tidak jatuh ke tombol sebelumnya.
+  useLayoutEffect(() => { ref.current.focus(); ref.current.select(); }, []);
+  // Input yang dilepas dari halaman juga kehilangan fokus, jadi hanya jawaban pertama yang dipakai.
+  const done = (text) => { if (!over.current) { over.current = true; onSave(text); } };
+  return html`<span class="rename" data-v=${v || "Name"}><input ref=${ref} value=${v} placeholder="Name" aria-label="Tab name" size="1" maxlength="80" onInput=${(e) => set(e.target.value)} onBlur=${() => done(v.trim())}
+    onKeyDown=${(e) => { if (e.key === "Enter") done(v.trim()); if (e.key === "Escape") { e.stopPropagation(); done(""); } }} /></span>`;
+}
 
 function CardPicker({ onPick }) {
   const lib = library.use() || [];
@@ -287,7 +372,7 @@ function NewParam({ cards, schemas, onAdd, close }) {
   return html`<${MenuList} onClose=${() => {}} items=${[{ label: "Time", icon: "calendar", hint: "all cards", on: () => { close(); onAdd({ name: "Time", type: "date" }); } }, { label: "Column value", icon: "text", hint: "city, category\u2026", on: () => set(true) }, { label: "Chart time unit", icon: "clock", hint: "day, month\u2026", on: () => { close(); onAdd({ name: "Time unit", type: "unit" }); } }]} />`;
 }
 
-function ParamDialog({ p, cards, schemas, col, value, onChange, onMap, onDrop, onClose }) {
+function ParamDialog({ p, cards, tabs, schemas, col, value, onChange, onMap, onDrop, onClose }) {
   const rows = cards.map((t) => {
     const S = schemas.get(cardDb(t.card)), n = t.card.ask.native, m = t.opts.maps?.[p.id];
     if (n) {
@@ -301,7 +386,7 @@ function ParamDialog({ p, cards, schemas, col, value, onChange, onMap, onDrop, o
     <div class="form"><${Field} label="Name"><${Input} value=${p.name} onInput=${(name) => onChange({ ...p, name: name || "Filter" })} /><//>
       <div class="field"><span class="field-label">Value when the dashboard opens</span>${p.type === "unit" ? html`<${Select} value=${p.default || ""} aria-label="Default value" options=${[{ value: "", label: "Card default" }, ...BUCKETS.filter(([k]) => !["minute", "hour"].includes(k)).map(([value, label]) => ({ value, label }))]} onChange=${(v) => { const n = { ...p, default: v || undefined }; if (!v) delete n.default; onChange(n); }} />`
         : html`<div class="inline"><${Param} p=${{ ...p, name: p.default ? "" : "All data", col }} value=${p.default} onChange=${(v) => { const n = { ...p, default: v }; if (!filled(v)) delete n.default; onChange(n); }} />${filled(value) && !same(value, p.default) && html`<button type="button" class="link" onClick=${() => onChange({ ...p, default: value })}>Use current value</button>`}</div>`}</div>
-      ${p.type !== "unit" && html`<div class="field"><span class="field-label">Column to filter on each card</span><ul class="maps">${rows.map((r) => html`<li key=${r.t.k} class=${cls(!r.m && "off")}><span class="grow">${r.t.opts.title || r.t.card.name}</span>${r.pick}</li>`)}</ul></div>`}
+      ${p.type !== "unit" && html`<div class="field"><span class="field-label">Column to filter on each card</span><ul class="maps">${rows.map((r) => html`<li key=${r.t.k} class=${cls(!r.m && "off")}><span class="grow">${r.t.opts.title || r.t.card.name}${tabs.length > 0 && html` <small class="muted">${tabs.find((x) => x.id === r.t.tab).text}</small>`}</span>${r.pick}</li>`)}</ul></div>`}
     </div><//>`;
 }
 
@@ -329,27 +414,29 @@ function Prose({ text }) {
   return html`<div class="prose">${blocks.map((x) => x.li ? html`<ul>${x.li.map((l) => html`<li>${inline(l)}</li>`)}</ul>` : x.h ? html`<h4>${inline(x.h)}</h4>` : x.p ? html`<p>${x.p.map((l, i) => html`${i > 0 && html`<br />`}${inline(l)}`)}</p>` : null)}</div>`;
 }
 
-const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight }) {
-  const tools = edit && html`<span class="tile-tools"><button type="button" class="grab-b" aria-label="Move this card. Use the arrow keys to move it, Shift and arrow keys to resize it." title="Drag to move" ...${grab}><${Icon} n="grip" size=${14} /></button><${Btn} small kind="bare" icon="x" aria-label="Remove from dashboard" title="Remove from dashboard" onClick=${onDrop} /></span>`;
+const Tile = memo(function Tile({ t, S, params, values, edit, tick, grab, setValue, onDrop, onChange, insight, kept, others, onTab }) {
+  const tools = edit && html`<span class="tile-tools"><button type="button" class="grab-b" aria-label="Move this card. Use the arrow keys to move it, Shift and arrow keys to resize it." title="Drag to move" ...${grab}><${Icon} n="grip" size=${14} /></button>${others.length > 0 && html`<${Menu} class="btn bare small square" icon="tabs" label="Move to another tab" items=${[{ title: "Move to tab" }, ...others.map((x) => ({ label: x.text, on: () => onTab(x) }))]} />`}<${Btn} small kind="bare" icon="x" aria-label="Remove from dashboard" title="Remove from dashboard" onClick=${onDrop} /></span>`;
   if (t.kind === "heading") return html`<div class="tile-h">${edit ? html`<${Rename} value=${t.opts.text || ""} placeholder="Section heading" onSave=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<h2>${t.opts.text}</h2>`}<span class="grow"></span>${tools}</div>`;
   if (t.kind === "text") return html`<div class="tile-in">${edit && html`<header ...${{ onPointerDown: grab.onPointerDown }}><span class="grow muted">Note</span>${tools}</header>`}${edit ? html`<${Area} value=${t.opts.text} placeholder="Write a note. You can use **bold**, *italic*, - lists, and [links](https://...)." aria-label="Note" onInput=${(text) => onChange((x) => ({ ...x, opts: { ...x.opts, text } }))} />` : html`<${Prose} text=${t.opts.text || ""} />`}</div>`;
-  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} />`;
+  return html`<${CardTile} t=${t} S=${S} params=${params} values=${values} edit=${edit} tick=${tick} grab=${grab} tools=${tools} setValue=${setValue} onChange=${onChange} insight=${insight} kept=${kept} />`;
 }, (a, b) => !a.edit && !b.edit && a.t === b.t && a.S === b.S && a.params === b.params && a.values === b.values && a.tick === b.tick);
 
-function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight }) {
+function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onChange, insight, kept }) {
   const card = t.card;
   const x = useMemo(() => applied(t, params, values), [t, params, values]);
-  const [r, setR] = useState({ busy: true });
   const [menu, setMenu] = useState(null);
   const [sql, setSql] = useState(null);
   const box = useRef(null);
   const body = { ask: card.ask, filters: x.filters, vars: x.vars, ...(x.unit ? { unit: x.unit } : {}) };
   const key = JSON.stringify(body);
+  const [r, setR] = useState(() => { const had = kept.get(t.k); return had?.key === key ? { res: had.res, busy: had.tick !== tick } : { busy: true }; });
   useEffect(() => {
     if (card.trashed) return;
+    const had = kept.get(t.k);
+    if (had?.key === key && had.tick === tick) return setR((o) => (o.res === had.res && !o.busy ? o : { res: had.res }));
     const stop = new AbortController();
     setR((o) => ({ ...o, busy: true }));
-    post("/api/run", body, stop.signal).then((res) => setR({ res }), (error) => !stop.signal.aborted && setR({ error }));
+    post("/api/run", body, stop.signal).then((res) => { kept.set(t.k, { key, tick, res }); setR({ res }); }, (error) => !stop.signal.aborted && setR({ error }));
     return () => stop.abort();
   }, [key, tick]);
   const now = useMemo(() => tidy(merged(card.ask, x)), [key]);
