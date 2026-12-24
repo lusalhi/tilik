@@ -169,7 +169,7 @@ cargo test
 | `src/window/` | The app window for Linux, Windows and macOS |
 | `web/` | The interface: Preact and htm as plain ES modules, with no build step |
 | `vendor/` | WebView2 bindings and loader for Windows, and the Oracle driver with support for 11g added |
-| `tools/` | Packaging, icons and bundling of web libraries |
+| `tools/` | Packaging, icons, bundling of web libraries, and a check that Tilik starts |
 | `docs/` | Images for this page |
 
 <details>
