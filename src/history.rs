@@ -86,7 +86,7 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
     // Pertanyaan
     let (x, y) = (&a["ask"], &b["ask"]);
     if x.get("query").is_some() && y.get("query").is_some() {
-        for (part, what) in [("db", "data"), ("source", "data"), ("joins", "data"), ("columns", "data"), ("custom", "formulas"), ("filters", "filters"), ("having", "filters"), ("aggs", "summary"), ("groups", "summary"), ("sort", "sorting"), ("limit", "sorting")] {
+        for (part, what) in [("db", "data"), ("source", "data"), ("joins", "data"), ("columns", "data"), ("custom", "formulas"), ("filters", "filters"), ("having", "filters"), ("aggs", "summary"), ("groups", "summary"), ("compare", "summary"), ("sort", "sorting"), ("limit", "sorting")] {
             add(x["query"][part] != y["query"][part], what);
         }
     } else if x.get("native").is_some() && y.get("native").is_some() {

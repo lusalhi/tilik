@@ -35,6 +35,7 @@ pub struct Sheet {
     width: Vec<usize>,
     date: Format,
     time: Format,
+    percent: Format,
 }
 
 fn moment(s: &str) -> Option<(NaiveDateTime, bool)> {
@@ -58,6 +59,7 @@ impl Sheet {
             width: cols.iter().map(|c| c.label.chars().count() + 2).collect(),
             date: Format::new().set_num_format("yyyy-mm-dd"),
             time: Format::new().set_num_format("yyyy-mm-dd hh:mm:ss"),
+            percent: Format::new().set_num_format("0.0%"),
         })
     }
 
@@ -68,6 +70,7 @@ impl Sheet {
     pub fn push(&mut self, cells: &[Value]) -> Res<()> {
         let (row, date, time) = (self.row, self.date.clone(), self.time.clone());
         let tys: Vec<Ty> = self.cols.iter().map(|c| c.ty).collect();
+        let (percent, change) = (self.percent.clone(), self.cols.iter().map(|c| c.role == "change").collect::<Vec<_>>());
         if row < 200 {
             for (i, v) in cells.iter().enumerate() {
                 let n = v.as_str().map(|s| s.chars().count()).unwrap_or_else(|| v.to_string().len());
@@ -79,6 +82,8 @@ impl Sheet {
             let c = i as u16;
             match v {
                 Value::Null => continue,
+                // Kolom perubahan berisi pecahan, jadi tampil sebagai persen.
+                Value::Number(n) if change[i] => ws.write_number_with_format(row, c, n.as_f64().unwrap_or(0.0), &percent),
                 Value::Number(n) => ws.write_number(row, c, n.as_f64().unwrap_or(0.0)),
                 Value::Bool(b) => ws.write_boolean(row, c, *b),
                 Value::String(s) => match (tys[i].is_temporal(), moment(s)) {
@@ -128,6 +133,32 @@ mod tests {
         assert_eq!(kinds, [crate::import::Kind::Date, crate::import::Kind::Text, crate::import::Kind::Number]);
         // Teks yang mirip rumus tetap teks, tidak dijalankan Excel.
         assert_eq!(back.rows[0][1], crate::import::Cell::Text("=1+1".into()));
+    }
+
+    #[test]
+    fn excel_shows_changes_as_percent() {
+        let mut c = OutCol::plain("Total change", Ty::Float);
+        c.role = "change".into();
+        let mut s = Sheet::new(&[OutCol::plain("Total", Ty::Float), c]).unwrap();
+        s.push(&[json!(0.25), json!(-0.125)]).unwrap();
+        let file = s.finish().unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&file)).unwrap();
+        let mut part = |name: &str| std::io::read_to_string(zip.by_name(name).unwrap()).unwrap();
+        let (sheet, styles) = (part("xl/worksheets/sheet1.xml"), part("xl/styles.xml"));
+        let attr = |tag: &str, key: &str| tag.split_once(&format!(" {key}=\"")).and_then(|(_, t)| t.split_once('"')).map(|(v, _)| v.to_string());
+        // Format angka sebuah sel, dicari lewat nomor gayanya.
+        let format = |cell: &str| {
+            let tag = sheet.split("<c ").find(|t| t.starts_with(&format!("r=\"{cell}\""))).unwrap();
+            let style: usize = attr(tag, "s").map_or(0, |s| s.parse().unwrap());
+            let xfs = styles.split_once("<cellXfs").unwrap().1;
+            let id = attr(xfs.split("<xf").nth(style + 1).unwrap(), "numFmtId").unwrap();
+            styles.split("<numFmt ").skip(1).map(|t| format!(" {t}")).find(|t| attr(t, "numFmtId").as_ref() == Some(&id)).and_then(|t| attr(&t, "formatCode"))
+        };
+        assert_eq!(format("B2").as_deref(), Some("0.0%"));
+        assert_ne!(format("A2").as_deref(), Some("0.0%"));
+        let back = crate::import::read(file, "h.xlsx").unwrap().remove(0);
+        // Nilainya tetap pecahan, hanya tampilannya yang berubah.
+        assert_eq!(back.rows[0], [crate::import::Cell::Num(0.25), crate::import::Cell::Num(-0.125)]);
     }
 
     #[test]

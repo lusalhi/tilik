@@ -93,6 +93,7 @@ pub fn build(meta: &Meta, id: i64) -> Res<Value> {
         sort: vec![],
         limit: None,
         columns: None,
+        compare: None,
     };
     let seen: Vec<&Field> = t.fields.iter().filter(|f| !f.hidden).collect();
     let nums: Vec<&Field> = {

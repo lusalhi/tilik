@@ -3,6 +3,7 @@ pub mod compile;
 pub mod dates;
 pub mod expr;
 pub mod native;
+pub mod past;
 pub mod sql;
 
 use crate::types::OutCol;
@@ -96,6 +97,9 @@ pub struct Sort {
     pub group: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub col: Option<ColRef>,
+    /// Bersama `agg`: urutkan menurut nilai pembandingnya ("before") atau perubahannya ("change").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
     #[serde(default)]
     pub desc: bool,
 }
@@ -146,6 +150,9 @@ pub struct Query {
     pub limit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<ColRef>>,
+    /// Bandingkan dengan masa sebelumnya: "period", "step", atau "year". Lihat `past::look_back`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

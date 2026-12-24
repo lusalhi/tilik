@@ -2,6 +2,7 @@
 use super::expr::{self, Env};
 use super::native;
 use super::sql::{Dialect, Sql, Use, WeekStart, like_escape};
+use super::past::{self, Gap, Past, Versus};
 use super::{Ask, Bin, CardDef, ColRef, Filter, Group, Query, Source, dates};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
 use chrono::NaiveDateTime;
@@ -22,6 +23,8 @@ pub struct Ctx<'a> {
 pub struct Compiled {
     pub sql: Sql,
     pub cols: Vec<OutCol>,
+    /// Masa pembandingnya, kalau diminta dan memang ada.
+    pub versus: Option<Versus>,
 }
 
 #[derive(Clone)]
@@ -73,6 +76,17 @@ struct Builder<'a> {
     implied: Vec<Implied>,
     used: HashSet<String>,
     stack: Vec<String>,
+    /// Kolom waktu yang dibandingkan dan masa sebelumnya.
+    past: Option<(ColRef, Past)>,
+    /// Sedang menyusun kueri untuk masa sebelumnya.
+    behind: bool,
+}
+
+/// Potongan sebuah SELECT sebelum dirangkai.
+struct Pieces {
+    select: Vec<(Sql, OutCol)>,
+    keys: Vec<Sql>,
+    wheres: Vec<Sql>,
 }
 
 pub fn bucket_label(b: &str) -> &'static str {
@@ -192,7 +206,7 @@ pub fn compile(q: &Query, ctx: &Ctx, cap: Option<u64>, depth: u8) -> Res<Compile
     }
     let mut used = HashSet::new();
     let (rel, alias) = relation(&q.source, ctx, q.db, depth, &mut used, None)?;
-    let mut b = Builder { ctx, q, alias, rel, joins: vec![], implied: vec![], used, stack: vec![] };
+    let mut b = Builder { ctx, q, alias, rel, joins: vec![], implied: vec![], used, stack: vec![], past: None, behind: false };
     for j in &q.joins {
         b.add_join(j, depth)?;
     }
@@ -456,7 +470,9 @@ impl<'a> Builder<'a> {
             bucket: None,
             bin_width: None,
             r: Some(ref_json(&g.col)),
+            of: None,
         };
+        let gap = self.past.as_ref().filter(|(col, _)| self.behind && *col == g.col).map(|(_, p)| p.step(g.bucket.as_deref().filter(|b| !b.is_empty())));
         if let Some(b) = g.bucket.as_deref().filter(|b| !b.is_empty()) {
             if !c.ty.is_temporal() {
                 return Err(Fail::new(format!("{} is not a time column, so it can't be grouped by {}.", c.label, bucket_label(b))));
@@ -466,7 +482,11 @@ impl<'a> Builder<'a> {
                 self.d().extract(b, &key)
             } else {
                 out.ty = if matches!(b, "minute" | "hour") { Ty::Datetime } else { Ty::Date };
-                self.d().trunc(b, &key, self.ctx.week)
+                let at = match gap {
+                    Some(gap) => self.ahead(&key, c.ty, gap),
+                    None => Some(key.clone()),
+                };
+                at.and_then(|x| self.d().trunc(b, &x, self.ctx.week))
             }
             .ok_or_else(|| Fail::new("Unknown time grouping."))?;
             out.label = format!("{}: {}", c.label, bucket_label(b));
@@ -482,25 +502,228 @@ impl<'a> Builder<'a> {
             out.ty = Ty::Float;
             return Ok((s, out));
         }
+        let key = gap.and_then(|gap| self.ahead(&key, c.ty, gap)).unwrap_or(key);
         Ok((key, out))
     }
 
-    fn build(&mut self, cap: Option<u64>) -> Res<Compiled> {
+    /// Majukan waktu dari masa sebelumnya supaya jatuh di titik pasangannya.
+    /// Untuk jarak bulan dibulatkan ke awal bulan dulu, karena tanggal 31 ditambah sebulan berbeda hasilnya di tiap database.
+    fn ahead(&self, x: &Sql, ty: Ty, gap: Gap) -> Option<Sql> {
+        let (unit, n) = gap.parts();
+        let (x, ty) = if unit == "month" { (self.d().trunc("month", x, self.ctx.week)?, Ty::Date) } else { (x.clone(), ty) };
+        Some(expr::date_add(self.d(), &x, ty, &Sql::raw(n.to_string()), unit).0)
+    }
+
+    /// Cari kolom waktu yang dibandingkan: yang dikelompokkan, atau yang disaring.
+    fn look_back(&mut self) -> Res<Option<(ColRef, Past)>> {
         let q = self.q;
+        let Some(how) = q.compare.as_deref().filter(|_| !q.aggs.is_empty()) else { return Ok(None) };
+        let mut clocks: Vec<(ColRef, Option<&str>)> = Vec::new();
+        for g in &q.groups {
+            let b = g.bucket.as_deref().filter(|b| !b.is_empty());
+            let ty = self.col(&g.col)?.ty;
+            if ty == Ty::Date && b.is_none() || ty.is_temporal() && b.is_some_and(|b| !is_extract(b)) {
+                clocks.push((g.col.clone(), b));
+            }
+        }
+        // Beberapa filter pada kolom yang sama, misalnya dari pertanyaan dan dari dashboard, dipotong jadi satu rentang.
+        let mut spans: Vec<(ColRef, dates::Range)> = Vec::new();
+        for f in &q.filters {
+            let (Some(col), Some(r)) = (&f.col, self.span(f)?) else { continue };
+            match spans.iter_mut().find(|(c, _)| c == col) {
+                Some((_, s)) => {
+                    s.from = s.from.max(r.from);
+                    s.to = match (s.to, r.to) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                }
+                None => spans.push((col.clone(), r)),
+            }
+        }
+        let clock = |c: &ColRef| clocks.iter().any(|(x, _)| x == c);
+        let open = dates::Range { from: None, to: None };
+        let seen = spans.iter().filter(|(_, r)| how != "period" || r.from.is_some());
+        let pick = match how {
+            "step" => None,
+            _ => seen.clone().find(|(c, _)| clock(c)).or_else(|| seen.clone().next()).cloned(),
+        };
+        let pick = pick.or_else(|| {
+            let (c, _) = clocks.first().filter(|_| how != "period")?;
+            Some((c.clone(), spans.iter().find(|(x, _)| x == c).map_or(open, |x| x.1)))
+        });
+        let Some((col, r)) = pick else { return Ok(None) };
+        let buckets: Vec<Option<&str>> = clocks.iter().filter(|(c, _)| *c == col).map(|(_, b)| *b).collect();
+        let whole = self.col(&col)?.ty == Ty::Date;
+        Ok(past::look_back(how, r, &buckets, whole, self.ctx.now)?.map(|p| (col, p)))
+    }
+
+    /// Rentang waktu dari sebuah filter, atau `None` kalau filternya bukan rentang waktu.
+    fn span(&mut self, f: &Filter) -> Res<Option<dates::Range>> {
+        let (Some(col), None) = (&f.col, &f.expr) else { return Ok(None) };
+        if !self.col(col)?.ty.is_temporal() {
+            return Ok(None);
+        }
+        time_range(self.ctx, &f.op, &f.args)
+    }
+
+    fn build(&mut self, cap: Option<u64>) -> Res<Compiled> {
+        self.past = self.look_back()?;
+        if self.past.is_some() {
+            return self.build_both(cap);
+        }
+        let q = self.q;
+        let d = self.d();
         let aggregated = !q.aggs.is_empty() || !q.groups.is_empty();
+        let p = self.pieces()?;
+        let mut havings = Vec::new();
+        for h in &q.having {
+            let (x, c) = p.select.get(q.groups.len() + h.agg).ok_or_else(|| Fail::new("A result filter refers to a calculation that was removed."))?;
+            havings.push(self.having(h, x.clone(), c)?);
+        }
+
+        let mut order = Vec::new();
+        for s in &q.sort {
+            let dir = if s.desc { " DESC" } else { " ASC" };
+            let mut o = if let Some(r) = s.col.as_ref().filter(|_| s.agg.is_none() && s.group.is_none()) {
+                if aggregated {
+                    return Err(Fail::new("Sort by a calculation or group that is in the result."));
+                }
+                self.col(r)?.shape(d, Use::Key)
+            } else if let Some(i) = self.sorted(s)? {
+                Sql::raw(d.ident(&p.select[i].1.name))
+            } else {
+                continue;
+            };
+            o.add(dir);
+            order.push(o);
+        }
+        if order.is_empty() && aggregated {
+            order = self.by_group(&p.select);
+        }
+        let mut s = self.write(&p);
+        if !havings.is_empty() {
+            s.add("\nHAVING ").sql(&Sql::join(&havings, "\n  AND "));
+        }
+        let sql = self.finish(s, &order, cap);
+        Ok(Compiled { sql, cols: p.select.into_iter().map(|x| x.1).collect(), versus: None })
+    }
+
+    /// Dua masa disusun dengan kueri yang sama, ditumpuk, lalu dilebur per kelompok. Tanpa FULL JOIN,
+    /// karena MySQL tidak punya, dan kelompok yang hanya ada di salah satu masa tetap harus muncul.
+    fn build_both(&mut self, cap: Option<u64>) -> Res<Compiled> {
+        let q = self.q;
+        let d = self.d();
+        let Some((axis, past)) = self.past.clone() else { return Err(Fail::new("There is nothing to compare with.")) };
+        let now = self.pieces()?;
+        self.behind = true;
+        let then = self.pieces();
+        self.behind = false;
+        let then = then?;
+
+        let mut names: HashSet<String> = now.select.iter().map(|(_, c)| c.name.to_lowercase()).collect();
+        let side = unique_in(d, &mut names, "is_now");
+        let rel = d.ident("both");
+        let from = |name: &str| format!("{rel}.{}", d.ident(name));
+        let half = |mut p: Pieces, n: i64| {
+            p.select.push((Sql::raw(n.to_string()), OutCol::plain(&side, Ty::Int)));
+            self.write(&p)
+        };
+        let cols: Vec<OutCol> = now.select.iter().map(|(_, c)| c.clone()).collect();
+        let (dims, metrics) = cols.split_at(q.groups.len());
+        let mut inner = half(now, 1);
+        inner.add("\nUNION ALL\n").sql(&half(then, 0));
+
+        let mut select: Vec<(Sql, OutCol)> = dims.iter().map(|c| (Sql::raw(from(&c.name)), c.clone())).collect();
+        let mut extra: Vec<(Sql, OutCol)> = Vec::new();
+        let word = match how_label(q.compare.as_deref().unwrap_or_default(), &q.groups, &axis) {
+            Some(unit) => format!("previous {unit}"),
+            None if q.compare.as_deref() == Some("year") => "a year earlier".into(),
+            None => "previous period".into(),
+        };
+        for (a, c) in q.aggs.iter().zip(metrics) {
+            // Benar dan salah tidak punya nilai terbesar di database yang membedakan tipe dengan ketat.
+            let top = if c.ty == Ty::Bool && d.strict() { "BOOL_OR" } else { "MAX" };
+            let pick = |n: i64| format!("{top}(CASE WHEN {} = {n} THEN {} END)", from(&side), from(&c.name));
+            // Kelompok yang tidak muncul lagi di masa ini memang nol, bukan tidak diketahui.
+            let zero = c.ty.is_number() && matches!(a.func.as_str(), "count" | "sum" | "distinct");
+            let this = Sql::raw(if zero { format!("COALESCE({}, 0)", pick(1)) } else { pick(1) });
+            let old = Sql::raw(pick(0));
+            select.push((this.clone(), c.clone()));
+            let mut add = |sql: Sql, role: &str, label: String, ty: Ty, semantic: Option<String>| {
+                let name = unique_in(d, &mut names, &format!("{}_{role}", c.name));
+                extra.push((sql, OutCol { label, semantic, role: role.into(), of: Some(c.name.clone()), ..OutCol::plain(&name, ty) }));
+            };
+            add(old.clone(), "before", format!("{} ({word})", c.label), c.ty, c.semantic.clone());
+            if c.ty.is_number() {
+                let (x, y) = (d.to_float(&this), d.to_float(&old));
+                let mut s = Sql::raw("(");
+                s.sql(&x).add(" - ").sql(&y).add(") / NULLIF(ABS(").sql(&y).add("), 0)");
+                add(s, "change", format!("{} change", c.label), Ty::Float, None);
+            }
+        }
+        select.append(&mut extra);
+
+        let mut havings = Vec::new();
+        if past.open {
+            havings.push(Sql::raw(format!("MAX({}) = 1", from(&side))));
+        }
+        for h in &q.having {
+            let (x, c) = select.get(q.groups.len() + h.agg).filter(|(_, c)| c.role == "metric").cloned().ok_or_else(|| Fail::new("A result filter refers to a calculation that was removed."))?;
+            havings.push(self.having(h, x, &c)?);
+        }
+        let mut order = Vec::new();
+        for s in &q.sort {
+            let Some(mut i) = self.sorted(s)? else {
+                if s.col.is_some() {
+                    return Err(Fail::new("Sort by a calculation or group that is in the result."));
+                }
+                continue;
+            };
+            if let Some(part) = &s.part {
+                i = select.iter().position(|(_, c)| c.role == *part && c.of.as_ref() == Some(&select[i].1.name)).unwrap_or(i);
+            }
+            let (x, c) = &select[i];
+            let mut o = Sql::new();
+            // Yang tidak punya pembanding selalu di bawah. Tiap database menaruh nilai kosong di tempat yang berbeda.
+            if c.of.is_some() {
+                o.add("CASE WHEN ").sql(x).add(" IS NULL THEN 1 ELSE 0 END, ");
+            }
+            o.add(&d.ident(&c.name)).add(if s.desc { " DESC" } else { " ASC" });
+            order.push(o);
+        }
+        if order.is_empty() {
+            order = self.by_group(&select);
+        }
+
+        let mut s = Sql::raw("SELECT\n  ");
+        s.sql(&self.items(&select)).add("\nFROM (\n").sql(&inner).add(&format!("\n){}", self.named("both")));
+        if !dims.is_empty() {
+            s.add(&format!("\nGROUP BY {}", dims.iter().map(|c| from(&c.name)).collect::<Vec<_>>().join(", ")));
+        }
+        if !havings.is_empty() {
+            s.add("\nHAVING ").sql(&Sql::join(&havings, "\n  AND "));
+        }
+        let sql = self.finish(s, &order, cap);
+        let buckets: Vec<Option<&str>> = q.groups.iter().filter(|g| g.col == axis).map(|g| g.bucket.as_deref().filter(|b| !b.is_empty())).collect();
+        let versus = Versus::new(q.compare.as_deref().unwrap_or_default(), &past, past::finest(&buckets));
+        Ok(Compiled { sql, cols: select.into_iter().map(|x| x.1).collect(), versus: Some(versus) })
+    }
+
+    /// Kolom, kelompok, dan syarat untuk satu masa.
+    fn pieces(&mut self) -> Res<Pieces> {
+        let q = self.q;
         let mut names = HashSet::new();
         let mut select: Vec<(Sql, OutCol)> = Vec::new();
-
-        let mut group_sql = Vec::new();
-        let mut running = Vec::new();
-        if aggregated {
+        let mut keys = Vec::new();
+        if !q.aggs.is_empty() || !q.groups.is_empty() {
             for g in &q.groups {
                 let (s, mut c) = self.group(g)?;
                 c.name = unique_in(self.ctx.d, &mut names, &c.name);
                 select.push((s.clone(), c));
-                group_sql.push(s);
+                keys.push(s);
             }
-            running = running_order(&select);
+            let running = running_order(&select);
             for a in &q.aggs {
                 let (s, mut c) = self.agg(a, &running)?;
                 c.name = unique_in(self.ctx.d, &mut names, &c.name);
@@ -527,6 +750,7 @@ impl<'a> Builder<'a> {
                     bucket: None,
                     bin_width: None,
                     r: Some(ref_json(&r)),
+                    of: None,
                 };
                 select.push((c.shape(self.d(), Use::Show), out));
             }
@@ -536,71 +760,81 @@ impl<'a> Builder<'a> {
         }
 
         let mut wheres = Vec::new();
+        let past = self.past.clone().filter(|_| self.behind);
         for f in &q.filters {
+            // Rentang waktunya diganti dengan rentang masa sebelumnya.
+            if past.as_ref().is_some_and(|(c, _)| f.col.as_ref() == Some(c)) && self.span(f)?.is_some() {
+                continue;
+            }
             wheres.push(self.filter(f)?);
         }
-        let mut havings = Vec::new();
-        for h in &q.having {
-            let a = q.aggs.get(h.agg).ok_or_else(|| Fail::new("A result filter refers to a calculation that was removed."))?;
-            if a.func.starts_with("cum_") {
-                return Err(Fail::new("Running totals can't be filtered."));
-            }
-            let (s, c) = self.agg(a, &running)?;
-            let x = ColX { sql: s, ty: c.ty, label: c.label, name: c.name, field: None, semantic: None, db_type: String::new() };
-            havings.push(condition(self.ctx, &x, &h.op, &h.args)?);
+        if let Some((c, p)) = past.as_ref().filter(|(_, p)| p.range.from.is_some() || p.range.to.is_some()) {
+            let x = self.col(c)?.sql;
+            wheres.push(within(self.ctx, &x, p.range)?);
         }
+        Ok(Pieces { select, keys, wheres })
+    }
 
-        let d = self.d();
-        let mut order = Vec::new();
-        for s in &q.sort {
-            let dir = if s.desc { " DESC" } else { " ASC" };
-            let mut o = if let Some(i) = s.agg {
-                let c = select.get(q.groups.len() + i).filter(|_| aggregated).ok_or_else(|| Fail::new("The sort refers to a calculation that was removed."))?;
-                Sql::raw(d.ident(&c.1.name))
-            } else if let Some(i) = s.group {
-                let c = select.get(i).filter(|_| aggregated && i < q.groups.len()).ok_or_else(|| Fail::new("The sort refers to a group that was removed."))?;
-                Sql::raw(d.ident(&c.1.name))
-            } else if let Some(r) = &s.col {
-                if aggregated {
-                    return Err(Fail::new("Sort by a calculation or group that is in the result."));
-                }
-                self.col(r)?.shape(d, Use::Key)
-            } else {
-                continue;
-            };
-            o.add(dir);
-            order.push(o);
+    fn having(&self, h: &super::Having, sql: Sql, c: &OutCol) -> Res<Sql> {
+        if self.q.aggs.get(h.agg).is_some_and(|a| a.func.starts_with("cum_")) {
+            return Err(Fail::new("Running totals can't be filtered."));
         }
-        if order.is_empty() && aggregated {
-            order = select[..q.groups.len()].iter().map(|(_, c)| Sql::raw(format!("{} ASC", d.ident(&c.name)))).collect();
-        }
+        let x = ColX { sql, ty: c.ty, label: c.label.clone(), name: c.name.clone(), field: None, semantic: None, db_type: String::new() };
+        condition(self.ctx, &x, &h.op, &h.args)
+    }
 
-        let mut s = Sql::raw("SELECT\n  ");
+    /// Nomor kolom hasil yang dipakai mengurutkan. `None` kalau urutannya bukan menurut hitungan atau kelompok.
+    fn sorted(&self, s: &super::Sort) -> Res<Option<usize>> {
+        let (aggs, groups) = (self.q.aggs.len(), self.q.groups.len());
+        match (s.agg, s.group) {
+            (Some(i), _) if i < aggs => Ok(Some(groups + i)),
+            (Some(_), _) => Err(Fail::new("The sort refers to a calculation that was removed.")),
+            (None, Some(i)) if i < groups => Ok(Some(i)),
+            (None, Some(_)) => Err(Fail::new("The sort refers to a group that was removed.")),
+            _ => Ok(None),
+        }
+    }
+
+    fn by_group(&self, select: &[(Sql, OutCol)]) -> Vec<Sql> {
+        select[..self.q.groups.len()].iter().map(|(_, c)| Sql::raw(format!("{} ASC", self.d().ident(&c.name)))).collect()
+    }
+
+    /// Oracle menolak kata AS di depan nama lain sebuah tabel.
+    fn named(&self, alias: &str) -> String {
+        format!("{}{}", if self.d() == Dialect::Oracle { " " } else { " AS " }, self.d().ident(alias))
+    }
+
+    fn items(&self, select: &[(Sql, OutCol)]) -> Sql {
         let items: Vec<Sql> = select
             .iter()
             .map(|(x, c)| {
                 let mut i = x.clone();
-                i.add(&format!(" AS {}", d.ident(&c.name)));
+                i.add(&format!(" AS {}", self.d().ident(&c.name)));
                 i
             })
             .collect();
-        s.sql(&Sql::join(&items, ",\n  ")).add("\nFROM ");
-        // Oracle menolak kata AS di depan nama lain sebuah tabel.
-        let named = |alias: &str| format!("{}{}", if d == Dialect::Oracle { " " } else { " AS " }, d.ident(alias));
+        Sql::join(&items, ",\n  ")
+    }
+
+    /// SELECT sampai GROUP BY.
+    fn write(&self, p: &Pieces) -> Sql {
+        let d = self.d();
+        let mut s = Sql::raw("SELECT\n  ");
+        s.sql(&self.items(&p.select)).add("\nFROM ");
         let put = |s: &mut Sql, rel: &Rel, alias: &str| match rel {
             Rel::Table(t) => {
                 s.add(&table_sql(d, t));
                 if t.schema.as_deref().is_some_and(|x| !x.is_empty()) || alias != t.name {
-                    s.add(&named(alias));
+                    s.add(&self.named(alias));
                 }
             }
             Rel::Sub { sql, .. } => {
-                s.add("(\n").sql(sql).add("\n)").add(&named(alias));
+                s.add("(\n").sql(sql).add("\n)").add(&self.named(alias));
             }
         };
         put(&mut s, &self.rel, &self.alias);
         let implied = |s: &mut Sql, x: &Implied| {
-            s.add(&format!("\nLEFT JOIN {}{} ON ", table_sql(d, &x.table), named(&x.alias))).sql(&x.on);
+            s.add(&format!("\nLEFT JOIN {}{} ON ", table_sql(d, &x.table), self.named(&x.alias))).sql(&x.on);
         };
         for x in self.implied.iter().filter(|x| x.join.is_none()) {
             implied(&mut s, x);
@@ -613,33 +847,35 @@ impl<'a> Builder<'a> {
         for x in self.implied.iter().filter(|x| x.join.is_some()) {
             implied(&mut s, x);
         }
-        if !wheres.is_empty() {
-            s.add("\nWHERE ").sql(&Sql::join(&wheres, "\n  AND "));
+        if !p.wheres.is_empty() {
+            s.add("\nWHERE ").sql(&Sql::join(&p.wheres, "\n  AND "));
         }
-        if !group_sql.is_empty() {
+        if !p.keys.is_empty() {
             // Nilai terikat membuat ekspresi SELECT dan GROUP BY dianggap berbeda,
             // jadi pakai nomor urut untuk kasus itu.
-            let keys: Vec<Sql> = group_sql
+            let keys: Vec<Sql> = p
+                .keys
                 .iter()
                 .enumerate()
                 .map(|(i, g)| if g.has_binds() && d != Dialect::Oracle { Sql::raw((i + 1).to_string()) } else { g.clone() })
                 .collect();
             s.add("\nGROUP BY ").sql(&Sql::join(&keys, ", "));
         }
-        if !havings.is_empty() {
-            s.add("\nHAVING ").sql(&Sql::join(&havings, "\n  AND "));
-        }
+        s
+    }
+
+    fn finish(&self, mut s: Sql, order: &[Sql], cap: Option<u64>) -> Sql {
         if !order.is_empty() {
-            s.add("\nORDER BY ").sql(&Sql::join(&order, ", "));
+            s.add("\nORDER BY ").sql(&Sql::join(order, ", "));
         }
-        let limit = match (q.limit, cap) {
+        let limit = match (self.q.limit, cap) {
             (Some(l), Some(c)) => Some(l.min(c)),
             (l, c) => l.or(c),
         };
-        if let Some(l) = limit {
-            s = d.first_rows(s, l);
+        match limit {
+            Some(l) => self.d().first_rows(s, l),
+            None => s,
         }
-        Ok(Compiled { sql: s, cols: select.into_iter().map(|x| x.1).collect() })
     }
 
     fn raw_columns(&mut self) -> Res<Vec<(ColRef, ColX)>> {
@@ -723,7 +959,7 @@ impl<'a> Builder<'a> {
             }
         };
         let label = a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(label);
-        let out = OutCol { name, label, ty, semantic, role: "metric".into(), field_id: None, bucket: None, bin_width: None, r: None };
+        let out = OutCol { name, label, ty, semantic, role: "metric".into(), field_id: None, bucket: None, bin_width: None, r: None, of: None };
         Ok((sql, out))
     }
 }
@@ -763,6 +999,52 @@ fn text(v: &Value) -> String {
         Value::Null => String::new(),
         x => x.to_string(),
     }
+}
+
+/// Rentang dari syarat waktu. `None` kalau syaratnya bukan rentang, misalnya "hari Senin" atau "kosong".
+fn time_range(ctx: &Ctx, op: &str, args: &[Value]) -> Res<Option<dates::Range>> {
+    if op == "=" && args.first().is_some_and(Value::is_null) {
+        return Ok(None);
+    }
+    dates::range(if op == "=" { "on" } else { op }, args, ctx.now, ctx.week)
+}
+
+/// Syarat bahwa sebuah kolom waktu ada di dalam rentang.
+fn within(ctx: &Ctx, x: &Sql, r: dates::Range) -> Res<Sql> {
+    let d = ctx.d;
+    let mut o = Sql::new();
+    // Teks waktu SQLite bisa memakai spasi atau huruf T, jadi samakan dulu
+    // kalau batasnya punya jam.
+    let has_time = |t: Option<NaiveDateTime>| t.is_some_and(|t| t.time() != chrono::NaiveTime::MIN);
+    let y = if d == Dialect::Sqlite && (has_time(r.from) || has_time(r.to)) {
+        let mut y = Sql::raw("datetime(");
+        y.sql(x).add(")");
+        y
+    } else {
+        x.clone()
+    };
+    let mut parts = Vec::new();
+    if let Some(t) = r.from {
+        let mut p = y.clone();
+        p.add(" >= ").sql(&d.moment(&dates::fmt(t)));
+        parts.push(p);
+    }
+    if let Some(t) = r.to {
+        let mut p = y.clone();
+        p.add(" < ").sql(&d.moment(&dates::fmt(t)));
+        parts.push(p);
+    }
+    if parts.len() > 1 {
+        o.add("(").sql(&Sql::join(&parts, " AND ")).add(")");
+        return Ok(o);
+    }
+    parts.pop().ok_or_else(|| Fail::new("The time range is empty."))
+}
+
+/// Satuan yang disebut di judul kolom pembanding, misalnya "previous month".
+fn how_label(how: &str, groups: &[Group], axis: &ColRef) -> Option<&'static str> {
+    let buckets: Vec<Option<&str>> = groups.iter().filter(|g| g.col == *axis).map(|g| g.bucket.as_deref().filter(|b| !b.is_empty())).collect();
+    past::finest(&buckets).filter(|_| how == "step").map(bucket_label)
 }
 
 /// Terjemahkan satu syarat filter untuk kolom apa pun.
@@ -808,35 +1090,8 @@ pub fn condition(ctx: &Ctx, c: &ColX, op: &str, args: &[Value]) -> Res<Sql> {
             o.sql(x).add(" IS NULL");
             return Ok(o);
         }
-        let op = if op == "=" { "on" } else { op };
-        let r = dates::range(op, args, ctx.now, ctx.week)?.ok_or_else(|| Fail::new("This filter doesn't work on time columns."))?;
-        // Teks waktu SQLite bisa memakai spasi atau huruf T, jadi samakan dulu
-        // kalau batasnya punya jam.
-        let has_time = |t: Option<NaiveDateTime>| t.is_some_and(|t| t.time() != chrono::NaiveTime::MIN);
-        let y = if d == Dialect::Sqlite && (has_time(r.from) || has_time(r.to)) {
-            let mut y = Sql::raw("datetime(");
-            y.sql(x).add(")");
-            y
-        } else {
-            x.clone()
-        };
-        let mut parts = Vec::new();
-        if let Some(t) = r.from {
-            let mut p = y.clone();
-            p.add(" >= ").sql(&d.moment(&dates::fmt(t)));
-            parts.push(p);
-        }
-        if let Some(t) = r.to {
-            let mut p = y.clone();
-            p.add(" < ").sql(&d.moment(&dates::fmt(t)));
-            parts.push(p);
-        }
-        return Ok(if parts.len() > 1 {
-            o.add("(").sql(&Sql::join(&parts, " AND ")).add(")");
-            o
-        } else {
-            parts.pop().ok_or_else(|| Fail::new("The time range is empty."))?
-        });
+        let r = time_range(ctx, op, args)?.ok_or_else(|| Fail::new("This filter doesn't work on time columns."))?;
+        return within(ctx, x, r);
     }
 
     // Kolom yang isinya sangat panjang tidak selalu bisa dibandingkan utuh.
@@ -1006,7 +1261,7 @@ mod tests {
     }
 
     fn group(name: &str, ty: Ty, bucket: Option<&str>) -> (Sql, OutCol) {
-        let c = OutCol { name: name.into(), label: name.into(), ty, semantic: None, role: "dim".into(), field_id: None, bucket: bucket.map(Into::into), bin_width: None, r: None };
+        let c = OutCol { name: name.into(), label: name.into(), ty, semantic: None, role: "dim".into(), field_id: None, bucket: bucket.map(Into::into), bin_width: None, r: None, of: None };
         (Sql::raw(name), c)
     }
     fn order(groups: &[(Sql, OutCol)]) -> Vec<String> {
@@ -1025,6 +1280,82 @@ mod tests {
         assert_eq!(order(&[kota(), kanal()]), ["channel", "city"]);
         assert_eq!(order(&[kota()]), ["city"]);
         assert!(order(&[]).is_empty());
+    }
+
+    /// Tabel kecil di SQLite: penjualan November dan Desember 2026, dilihat tanggal 24 Desember pukul 13:45.
+    fn sales(query: Value) -> (Compiled, Vec<Vec<rusqlite::types::Value>>) {
+        let field = |id: i64, name: &str, ty: Ty| Field { id, table_id: 1, name: name.into(), label: name.into(), description: None, ty, db_type: String::new(), semantic: None, fk_field: None, coerce: None, hidden: false, pos: id, stats: None };
+        let t = Table { id: 1, db_id: 1, schema: None, name: "sales".into(), label: "Sales".into(), description: None, kind: "table".into(), hidden: false, row_count: None, fields: vec![field(1, "at", Ty::Datetime), field(2, "city", Ty::Text), field(3, "total", Ty::Int)] };
+        let meta = Meta { field_table: t.fields.iter().map(|f| (f.id, 1)).collect(), tables: HashMap::from([(1, Arc::new(t))]) };
+        let none = |_: i64| -> Res<CardDef> { Err(Fail::not_found("The question")) };
+        let ctx = Ctx { meta: &meta, d: Dialect::Sqlite, now: dates::parse_moment("2026-12-24 13:45:00").unwrap().0, week: WeekStart::Monday, card: &none };
+        let mut q = serde_json::json!({ "db": 1, "source": { "table": 1 } });
+        q.as_object_mut().unwrap().extend(query.as_object().unwrap().clone());
+        let c = compile(&serde_json::from_value(q).unwrap(), &ctx, None, 0).unwrap();
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sales (at TEXT, city TEXT, total INTEGER);
+             INSERT INTO sales VALUES
+               ('2025-12-10 09:00:00', 'Bandung', 80),
+               ('2026-11-01 09:00:00', 'Bandung', 100), ('2026-11-24 13:00:00', 'Medan', 40), ('2026-11-24 14:00:00', 'Medan', 1000), ('2026-11-30 10:00:00', 'Bandung', 1000), ('2026-11-02 10:00:00', 'Solo', 60),
+               ('2026-12-01 08:00:00', 'Bandung', 150), ('2026-12-24 10:00:00', 'Medan', 20), ('2026-12-03 10:00:00', 'Ende', 30);",
+        )
+        .unwrap();
+        let (sql, binds) = c.sql.render(Dialect::Sqlite);
+        let mut st = db.prepare(&sql).unwrap();
+        let n = st.column_count();
+        let rows = st.query_map(rusqlite::params_from_iter(binds), |r| (0..n).map(|i| r.get(i)).collect()).unwrap().collect::<Result<_, _>>().unwrap();
+        (c, rows)
+    }
+    fn shown(rows: &[Vec<rusqlite::types::Value>]) -> Vec<String> {
+        use rusqlite::types::Value as V;
+        let cell = |v: &V| match v {
+            V::Null => "-".to_string(),
+            V::Integer(n) => n.to_string(),
+            V::Real(n) => format!("{n:.2}"),
+            V::Text(t) => t.clone(),
+            V::Blob(_) => "?".into(),
+        };
+        rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" ")).collect()
+    }
+
+    #[test]
+    fn a_period_is_compared_with_the_one_before() {
+        let sum = serde_json::json!([{ "fn": "sum", "col": { "field": 3 } }]);
+        let this_month = serde_json::json!([{ "col": { "field": 1 }, "op": "rel", "args": [{ "dir": "this", "unit": "month" }] }]);
+        // Desember baru sampai tanggal 24 pukul 13:45, jadi November juga dihitung sampai titik itu.
+        let (c, rows) = sales(serde_json::json!({ "aggs": sum, "filters": this_month, "compare": "period" }));
+        assert_eq!(shown(&rows), ["200 200 0.00"]);
+        let v = c.versus.unwrap();
+        assert_eq!((v.from.as_deref(), v.to.as_deref(), v.partial), (Some("2026-11-01"), Some("2026-11-24 13:45:00"), true));
+        assert_eq!(c.cols.iter().map(|c| (c.name.as_str(), c.role.as_str(), c.of.as_deref())).collect::<Vec<_>>(), [("sum_total", "metric", None), ("sum_total_before", "before", Some("sum_total")), ("sum_total_change", "change", Some("sum_total"))]);
+        assert_eq!(shown(&sales(serde_json::json!({ "aggs": sum, "filters": this_month, "compare": "year" })).1), ["200 80 1.50"]);
+
+        // Kota yang berhenti berjualan tetap terlihat, dan yang baru tidak punya pembanding.
+        let city = serde_json::json!([{ "col": { "field": 2 } }]);
+        let by_change = |desc: bool| shown(&sales(serde_json::json!({ "aggs": sum, "groups": city, "filters": this_month, "compare": "period", "sort": [{ "agg": 0, "part": "change", "desc": desc }] })).1);
+        assert_eq!(by_change(true), ["Bandung 150 100 0.50", "Medan 20 40 -0.50", "Solo 0 60 -1.00", "Ende 30 - -"]);
+        assert_eq!(by_change(false), ["Solo 0 60 -1.00", "Medan 20 40 -0.50", "Bandung 150 100 0.50", "Ende 30 - -"]);
+        let (_, rows) = sales(serde_json::json!({ "aggs": sum, "groups": city, "filters": this_month, "compare": "period", "having": [{ "agg": 0, "op": ">", "args": [25] }] }));
+        assert_eq!(shown(&rows), ["Bandung 150 100 0.50", "Ende 30 - -"]);
+    }
+
+    #[test]
+    fn earlier_dates_land_on_their_counterparts() {
+        let sum = serde_json::json!([{ "fn": "sum", "col": { "field": 3 } }]);
+        let by = |unit: &str| serde_json::json!([{ "col": { "field": 1 }, "bucket": unit }]);
+        let this_month = serde_json::json!([{ "col": { "field": 1 }, "op": "rel", "args": [{ "dir": "this", "unit": "month" }] }]);
+        let (c, rows) = sales(serde_json::json!({ "aggs": sum, "groups": by("day"), "filters": this_month, "compare": "period" }));
+        assert_eq!(shown(&rows), ["2026-12-01 150 100 0.50", "2026-12-02 0 60 -1.00", "2026-12-03 30 - -", "2026-12-24 20 40 -0.50"]);
+        assert_eq!(c.versus.map(|v| (v.unit, v.n)), Some(("day", 30)));
+        // Tanpa filter: tiap bulan dengan bulan sebelumnya, tanpa menambah bulan yang belum ada datanya.
+        let (_, rows) = sales(serde_json::json!({ "aggs": sum, "groups": by("month"), "compare": "step" }));
+        assert_eq!(shown(&rows), ["2025-12-01 80 - -", "2026-11-01 2200 - -", "2026-12-01 200 200 0.00"]);
+        // Tidak ada masa yang bisa dibandingkan: hasilnya seperti biasa.
+        for how in ["period", "year"] {
+            let (c, rows) = sales(serde_json::json!({ "aggs": sum, "compare": how }));
+            assert_eq!((c.versus.is_none(), shown(&rows)), (true, vec!["2480".to_string()]));
+        }
     }
 
     #[test]

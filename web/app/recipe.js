@@ -5,7 +5,7 @@ import { sources, schema, library, post, get } from "./api.js";
 import { Btn, Icon, Drop, Select, SearchList, MenuList, Input, Field, Switch, Loading } from "./ui.js";
 import { ColumnPicker, FilterEditor } from "./filters.js";
 import { FormulaEditor } from "./formula.js";
-import { columnsOf, findCol, refLabel, filterText, aggLabel, groupLabel, groupFor, repair, sourceName, sameRef, grouped, condText, BUCKETS, EXTRACTS, FN } from "./model.js";
+import { columnsOf, findCol, refLabel, filterText, aggLabel, groupLabel, groupFor, repair, sourceName, sameRef, grouped, condText, compares, firstCompare, sortedLabel, BUCKETS, EXTRACTS, FN } from "./model.js";
 import { shapeIcon } from "./viz.js";
 
 /** Pilih tabel atau pertanyaan tersimpan sebagai sumber data. */
@@ -179,10 +179,11 @@ export function Recipe({ q, S, types, setQ, cardId }) {
     filter: (expr) => ({ ...bare, filters: [{ expr }] }),
   };
   const rowCols = groups.filter((g) => !g.linked).reduce((a, g) => a + g.items.length, 0);
-  const sortLabel = (s) => (s.agg !== undefined ? aggLabel(q.aggs[s.agg], groups) : s.group !== undefined ? groupLabel(q.groups[s.group], groups) : refLabel(s.col, groups));
-  const sortItems = agg ? [...list("aggs").map((a, i) => ({ key: { agg: i }, label: aggLabel(a, groups) })), ...list("groups").map((g, i) => ({ key: { group: i }, label: groupLabel(g, groups) }))] : null;
+  const sortLabel = (s) => (s.agg !== undefined ? sortedLabel(s, q, groups) : s.group !== undefined ? groupLabel(q.groups[s.group], groups) : refLabel(s.col, groups));
+  const sortItems = agg ? [...list("aggs").map((a, i) => ({ key: { agg: i }, label: aggLabel(a, groups) })), ...(q.compare ? list("aggs").flatMap((a, i) => ["change", "before"].map((part) => ({ key: { agg: i, part }, label: sortedLabel({ agg: i, part }, q, groups) }))) : []), ...list("groups").map((g, i) => ({ key: { group: i }, label: groupLabel(g, groups) }))] : null;
   const addSort = (k, item) => put("sort", [...list("sort"), { ...k, desc: k.agg !== undefined || (item && (isNum(item.ty) || isTime(item.ty))) || false }]);
   const show = (k) => list(k).length || more[k];
+  const ways = compares(q, groups), way = q.compare && (ways.find(([k]) => k === q.compare) || ways[0]);
   const metricItem = (h) => ({ label: aggLabel(q.aggs[h.agg], groups), ty: "float", ref: {} });
 
   return html`<div class="recipe">
@@ -207,6 +208,7 @@ export function Recipe({ q, S, types, setQ, cardId }) {
       <${Add} label="Calculation" width=${330} panel=${(close) => html`<${AggPicker} groups=${groups} engine=${engine} hasGroup=${list("groups").length > 0} probe=${probe.agg} close=${close} onSave=${(a) => put("aggs", [...list("aggs"), a])} />`} /></div><//>
     <${Step} icon="group" title="Group"><div class="chips">${list("groups").map((g, i) => html`<${Chip} key=${i + JSON.stringify(g)} tone="group" width=${260} label=${groupLabel(g, groups)} onDrop=${() => drop("groups", i)} panel=${(close) => html`<${GroupEdit} g=${g} item=${findCol(groups, g.col)} onSave=${(v) => edit("groups", i, v)} close=${close} />`} />`)}
       <${Add} label="Group" panel=${(close) => html`<${ColumnPicker} groups=${groups} onPick=${(item) => { const n = clone(q); n.groups = [...list("groups"), groupFor(item)]; if (!list("aggs").length) n.aggs = [{ fn: "count" }]; setQ(repair(n, S)); close(); }} />`} /></div><//>
+    ${way && html`<${Step} icon="compare" title="Compare" hint=${way[2]}><div class="chips"><${Chip} tone="compare" width=${240} label=${way[1]} onDrop=${() => put("compare", undefined)} panel=${(close) => html`<${MenuList} onClose=${close} items=${ways.map(([k, label]) => ({ label, checked: k === way[0], on: () => put("compare", k) }))} />`} /></div><//>`}
     ${agg && show("having") ? html`<${Step} icon="filter" title="Filter calculated results"><div class="chips">${list("having").map((h, i) => html`<${Chip} key=${i + JSON.stringify(h)} tone="agg" label=${`${aggLabel(q.aggs[h.agg], groups)}: ${condText(h.op, h.args, { ty: "float" })}`} onDrop=${() => drop("having", i)} panel=${(close) => html`<${FilterEditor} item=${metricItem(h)} value=${h} onSave=${(v) => { edit("having", i, { agg: h.agg, ...v }); close(); }} />`} />`)}
       <${Add} label="Result condition" panel=${(close) => html`<${NewHaving} q=${q} groups=${groups} onSave=${(h) => { put("having", [...list("having"), h]); close(); }} />`} /></div><//>` : null}
     ${show("sort") ? html`<${Step} icon="sort" title="Sort"><div class="chips">${list("sort").map((s, i) => html`<span class="chip sort" key=${i + sortLabel(s)}><button type="button" class="chip-b" title="Click to reverse the order" onClick=${() => edit("sort", i, { ...s, desc: !s.desc })}><${Icon} n=${s.desc ? "arrowDown" : "arrowUp"} size=${13} /><span>${sortLabel(s)}</span></button><button type="button" class="chip-x" aria-label="Remove sort" onClick=${() => drop("sort", i)}><${Icon} n="x" size=${12} /></button></span>`)}
@@ -215,6 +217,7 @@ export function Recipe({ q, S, types, setQ, cardId }) {
     <div class="more">
       ${!show("joins") && html`<${Btn} small kind="bare" icon="join" onClick=${() => setMore({ ...more, joins: true })}>Join tables<//>`}
       ${!show("custom") && html`<${Btn} small kind="bare" icon="formula" onClick=${() => setMore({ ...more, custom: true })}>Formula column<//>`}
+      ${list("aggs").length > 0 && !q.compare && html`<${Btn} small kind="bare" icon="compare" onClick=${() => put("compare", firstCompare(q, groups))}>Compare<//>`}
       ${agg && list("aggs").length > 0 && !show("having") && html`<${Btn} small kind="bare" icon="filter" onClick=${() => setMore({ ...more, having: true })}>Filter results<//>`}
       ${!show("sort") && html`<${Btn} small kind="bare" icon="sort" onClick=${() => setMore({ ...more, sort: true })}>Sort<//>`}
       ${!q.limit && !more.limit && html`<${Btn} small kind="bare" icon="limit" onClick=${() => setMore({ ...more, limit: true })}>Limit<//>`}

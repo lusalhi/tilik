@@ -1,5 +1,5 @@
 // Aturan warna sel di tabel: syaratnya, pencocokannya, dan kalimatnya.
-import { isNum, isTime, num, date, show } from "./format.js";
+import { isNum, isTime, isPct, num, date, show } from "./format.js";
 
 export const TONES = [["bad", "Red"], ["warn", "Yellow"], ["good", "Green"], ["note", "Blue"]];
 
@@ -58,6 +58,6 @@ export function fits(r, v, c) {
 export function ruleText(r, c, f = {}) {
   const kind = kindOf(c), word = opsOf(c).find(([op]) => op === r.op)?.[1];
   if (!word) return c.label;
-  const say = (v) => (!given(v, kind) ? "\u2026" : kind === "num" ? (f.style === "percent" ? num(v * 100, { max: 6 }) + "%" : num(v, { max: 6 })) : kind === "time" ? date(v) : v.trim());
+  const say = (v) => (!given(v, kind) ? "\u2026" : kind === "num" ? (isPct(c, f) ? num(v * 100, { max: 6 }) + "%" : num(v, { max: 6 })) : kind === "time" ? date(v) : v.trim());
   return `${f.title || c.label} ${word}${[r.a, r.b].slice(0, needs(r.op)).map((v, i) => (i ? " and " : " ") + say(v)).join("")}`;
 }

@@ -1,6 +1,6 @@
 // Grafik buatan sendiri: satu sumbu, tanda tipis, jarak antar bidang dari warna latar.
 import { html, useState, useMemo, useRef, useEffect, createPortal, useSize, cls } from "./kit.js";
-import { num, axisFormat, brief, short, show, date, part, pieces, stamp, iso, prefs, isTime, isNum, MONTHS } from "./format.js";
+import { num, axisFormat, brief, short, show, date, between, part, pieces, stamp, iso, prefs, isTime, isNum, isPct, MONTHS } from "./format.js";
 import { Icon } from "./ui.js";
 
 export const COLORS = 6;
@@ -24,6 +24,29 @@ export function clip(s, max, font) {
   while (lo < hi) { const m = (lo + hi + 1) >> 1; textWidth(s.slice(0, m) + "\u2026", font) <= max ? (lo = m) : (hi = m - 1); }
   return lo ? s.slice(0, lo).trimEnd() + "\u2026" : "";
 }
+
+/** Kata pembuka yang sama di semua nama, misalnya nama tokonya di depan nama cabang. */
+function lead(names) {
+  const real = names.filter((s) => s !== "(empty)" && !/^Other \(\d+\)$/.test(s));
+  if (real.length < 3) return "";
+  let p = real[0];
+  for (const s of real) while (!s.startsWith(p)) p = p.slice(0, -1);
+  p = p.slice(0, p.lastIndexOf(" ") + 1);
+  return real.every((s) => s.length > p.length) ? p : "";
+}
+/** Buang kata pembuka yang sama, kalau ada. */
+const tail = (names) => { const p = lead(names); return p ? names.map((s) => (s.startsWith(p) ? "\u2026" + s.slice(p.length) : s)) : names; };
+/** Pendekkan nama yang tidak muat. Kata pembuka yang sama dibuang dulu, supaya yang tersisa masih bisa dibedakan. max: angka, atau fungsi per nomor. */
+export function clipAll(names, max, font) {
+  const room = typeof max === "function" ? max : () => max;
+  if (names.every((s, i) => textWidth(s, font) <= room(i))) return names;
+  return tail(names).map((s, i) => clip(s, room(i), font));
+}
+/**
+ * Tinggi paling kecil satu baris daftar. Kalau semuanya muat dengan baris yang sedikit dirapatkan, dirapatkan.
+ * Kalau tidak, baris terakhir yang terlihat sengaja terpotong setengah, supaya ketahuan daftarnya bisa digulir.
+ */
+export const rowSize = (h, n, least, ideal) => (!h ? ideal : n * least <= h ? Math.min(ideal, h / n) : h / (Math.max(1, Math.round(h / ideal - 0.5)) + 0.5));
 
 /** Batas dan garis sumbu dengan angka bulat. whole: isinya hitungan utuh, jadi tidak ada garis 0,5. */
 export function niceScale(lo, hi, want = 5, whole = false) {
@@ -167,6 +190,35 @@ export function paint(series, slots = new Map()) {
   }
 }
 
+// Masa pembanding
+
+/** Nomor kolom pembanding milik sebuah ukuran, atau -1. */
+export const earlier = (cols, i, role = "before") => cols.findIndex((c) => c.role === role && c.of === cols[i]?.name);
+/** Nama masa pembandingnya, misalnya "Nov 2026" atau "a year earlier". lean: tanpa tahun kalau masih tahun ini. */
+export function pastName(v, lean) {
+  if (v.from && v.to && !v.open) return between(v.from, v.to, lean ? pieces(prefs.now)?.y : undefined);
+  return v.how === "year" ? "a year earlier" : v.how === "step" ? `previous ${STEP[v.unit + v.n] || v.unit}` : "previous period";
+}
+const STEP = { day7: "week", month3: "quarter", month12: "year", minute60: "hour" };
+/** Nama titik yang jadi pasangan sebuah titik di sumbu waktu, misalnya "3 Nov 2026" untuk 3 Dec 2026. */
+export function twin(key, bucket, v) {
+  if (key === null || !timely({ bucket: bucket || "day" })) return "";
+  const back = (k) => { const p = pieces(k), at = stamp(k); return v.unit === "month" ? iso(Date.UTC(p.y, p.m - 1 - v.n, p.d, p.h, p.i), true) : iso(at - v.n * (v.unit === "day" ? 864e5 : 6e4), true); };
+  return between(back(key), back(nextBucket(key, bucket || "day")));
+}
+/** Nilai masa sebelumnya di tiap titik sumbu. add: titik tanpa data berarti nol, kecuali sebelum datanya mulai. */
+export function against(res, pick, add) {
+  const { cols, versus } = res, at = earlier(cols, pick.ys[0]);
+  if (!versus || at < 0) return null;
+  const m = shape(res, { x: pick.x, ys: [at], by: null }), xc = cols[pick.x];
+  let values = m.series[0].values;
+  const from = values.findIndex((v) => v !== null);
+  if (add && from >= 0) values = values.map((v, i) => (i > from ? v ?? 0 : v));
+  return { values, name: pastName(versus), lean: pastName(versus, true), how: versus.how, of: (i) => { const k = m.x.keys[i], t = timely(xc) && twin(k, xc.bucket, versus); return t ? t + (versus.partial && running(k, xc.bucket) ? ", to this point" : "") : pastName(versus); } };
+}
+/** Perubahan dari old ke now. Kosong kalau tidak ada pembandingnya. */
+export const shift = (now, old) => (now === null || now === undefined || !old ? null : (now - old) / Math.abs(old));
+
 // Bagian bersama
 
 /** Warna yang dilunakkan untuk latar batang dan sambungan, tetap satu keluarga dengan warna datanya. */
@@ -201,10 +253,22 @@ function rivals(keys, n, unit) {
  * Angka yang paling layak dibaca dulu dari sebuah grafik. adds: ukurannya boleh dijumlahkan.
  * Satuan waktu yang masih berjalan tidak ikut dihitung supaya pembandingnya adil.
  */
-export function headline(model, opts, adds) {
+export function headline(model, opts, adds, res) {
   const { keys, col } = model.x, all = model.series, s = all[0];
   if (!s || col.bin_width) return null;
   const c = opts.cols[s.ci], f = opts.formats?.[c.name] || {}, unit = col.bucket && !col.bucket.includes("_of_") ? col.bucket : null;
+  const v = res?.versus, at = v ? earlier(res.cols, s.ci) : -1;
+  if (at >= 0 && all.every((o) => o.ci === s.ci)) {
+    const sum = (i, rows) => rows.reduce((t, r) => (r[i] === null ? t : (t ?? 0) + Number(r[i])), null);
+    const say = (rows, note) => { const now = sum(s.ci, rows), old = sum(at, rows); return now === null ? null : { big: brief(now, c, f, 2), full: show(now, c, f), pc: shift(now, old), note: note(old) }; };
+    // Seluruh rentang dibanding rentang sebelumnya, asal boleh dijumlahkan. Kalau tidak, titik terakhirnya saja.
+    if (adds && !v.open && v.how !== "step") return say(res.rows, () => `in total, against ${pastName(v)}`);
+    const xi = res.cols.indexOf(col), last = [...keys].reverse().find((k) => k !== null);
+    if (unit && last !== undefined && (adds || all.length === 1)) {
+      const now = running(last, unit);
+      return say(res.rows.filter((r) => r[xi] === last), (old) => `for ${date(last, unit)}${now ? " so far" : ""}${old === null ? "" : `, against ${now ? "the same point in " : ""}${twin(last, unit, v)}`}`);
+    }
+  }
   if (unit) {
     if (all.length > 1 && (!adds || all.some((o) => o.ci !== s.ci))) return null;
     const end = keys.findIndex((k) => k === null || running(k, unit)), n = end < 0 ? keys.length : end;
@@ -229,6 +293,13 @@ export function headline(model, opts, adds) {
 /** Letak nilai tertinggi yang positif, atau -1. */
 export const peak = (vs) => vs.reduce((m, v, i) => (v !== null && v > 0 && (m < 0 || v > vs[m]) ? i : m), -1);
 
+/** Baris keterangan tentang masa sebelumnya: nilainya dan perubahannya. */
+export function since(past, i, now, c, f, good) {
+  const old = past.values[i], pc = shift(now, old);
+  if (old === null || old === undefined) return [{ color: "var(--ghost)", name: past.of(i), value: "\u2013" }];
+  return [{ color: "var(--ghost)", name: past.of(i), value: show(old, c, f) }, ...(pc === null ? [] : [{ name: "change", value: html`<span class=${cls("delta", verdict(pc, good))}>${pc !== 0 && html`<${Icon} n=${pc > 0 ? "arrowUp" : "arrowDown"} size=${12} />`}${grew(pc)}</span>` }])];
+}
+
 export function Tip({ at, title, rows, foot }) {
   const ref = useRef(null);
   const [p, set] = useState(null);
@@ -248,9 +319,36 @@ export function Tip({ at, title, rows, foot }) {
   </div>`, document.querySelector("dialog[open]:last-of-type") || document.body);
 }
 
-export function Legend({ series, off, onToggle, mark = "box", also }) {
-  return html`<div class="legend">${series.map((s) => html`<button type="button" key=${s.key} class=${cls(off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${onToggle ? "Click to hide or show" : undefined} onClick=${() => onToggle?.(s.key)}>
-    <i class=${typeof mark === "function" ? mark(s) : mark} style=${{ background: color(s.slot) }}></i>${s.name}</button>`)}${also}</div>`;
+const CHIP = "550 12.5px 'Hanken Grotesk'", CHIPS = "550 12px 'Hanken Grotesk'";
+/**
+ * Keterangan warna. Barisnya dibatasi menurut tinggi grafiknya supaya gambarnya tetap dapat tempat; sisanya dibuka lewat "+3".
+ * rows: jumlah baris yang pasti dipakai. was: contoh warna abu-abu untuk masa sebelumnya.
+ */
+export function Legend({ series, off, onToggle, mark = "box", also, rows }) {
+  const [box, { w, h }] = useSize(true);
+  const [open, setOpen] = useState(false);
+  const lines = rows ?? (h < 100 ? 0 : h < 240 ? 1 : h < 420 ? 2 : 3), tight = w > 0 && w < 200, room = w + (tight ? 6 : 11), extra = also ? 64 : 0;
+  const names = series.map((s) => s.name), sign = (s) => (typeof mark === "function" ? mark(s) : mark);
+  /** Berapa nama yang muat kalau baris terakhirnya menyisakan tempat sebesar keep. */
+  const pack = (keep, names) => {
+    let row = 1, used = 0;
+    for (let i = 0; i < series.length; i++) {
+      const need = Math.min(room, textWidth(names[i], tight ? CHIPS : CHIP) + (tight ? 25.5 : sign(series[i]) === "line" ? 41.5 : 37.5));
+      if (used + need + (row === lines ? keep : 0) > room && used > 0) { row++; used = 0; }
+      if (row > lines) return i;
+      used += need;
+    }
+    return used + extra > room && row === lines ? series.length - 1 : series.length;
+  };
+  const fits = !w || open || pack(0, names) === series.length, tags = fits ? names : tail(names);
+  const n = fits || pack(0, tags) === series.length ? series.length : Math.max(1, pack((tight ? 26 : 40) + extra, tags)), rest = series.slice(n);
+  if (w && !lines) return html`<div class="legend" ref=${box} hidden></div>`;
+  const chip = (s, i) => html`<i class=${cls(sign(s), s.was && "was")} style=${s.was ? undefined : { background: color(s.slot) }}></i><span class="legend-t">${tags[i]}</span>`;
+  return html`<div class=${cls("legend", open && "open", tight && "tight")} ref=${box}>${series.slice(0, n).map((s, i) => (onToggle
+    ? html`<button type="button" key=${s.key} class=${cls("legend-i", off?.has(s.key) && "off")} aria-pressed=${!off?.has(s.key)} title=${tags[i] === s.name ? "Click to hide or show" : s.name} aria-label=${s.name} onClick=${() => onToggle(s.key)}>${chip(s, i)}</button>`
+    : html`<span key=${s.key} class="legend-i" title=${tags[i] === s.name ? undefined : s.name}>${chip(s, i)}</span>`))}${also}
+    ${rest.length > 0 && html`<button type="button" class="legend-m" title=${rest.map((s) => s.name).join(", ")} aria-label=${`Show ${rest.length} more`} onClick=${() => setOpen(true)}>+${rest.length}</button>`}
+    ${open && html`<button type="button" class="legend-m" onClick=${() => setOpen(false)}>Less</button>`}</div>`;
 }
 export const useOff = (series) => {
   const [off, set] = useState(() => new Set());
@@ -306,22 +404,28 @@ const barPath = (x, y, w, h, r, end) => {
 };
 
 /** Batang dan garis dalam satu grafik. Kalau satuannya beda, jadi dua panel yang sumbunya sejajar. */
-export function Duo({ model, opts, split, onPick, mini }) {
+export const Duo = ({ split, ...rest }) => (split ? html`<${Twin} ...${rest} />` : html`<${Cartesian} ...${rest} />`);
+
+function Twin({ model, opts, onPick, mini }) {
+  const [box, { w, h }] = useSize();
   const [pads, setPads] = useState({});
   const [hot, setHot] = useState(null);
   const parts = useMemo(() => [{ ...model, series: model.series.slice(0, 1) }, { ...model, series: model.series.slice(1) }], [model]);
-  if (!split) return html`<${Cartesian} model=${model} opts=${opts} onPick=${onPick} mini=${mini} />`;
+  // Tempat yang lebar tapi pendek: bersebelahan. Yang kecil: satu baris keterangan untuk dua panel.
+  const beside = h > 0 && h < 230 && w >= 600, low = h > 0 && h < 190 && !beside, line = (s) => (s !== model.series[0] && model.x.ordered ? "line" : "box");
   const all = Object.values(pads), l = Math.max(0, ...all.map((p) => p[0])), r = Math.max(0, ...all.map((p) => p[1]));
   const also = (i, own) => model.series.filter((s) => !own.includes(s.key)).map((s) => ({ color: color(s.slot), name: s.name, value: s.values[i] === null ? "\u2013" : show(s.values[i], opts.cols[s.ci], opts.formats?.[opts.cols[s.ci].name]) }));
-  return html`<div class="duo">${parts.map((m, k) => html`<div class="duo-p" key=${k}>
-    <div class="legend">${m.series.map((s) => html`<span key=${s.key}><i class=${k && model.x.ordered ? "line" : "box"} style=${{ background: color(s.slot) }}></i>${s.name}</span>`)}</div>
-    <${Cartesian} model=${m} mini=${mini} onPick=${onPick} opts=${{ ...opts, type: k && model.x.ordered ? "line" : "bar", stack: "none", goal: k ? null : opts.goal, plain: true, also, hot, setHot, bare: !k, pad: { l, r, set: (a, b) => setPads((o) => (o[k]?.[0] === a && o[k]?.[1] === b ? o : { ...o, [k]: [a, b] })) } }} />
+  return html`<div class=${cls("duo", beside && "beside", low && "low")} ref=${box}>
+    <div class="duo-l" hidden=${!low}>${low && html`<${Legend} series=${model.series} rows=${1} mark=${line} />`}</div>
+    ${h > 0 && parts.map((m, k) => html`<div class="duo-p" key=${k}>
+    ${!low && html`<${Legend} series=${m.series} rows=${1} mark=${line} />`}
+    <${Cartesian} model=${m} mini=${mini} onPick=${onPick} opts=${{ ...opts, type: k && model.x.ordered ? "line" : "bar", stack: "none", goal: k ? null : opts.goal, plain: true, also, hot, setHot, bare: !k && !beside, pad: { l: beside ? 0 : l, r: beside ? 0 : r, set: (a, b) => setPads((o) => (o[k]?.[0] === a && o[k]?.[1] === b ? o : { ...o, [k]: [a, b] })) } }} />
   </div>`)}</div>`;
 }
 
 /**
  * Garis, area, batang, dan gabungannya. opts: {type, stack: none|stack|full, labels: auto|all|none,
- * missing: gap|line, goal: {value, label}, trendline, zero, fmt}. Isian pad, hot, also, bare, dan plain dipakai Duo.
+ * missing: gap|line, goal: {value, label}, trendline, zero, fmt}. model.past: masa sebelumnya, digambar abu-abu. Isian pad, hot, also, bare, dan plain dipakai Duo.
  */
 export function Cartesian({ model, opts, onPick, mini }) {
   const [box, { w, h }] = useSize();
@@ -339,6 +443,9 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const stack = (type !== "line" && !combo && opts.stack) || "none";
   const col = (s) => opts.cols[s.ci];
   const f = (s) => opts.formats?.[col(s).name] || {};
+
+  // Untuk "bulan sebelumnya" garisnya hanya salinan yang tergeser, jadi cukup disebut di keterangan titiknya.
+  const past = !combo && !opts.plain && series.length === 1 && model.series.length === 1 ? model.past : null, ghost = past && past.how !== "step" && stack === "none" && past.values.some((v) => v !== null) ? past.values : null;
 
   const stacked = useMemo(() => {
     if (stack === "none") return null;
@@ -371,6 +478,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
     let lo = Infinity, hi = -Infinity;
     if (stacked) for (const s of stacked) for (const p of s) { if (p) { lo = Math.min(lo, p[0], p[1]); hi = Math.max(hi, p[0], p[1]); } }
     else for (const s of series) for (const v of s.values) if (v !== null && Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    if (ghost) for (const v of ghost) if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     // Ujung garis tren ikut diberi tempat, asal sumbunya tidak jadi melewati nol karena itu.
     const [min, max] = [lo >= 0 ? 0 : -Infinity, hi <= 0 ? 0 : Infinity];
     for (const t of trends) for (const i of [t.from, t.to]) { const v = Math.max(min, Math.min(max, t.at(i))); lo = Math.min(lo, v); hi = Math.max(hi, v); }
@@ -380,7 +488,7 @@ export function Cartesian({ model, opts, onPick, mini }) {
     // Batang dan area selalu mulai dari nol. Garis boleh tidak kalau rentangnya sempit dan jauh dari nol.
     if (type !== "line" || opts.zero || (lo >= 0 && lo < hi * 0.6) || (hi <= 0 && hi > lo * 0.6)) { lo = Math.min(0, lo); hi = Math.max(0, hi); }
     const whole = series.every((s) => s.values.every((v) => v === null || Number.isInteger(v)));
-    return niceScale(lo, hi, Math.max(2, Math.min(6, Math.floor(h / 52))), whole);
+    return niceScale(lo, hi, Math.max(3, Math.min(6, Math.floor(h / 52))), whole);
   }, [model, off, stacked, trends, opts.goal?.value, opts.zero, type, h]);
 
   const main = series[0] || model.series[0];
@@ -394,21 +502,19 @@ export function Cartesian({ model, opts, onPick, mini }) {
   useEffect(() => { opts.pad?.set(ownL, ownR); }, [ownL, ownR]);
   const iw = Math.max(10, w - left - right);
   const band = iw / n;
-  const spot = type === "bar" && model.series.length === 1 && series.length === 1 && !x.col.bin_width && !opts.plain && opts.spot !== false && n > 2;
-  const capRoom = spot ? 38 : bars && opts.labels !== "none" ? 16 : 8;
+  const spot = type === "bar" && model.series.length === 1 && series.length === 1 && !x.col.bin_width && !opts.plain && opts.spot !== false && !ghost && n > 2;
+  // Grafik yang pendek tidak menulis nilai di atas batangnya, supaya batangnya sendiri tetap punya tinggi.
+  const low = h < 130;
+  const capRoom = spot && !low ? 38 : bars && !mini && opts.labels !== "none" ? 16 : 8;
 
   // Label sumbu X
   const xt = useMemo(() => {
     if (!w) return { items: [], h: 22 };
     if (opts.bare) return { items: [], h: 6 };
     const room = opts.pad ? 0.5 : 0.32;
-    if (unit) {
-      const t = pickTimeTicks(x.keys, unit, band);
-      return { items: t, h: t.some((l) => l?.[1]) ? 36 : 22, two: true };
-    }
-    if (isTime(x.col.ty)) {
-      const t = pickTimeTicks(x.keys, "day", band);
-      return { items: t, h: 36, two: true };
+    if (unit || isTime(x.col.ty)) {
+      const t = pickTimeTicks(x.keys, unit || "day", band);
+      return h < 110 ? { items: t.map((l) => l && [l[0], ""]), h: 20 } : { items: t, h: t.some((l) => l?.[1]) ? 36 : 22 };
     }
     // Histogram: label di batas batang, bukan di tengahnya.
     if (x.col.bin_width) {
@@ -420,19 +526,21 @@ export function Cartesian({ model, opts, onPick, mini }) {
     const t = x.keys.map((k) => (k === null ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name])));
     const wide = Math.max(...t.map((s) => textWidth(s)));
     if (wide + 8 <= band) return { items: t.map((s) => [s, ""]), h: 22 };
+    const bare = tail(t);
+    if (!x.col.bucket && Math.max(...bare.map((s) => textWidth(s))) + 6 <= band) return { items: bare.map((s) => [s, ""]), h: 22 };
     if (x.col.bucket) {
       const need = Math.max(1, Math.ceil((wide + 10) / band));
       return { items: t.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: 22 };
     }
-    if (band >= 13) {
-      const max = Math.min(110, h * room);
-      const cut = t.map((s) => clip(s, max));
-      return { items: cut.map((s) => [s, ""]), h: Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18), tilt: true };
-    }
+    // Label miring tidak boleh lewat dari tepi kiri. Grafik yang terlalu pendek untuk menulis nama tidak menulisnya sama sekali.
+    const max = Math.min(110, Math.max(h * room, Math.min(48, (h - 62) / 0.64))), pad = bars || opts.pad ? band / 2 : Math.min(14, band / 2);
+    if (max < 30) return { items: [], h: 6 };
+    const cut = clipAll(t, (i) => Math.min(max, (left + pad + (n > 1 ? (i * (iw - pad * 2)) / (n - 1) : 0)) / 0.79 - 2));
+    const tall = Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18);
+    if (band >= 13) return { items: cut.map((s) => [s, ""]), h: tall, tilt: true };
     const need = Math.ceil(13 / band);
-    const max = Math.min(110, h * room), cut = t.map((s) => clip(s, max));
-    return { items: cut.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: Math.ceil(Math.max(...cut.map((s) => textWidth(s))) * 0.64 + 18), tilt: true };
-  }, [model, w, h, band, unit, opts.bare]);
+    return { items: cut.map((s, i) => (i % need === 0 ? [s, ""] : null)), h: tall, tilt: true };
+  }, [model, w, h, band, left, unit, opts.bare]);
 
   const ih = Math.max(10, h - xt.h - capRoom);
   const Y = (v) => capRoom + ih - ((v - scale.lo) / (scale.hi - scale.lo)) * ih;
@@ -441,10 +549,16 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const X = (i) => left + (timed && x.keys[i] !== null ? edge + ((stamp(x.keys[i]) - t0) / Math.max(1, t1 - t0)) * (iw - edge * 2) : n === 1 ? iw / 2 : edge + (i * (iw - edge * 2)) / (n - 1));
   const part_ = unit ? x.keys.findIndex((k) => running(k, unit)) : -1;
 
-  // Batang: paling tebal 24px, kecuali histogram yang memang sambung-menyambung.
+  // Angka sumbu yang terlalu rapat ditulis selang-seling. Yang paling atas selalu ditulis, dan sebisanya yang paling bawah juga.
+  const T = scale.ticks.length - 1, every = (() => { let k = Math.ceil(15 / (ih / Math.max(1, T))); while (k < T && T % k) k++; return k; })(), marked = (i) => (T - i) % every === 0;
+  /** Label tanggal di ujung digeser secukupnya supaya tidak terpotong. */
+  const xAt = (at, l) => { const half = Math.max(textWidth(l[0]), l[1] ? textWidth(l[1]) : 0) / 2 + 1; return Math.max(half, Math.min(w - half, at)); };
+
+  // Batang: paling tebal 24px, sedikit lebih di grafik yang lebar, kecuali histogram yang memang sambung-menyambung.
+  const thick = Math.max(24, Math.min(46, w * 0.032));
   const groupN = stacked ? 1 : Math.max(1, barS.length);
   const hist = !!x.col.bin_width;
-  const slot = hist ? band - 2 : Math.min(band * 0.78, groupN * 24 + (groupN - 1) * 2);
+  const slot = hist ? band - 2 : ghost ? Math.min(band * 0.5, thick - 4) : Math.min(band * 0.78, groupN * thick + (groupN - 1) * 2);
   const bw = Math.max(1, (slot - (groupN - 1) * 2) / groupN);
   const geo = bars ? barS.map((s, k) => s.values.map((v, i) => {
     if (v === null) return null;
@@ -456,6 +570,15 @@ export function Cartesian({ model, opts, onPick, mini }) {
     const y = Math.min(y0, y1), hh = Math.abs(y1 - y0);
     return { x: px, y: b >= a ? y + cut : y, w: bw, h: Math.max(v ? Math.min(1, hh) : 0, hh - cut), end: top ? (b >= a ? "up" : "down") : null };
   })) : null;
+
+  // Masa sebelumnya: batang yang lebih lebar di belakang, atau garis abu-abu.
+  const wideG = Math.min(band * 0.84, slot + 14);
+  const ghostBars = ghost && bars ? ghost.map((v, i) => { if (!v) return null; const y0 = Y(Math.max(scale.lo, Math.min(scale.hi, 0))), y1 = Y(v); return barPath(X(i) - wideG / 2, Math.min(y0, y1), wideG, Math.abs(y1 - y0), 4, v > 0 ? "up" : "down"); }) : null;
+  const ghostLine = ghost && !bars ? (() => {
+    let d = "", on = false;
+    ghost.forEach((v, i) => { if (v === null) { if (opts.missing !== "line") on = false; return; } d += `${on ? "L" : "M"}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`; on = true; });
+    return d;
+  })() : null;
 
   const where = (e) => {
     const r = e.currentTarget.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
@@ -526,37 +649,41 @@ export function Cartesian({ model, opts, onPick, mini }) {
   const showCaps = bars && !lineS.length && !mini && stack !== "full" && (stacked || series.length === 1) && opts.labels !== "none" && (opts.labels === "all" ? band >= 16 : n <= 8);
   // Satu batang disorot: yang ditunjuk, atau yang tertinggi. Nilainya ditulis di atasnya.
   const lit = spot ? act?.i ?? peak(series[0].values) : -1, glow = main.slot === 1 ? "var(--c1)" : "var(--spot)";
-  const said = lit >= 0 && series[0].values[lit] !== null && !showCaps && opts.labels !== "all" ? (() => {
+  const said = !low && lit >= 0 && series[0].values[lit] !== null && !showCaps && opts.labels !== "all" && !(past && own) ? (() => {
     const v = series[0].values[lit], a = title(lit) + (lit === part_ ? ", so far" : ""), t = show(v, col(main), f(main)), wide = Math.max(textWidth(a), textWidth(t, "700 12px 'Hanken Grotesk'"));
     return { a, t, wide, x: Math.max(left + wide / 2, Math.min(w - right - wide / 2, X(lit))), y: Math.max(26, Y(Math.max(v, 0)) - 8) };
   })() : null;
   const capV = (i) => (stacked ? total(i) || null : series[0]?.values[i]) ?? null;
   const capW = (t) => textWidth(t, "600 11px 'Hanken Grotesk'");
   // Kalau tidak muat dengan "Rp"-nya, tulis angkanya saja. Yang masih bertabrakan dengan tetangganya dilewati.
-  const tight = showCaps && f(main).style !== "percent" && x.keys.some((_, i) => capV(i) !== null && capW(brief(capV(i), col(main), f(main))) > band - 4);
+  const tight = showCaps && !isPct(col(main), f(main)) && x.keys.some((_, i) => capV(i) !== null && capW(brief(capV(i), col(main), f(main))) > band - 4);
   let prev = null;
   const caps = showCaps ? x.keys.map((_, i) => {
     const v = capV(i);
     if (v === null) return null;
     const t = tight ? short(v) : brief(v, col(main), f(main));
     const hi = stacked ? Math.max(...stacked.map((s) => s[i]?.[1] ?? 0)) : Math.max(v, 0);
-    const c = { x: X(i), y: v < 0 && !stacked ? Y(v) + 14 : Y(hi) - 6, t, w: capW(t) };
+    const c = { x: X(i), y: v < 0 && !stacked ? Y(v) + 14 : Y(Math.max(hi, ghost?.[i] ?? 0)) - 6, t, w: capW(t) };
     if (prev && c.x - prev.x < (c.w + prev.w) / 2 + 4 && Math.abs(c.y - prev.y) < 12) return null;
     return (prev = c);
   }) : [];
 
   return html`<div class="chart">
     ${model.series.length > 1 && !opts.plain && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} mark=${(s) => (type === "line" || (combo && s !== model.series[0]) ? "line" : "box")} also=${trends.length > 1 && html`<span><svg class="dashes" width="18" height="2" aria-hidden="true"><line x2="18" y1="1" y2="1" /></svg>Trend</span>`} />`}
+    ${ghost && html`<${Legend} mark=${bars ? "box" : "line"} series=${[{ key: "now", name: main.name, slot: main.slot }, { key: "was", name: past.name[0].toUpperCase() + past.name.slice(1), was: true }]} />`}
     <div class="chart-in" ref=${box}>
-      ${w > 40 && h > 40 && html`<svg width=${w} height=${h} role="img" aria-label=${`Chart of ${model.series.map((s) => s.name).join(", ")} by ${x.col.label}. Use the left and right arrow keys to read the values.`} tabindex="0" class=${cls("plot", onPick && "pickable")}
+      ${w > 40 && h > 22 && html`<svg width=${w} height=${h} role="img" aria-label=${`Chart of ${model.series.map((s) => s.name).join(", ")} by ${x.col.label}${past ? `, compared with ${past.name}` : ""}. Use the left and right arrow keys to read the values.`} tabindex="0" class=${cls("plot", onPick && "pickable")}
         onPointerMove=${(e) => setAct(where(e))} onPointerLeave=${() => setAct(null)} onClick=${(e) => { const a = where(e); if (onPick) setAct(null); choose(a); }} onKeyDown=${keys} onBlur=${() => setAct(null)}>
-        <g class="grid">${scale.ticks.map((t, i) => html`<g key=${i}><line x1=${left} x2=${w - right} y1=${Math.round(Y(t)) + 0.5} y2=${Math.round(Y(t)) + 0.5} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${yLabels[i]}</text></g>`)}</g>
+        <g class="grid">${scale.ticks.map((t, i) => (marked(i) || t === 0) && html`<g key=${i}><line x1=${left} x2=${w - right} y1=${Math.round(Y(t)) + 0.5} y2=${Math.round(Y(t)) + 0.5} class=${t === 0 ? "base" : ""} /><text x=${left - 8} y=${Y(t) + 4} text-anchor="end">${marked(i) ? yLabels[i] : ""}</text></g>`)}</g>
         ${bars && act && html`<rect class="hoverband" x=${left + act.i * band} y=${capRoom} width=${band} height=${ih} />`}
         ${bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
-        ${bars && geo.map((g, k) => html`<g key=${barS[k].key} fill=${color(barS[k].slot)}>${g.map((b, i) => b && html`<path key=${i} d=${barPath(b.x, b.y, b.w, b.h, 4, b.end)} fill=${i === lit ? glow : undefined} class=${cls("batang", i === part_ && "part", act && act.i === i && (act.s < 0 || series[act.s] === barS[k]) && "on")} />`)}</g>`)}
+        ${ghostBars && html`<g class="was">${ghostBars.map((d, i) => d && html`<path key=${i} d=${d} />`)}</g>`}
+        ${bars && geo.map((g, k) => html`<g key=${barS[k].key} fill=${color(barS[k].slot)}>${g.map((b, i) => b && html`${ghost && i === part_ && html`<path d=${barPath(b.x, b.y, b.w, b.h, 4, b.end)} fill="var(--under)" />`}<path key=${i} d=${barPath(b.x, b.y, b.w, b.h, 4, b.end)} fill=${i === lit ? glow : undefined} class=${cls("batang", i === part_ && "part", act && act.i === i && (act.s < 0 || series[act.s] === barS[k]) && "on")} />`)}</g>`)}
         ${lines.map((l) => html`<g key=${l.s.key}>${l.area && html`<path d=${l.area} fill=${color(l.s.slot)} class=${stacked && series.length > 1 ? "area thick" : "area"} />`}</g>`)}
         ${!bars && goalY !== null && html`<line class="goal" x1=${left} x2=${w - right} y1=${goalY} y2=${goalY} />`}
         ${!bars && act && html`<line class="cross" x1=${X(act.i)} x2=${X(act.i)} y1=${capRoom} y2=${capRoom + ih} />`}
+        ${ghostLine && html`<path d=${ghostLine} class="was" />`}
+        ${ghostLine && act && ghost[act.i] !== null && html`<circle cx=${X(act.i)} cy=${Y(ghost[act.i])} r="4" class="was dot" />`}
         ${lines.map((l) => html`<g key=${"l" + l.s.key} stroke=${color(l.s.slot)} class="line">${(!combo || x.ordered) && html`<path d=${l.solid} />`}${l.tail && html`<path d=${l.tail} class="tail" />`}
           ${(combo && !x.ordered ? l.pts.filter(Boolean) : l.lone).map((p) => html`<circle cx=${p[0]} cy=${p[1]} r="4" fill=${color(l.s.slot)} class="dot" />`)}
           ${!mini && l.end && html`<circle cx=${l.end[0]} cy=${l.end[1]} r="4" fill=${color(l.s.slot)} class="dot" />`}
@@ -565,19 +692,23 @@ export function Cartesian({ model, opts, onPick, mini }) {
         ${spots.map((s) => html`<text class=${cls("cap", s.soft && "soft")} x=${w - right + 9} y=${s.y + 4}>${s.t}</text>`)}
         ${caps.map((c, i) => c && html`<text key=${i} class="cap halo" x=${c.x} y=${c.y} text-anchor="middle">${c.t}</text>`)}
         ${said && html`<g class="said"><rect x=${said.x - said.wide / 2 - 4} y=${said.y - 26} width=${said.wide + 8} height="31" rx="4" /><text x=${said.x} y=${said.y - 14} text-anchor="middle">${said.a}</text><text x=${said.x} y=${said.y} text-anchor="middle" class="cap">${said.t}</text></g>`}
-        <g class="xaxis">${xt.items.map((l, i) => l && html`<g key=${i} transform=${`translate(${xt.edge ? left + i * band : X(i)} ${capRoom + ih + 15})`}>${xt.tilt ? html`<text transform="rotate(-38)" text-anchor="end" x="2" y="0">${l[0]}</text>` : html`<text text-anchor="middle">${l[0]}</text>${l[1] && html`<text text-anchor="middle" y="14" class="sub">${l[1]}</text>`}`}</g>`)}</g>
+        <g class="xaxis">${xt.items.map((l, i) => l && html`<g key=${i} transform=${`translate(${xt.tilt ? X(i) : xAt(xt.edge ? left + i * band : X(i), l)} ${capRoom + ih + 15})`}>${xt.tilt ? html`<text transform="rotate(-38)" text-anchor="end" x="2" y="0">${l[0]}</text>` : html`<text text-anchor="middle">${l[0]}</text>${l[1] && html`<text text-anchor="middle" y="14" class="sub">${l[1]}</text>`}`}</g>`)}</g>
       </svg>`}
     </div>
     ${own && series.length > 0 && !said && html`<${Tip} at=${own} title=${title(own.i)} foot=${act.i === part_ ? "Still in progress, so this number is not final" : null}
-      rows=${[...series.map((s, k) => ({ color: color(s.slot), name: s.name, on: act.s === k && series.length > 1, value: s.values[act.i] === null ? "\u2013" : show(s.values[act.i], col(s), f(s)) + (stack === "full" ? ` (${num((Math.abs(s.values[act.i]) / (series.reduce((a, o) => a + Math.abs(o.values[act.i] || 0), 0) || 1)) * 100, { max: 1 })}%)` : "") })),
+      rows=${[...series.map((s, k) => ({ color: act.i === lit ? glow : color(s.slot), name: s.name, on: act.s === k && series.length > 1, value: s.values[act.i] === null ? "\u2013" : show(s.values[act.i], col(s), f(s)) + (stack === "full" ? ` (${num((Math.abs(s.values[act.i]) / (series.reduce((a, o) => a + Math.abs(o.values[act.i] || 0), 0) || 1)) * 100, { max: 1 })}%)` : "") })),
+        ...(past ? since(past, act.i, series[0].values[act.i], col(main), f(main), opts.good) : []),
         ...(opts.also?.(own.i, series.map((s) => s.key)) || []),
-        ...(stacked && stack !== "full" && series.length > 1 && series.every((s) => s.add) ? [{ name: "Total", value: show(total(act.i), col(main), f(main)) }] : []),
+        ...(stacked && stack !== "full" && series.length > 1 && series.every((s) => s.add) ? [{ name: "Total", value: show(total(act.i), col(main), f(main)) }, ...(model.past && !off.size ? since(model.past, act.i, total(act.i), col(main), f(main), opts.good) : [])] : []),
         ...(trends.length === 1 && act.i >= trends[0].from && act.i <= trends[0].to && trends[0].at(act.i) >= scale.lo ? [{ name: "Trend", value: brief(trends[0].at(act.i), col(main), f(main)) }] : [])]} />`}
   </div>`;
 }
 
+const NAMES = "500 13px 'Hanken Grotesk'", VALUES = "700 18px 'Hanken Grotesk'", TINY = "600 12px 'Hanken Grotesk'";
+
 /** Batang mendatar, cocok untuk nama yang panjang. Isinya bisa digulir. */
 export function RowBars({ model, opts, onPick }) {
+  const [box, { w, h }] = useSize();
   const [act, setAct] = useState(null);
   const [off, toggle] = useOff(model.series);
   const series = model.series.filter((s) => !off.has(s.key));
@@ -590,21 +721,24 @@ export function RowBars({ model, opts, onPick }) {
   const main = series[0] || model.series[0];
   const name = (k) => (k === null ? "(empty)" : show(k, x.col, opts.formats?.[x.col.name]));
   const text = (i) => (full ? "" : opts.labels === "none" ? "" : series.length === 1 && series[0].values[i] === null ? "\u2013" : opts.exact ? show(sums[i], col(main), f(main)) : brief(sums[i], col(main), f(main)));
-  const wide = Math.min(190, Math.max(...x.keys.map((k) => textWidth(name(k), "500 12.5px 'Hanken Grotesk'"))) + 6);
-  const vals = Math.ceil(Math.max(...x.keys.map((_, i) => textWidth(text(i), "600 12px 'Hanken Grotesk'")))) + 13;
+  // Baris, tulisan, dan batangnya ikut membesar kalau kartunya tinggi. Nama paling banyak memakai sepertiga lebarnya.
+  const n = x.keys.length, z = Math.max(1, Math.min(1.5, h / Math.max(1, n) / 44)), NAME = "500 12.5px 'Hanken Grotesk'", names = x.keys.map(name);
+  const stack = w > 0 && (w < 200 || (w < 260 && h / Math.max(1, n) >= 36)), row = stack ? rowSize(h, n, 30, 35) : rowSize(h, n, 18, 25);
+  const wide = Math.min(190 * z, w ? Math.max(64, w * 0.36) : 190, Math.max(...names.map((s) => textWidth(s, NAME))) * z + 6), large = Math.max(...x.keys.map((_, i) => textWidth(text(i), TINY))) * z;
+  const vals = Math.ceil(large) + 13, tags = clipAll(names, stack ? (w - large - 12) / z : (wide - 2) / z, NAME);
   const at = (e, i, s) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ i, s, x: e.clientX || r.left + 120, y: e.clientY || r.top }); };
   return html`<div class="chart">
     ${model.series.length > 1 && html`<${Legend} series=${model.series} off=${off} onToggle=${toggle} />`}
-    <div class="rowbars" style=${{ "--name": wide + "px", "--val": (lo < 0 ? vals : vals) + "px" }}>
+    <div class=${cls("rowbars", stack && "stack")} ref=${box} style=${{ "--row": row.toFixed(1) + "px", "--name": wide + "px", "--val": vals + "px", "--z": z.toFixed(2) }}>
       ${x.keys.map((k, i) => {
         const part_ = 100 / (hi - lo);
-        return html`<button type="button" key=${keyOf(k)} class=${cls("rowbar", act?.i === i && "on")} disabled=${!onPick} onPointerMove=${(e) => at(e, i, e.target.dataset?.s)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)}
+        return html`<button type="button" key=${keyOf(k)} class=${cls("rowbar", act?.i === i && "on")} disabled=${!onPick} aria-label=${[names[i], text(i)].filter(Boolean).join(", ")} onPointerMove=${(e) => at(e, i, e.target.dataset?.s)} onPointerLeave=${() => setAct(null)} onFocus=${(e) => at(e, i)} onBlur=${() => setAct(null)}
           onClick=${(e) => onPick?.({ i, s: series[Number(e.target.dataset?.s) || 0], all: series.length > 1 && e.target.dataset?.s === undefined, x: e.clientX, y: e.clientY })}>
-          <span class="rowbar-n" title=${name(k)}>${name(k)}</span>
+          ${stack ? html`<span class="rowbar-h"><span class="rowbar-n" title=${names[i]}>${tags[i]}</span><b>${text(i)}</b></span>` : html`<span class="rowbar-n" title=${names[i]}>${tags[i]}</span>`}
           <span class="rowbar-t"><span class="rowbar-w">
             ${series.length === 1 && !full ? html`<i data-s="0" style=${{ background: color(main.slot), left: `${((Math.min(sums[i], 0) - lo) * part_).toFixed(3)}%`, width: `${(Math.abs(sums[i]) * part_).toFixed(3)}%` }} class=${sums[i] < 0 ? "neg" : ""}></i>`
               : html`<span class="rowbar-s" style=${{ width: full ? "100%" : `${(abs[i] * part_).toFixed(3)}%` }}>${series.map((s, j) => s.values[i] ? html`<i data-s=${j} style=${{ background: color(s.slot), flexGrow: Math.abs(s.values[i]) }}></i>` : null)}</span>`}
-            ${text(i) && html`<b style=${{ left: `${((Math.max(series.length > 1 ? abs[i] : sums[i], 0) - lo) * part_).toFixed(3)}%` }}>${text(i)}</b>`}
+            ${!stack && text(i) && html`<b style=${{ left: `${((Math.max(series.length > 1 ? abs[i] : sums[i], 0) - lo) * part_).toFixed(3)}%` }}>${text(i)}</b>`}
           </span></span>
         </button>`;
       })}
@@ -635,21 +769,35 @@ function useSlices(model, opts, max) {
   return { parts, total, name, pct, c, f, main };
 }
 
+/** Batang yang dibagi-bagi, dengan rincian di bawahnya: berjajar kalau kartunya lebar, daftar kalau sempit, dua kolom ringkas kalau pendek. */
 export function Share({ model, opts, onPick }) {
-  const [box, { w }] = useSize();
+  const [box, { w, h }] = useSize();
   const [act, setAct] = useState(null);
-  const { parts, total, name, pct, c, f, main } = useSlices(model, opts, 6);
-  const inner = Math.max(0, w - (parts.length - 1) * 2);
+  const { parts, total, name, pct, c, f, main } = useSlices(model, opts, 6), n = parts.length;
+  const inner = Math.max(0, w - (n - 1) * 2);
   const pick = (p, e) => p.i >= 0 && onPick?.({ i: p.i, s: main, x: e.clientX, y: e.clientY });
   const over = (p) => (e) => { const r = e.currentTarget.getBoundingClientRect(); setAct({ p, x: e.clientX || r.left + r.width / 2, y: e.clientY || r.top }); };
-  return html`<div class="share"><div class="share-bar" ref=${box}>${parts.map((p) => {
-      const pw = (p.v / total) * inner, fits = pw > textWidth(pct(p), "600 12px 'Hanken Grotesk'") + 16;
-      return html`<button type="button" key=${p.key} disabled=${!onPick || p.i < 0} aria-label=${`${name(p)}: ${show(p.v, c, f)}, ${pct(p)}`} style=${{ flexGrow: p.v / total, background: color(p.slot), color: p.rest ? "var(--card)" : `var(--on${p.slot + 1})` }} class=${act?.p.key === p.key ? "on" : ""} onPointerMove=${over(p)} onPointerLeave=${() => setAct(null)} onFocus=${over(p)} onBlur=${() => setAct(null)} onClick=${(e) => pick(p, e)}>${fits && pct(p)}</button>`;
-    })}</div>
-    <ul class="parts">${parts.map((p) => {
-      const fits = (p.v / total) * inner > textWidth(pct(p), "600 12px 'Hanken Grotesk'") + 16;
-      return html`<li key=${p.key}><i class="box" style=${{ background: color(p.slot) }}></i><span>${name(p)}</span><b>${show(p.v, c, f)}</b><em>${fits ? "" : pct(p)}</em></li>`;
-    })}</ul>
+  const zoomed = Math.max(1, Math.min(1.6, h / 320, w / 420));
+  const cell = Math.max(...parts.map((p) => Math.max(textWidth(name(p), NAMES) + 19, textWidth(show(p.v, c, f), VALUES) + textWidth(pct(p), NAMES) + 9))) + 22;
+  const fit = (() => {
+    if (!w || !h) return { mode: "list", z: 1, bar: 40, cols: 1, some: n };
+    // Sebaris kalau bisa, lalu dua baris. Yang tinggi lebih pas sebagai daftar.
+    for (const z of [zoomed, 1]) for (const cols of [n, Math.ceil(n / 2)]) {
+      const bar = Math.min(260, Math.max(30, h * 0.36)), rows = Math.ceil(n / cols);
+      if (h < w * 1.05 && cols * cell * z <= w + 22 && bar + 18 + rows * 50 * z + (rows - 1) * 12 <= h) return { mode: "tiles", z, bar, cols, some: n };
+    }
+    const line = Math.max(...parts.map((p) => textWidth(name(p), NAMES) + textWidth(show(p.v, c, f), NAMES) + textWidth(pct(p), NAMES))) + 50;
+    for (const z of [zoomed, 1]) { const bar = Math.min(180, Math.max(28, h * 0.22)); if ((w >= 200 || line * z <= w) && bar + 14 + n * 26 * z <= h) return { mode: "list", z, bar, cols: 1, some: n }; }
+    const bar = Math.max(18, Math.min(110, h * 0.2)), cols = w >= 220 ? 2 : 1, rest = h - bar - 8, room = Math.max(1, Math.floor(rest / 17)) * cols;
+    return { mode: "small", z: 1, bar, cols, some: n > room ? Math.max(1, room - 1) : n, row: Math.max(17, Math.min(h > 240 ? 32 : 20, rest / Math.ceil(n / cols))) };
+  })();
+  const row = fit.row || (fit.mode === "list" && h ? Math.min(46, (h - fit.bar - 14) / n) : undefined);
+  const { mode, z, some } = fit, fits = (p) => (p.v / total) * inner > (textWidth(pct(p), TINY) + 16) * z, small = mode === "small";
+  const tags = small ? clipAll(parts.map(name), w / fit.cols - (fit.cols > 1 ? 62 : 54), "500 12.5px 'Hanken Grotesk'") : parts.map(name);
+  return html`<div class="share" ref=${box} style=${{ "--z": z.toFixed(2), gap: small ? "8px" : undefined }}><div class="share-bar" style=${{ height: `${Math.round(fit.bar)}px` }}>${parts.map((p) =>
+      html`<button type="button" key=${p.key} disabled=${!onPick || p.i < 0} aria-label=${`${name(p)}: ${show(p.v, c, f)}, ${pct(p)}`} style=${{ flexGrow: p.v / total, background: color(p.slot), color: p.rest ? "var(--card)" : `var(--on${p.slot + 1})` }} class=${act?.p.key === p.key ? "on" : ""} onPointerMove=${over(p)} onPointerLeave=${() => setAct(null)} onFocus=${over(p)} onBlur=${() => setAct(null)} onClick=${(e) => pick(p, e)}>${fits(p) && pct(p)}</button>`)}</div>
+    <ul class=${cls("parts", mode)} style=${{ "--n": fit.cols, "--row": row && `${Math.floor(row)}px` }}>${parts.slice(0, some).map((p, i) => html`<li key=${p.key} title=${small ? `${name(p)}: ${show(p.v, c, f)}` : undefined}><i class="box" style=${{ background: color(p.slot) }}></i><span>${tags[i]}</span><b>${small ? pct(p) : show(p.v, c, f)}</b>${!small && html`<em>${fits(p) ? "" : pct(p)}</em>`}</li>`)}
+      ${some < n && html`<li class="more" title=${parts.slice(some).map((p) => `${name(p)}: ${pct(p)}`).join("\n")}>+${n - some} more</li>`}</ul>
     ${act && html`<${Tip} at=${act} title=${name(act.p)} rows=${[{ color: color(act.p.slot), name: main.name, value: show(act.p.v, c, f) }, { name: "of total", value: pct(act.p) }]} />`}
   </div>`;
 }
@@ -657,9 +805,13 @@ export function Share({ model, opts, onPick }) {
 export function Pie({ model, opts, onPick }) {
   const [box, { w, h }] = useSize();
   const [act, setAct] = useState(null);
-  const { parts, total, name, pct, c, f, main } = useSlices(model, opts, 7);
-  const wide = w > h * 1.25 && w > 320;
-  const d = Math.max(60, Math.min(wide ? Math.min(h, w * 0.48) : w, wide ? h : h * 0.62) - 8), R = d / 2, r = R * 0.62;
+  const { parts, total, name, pct, c, f, main } = useSlices(model, opts, 7), n = parts.length;
+  // Lingkaran dan daftarnya berbagi tempat. Daftar yang tidak muat diringkas, bukan dipotong di tengah barisnya.
+  const wide = w > h * 1.25 && (w > 200 || h < 150), z = Math.max(1, Math.min(1.6, h / (wide ? 300 : 420), w / (wide ? 460 : 300)));
+  const row = (n * 26 * z <= (wide ? h : h * 0.55) ? 26 : Math.max(17, Math.min(20, (wide ? h : h * 0.55) / n))) * z, d = Math.max(56, Math.min(wide ? w * 0.48 : w, wide ? h : Math.max(h * 0.45, h - 12 - n * row)) - 6), R = d / 2, r = R * 0.62;
+  const room = Math.max(1, Math.floor((wide ? h : h - d - 12) / row)), some = h && n > room ? Math.max(1, room - 1) : n;
+  const side = wide ? Math.min(260 * z, w - d - (w > 320 ? 26 : 12)) : Math.min(320 * z, w), told = side >= 104, tags = w ? clipAll(parts.map(name), side / z - (told ? 62 : 20), NAMES) : parts.map(name);
+  const sum = brief(total, c, f), size = Math.min(R * 0.26, 40, (r * 1.6) / (textWidth(sum, "700 17px 'Hanken Grotesk'") / 17));
   let a = -Math.PI / 2;
   const arcs = parts.map((p) => {
     const t = (p.v / total) * Math.PI * 2, a0 = a, a1 = (a += t);
@@ -671,12 +823,13 @@ export function Pie({ model, opts, onPick }) {
       : `M${pt(R, a0, gap)}A${R} ${R} 0 ${big} 1 ${pt(R, a1, -gap)}L${pt(r, a1, -gap)}A${r} ${r} 0 ${big} 0 ${pt(r, a0, gap)}Z`;
     return { p, path };
   });
-  return html`<div class=${cls("pie", wide && "wide")} ref=${box}>
+  return html`<div class=${cls("pie", wide && "wide")} ref=${box} style=${{ "--z": z.toFixed(2), gap: wide && w <= 320 ? "12px" : undefined }}>
     ${w > 40 && html`<svg width=${d} height=${d} role="img" aria-label=${parts.map((p) => `${name(p)} ${pct(p)}`).join(", ")}>
       ${arcs.map(({ p, path }) => html`<path key=${p.key} d=${path} fill=${color(p.slot)} fill-rule="evenodd" class=${cls("batang", onPick && p.i >= 0 && "pick", act?.p.key === p.key && "on")} onPointerMove=${(e) => setAct({ p, x: e.clientX, y: e.clientY })} onPointerLeave=${() => setAct(null)} onClick=${(e) => p.i >= 0 && onPick?.({ i: p.i, s: main, x: e.clientX, y: e.clientY })} />`)}
-      ${d > 110 && html`<text x=${R} y=${R + 2} class="pie-n" text-anchor="middle">${brief(total, c, f)}</text><text x=${R} y=${R + 18} class="pie-l" text-anchor="middle">total</text>`}
+      ${size >= 11 && html`<text x=${R} y=${d > 110 ? R + size * 0.04 : R + size * 0.35} class="pie-n" style=${{ fontSize: `${size.toFixed(1)}px` }} text-anchor="middle">${sum}</text>${d > 110 && html`<text x=${R} y=${R + size * 0.04 + 8 + 11 * z} class="pie-l" text-anchor="middle">total</text>`}`}
     </svg>`}
-    <ul class="parts">${parts.map((p) => html`<li key=${p.key}><i class="box" style=${{ background: color(p.slot) }}></i><span>${name(p)}</span><b>${pct(p)}</b></li>`)}</ul>
+    <ul class="parts" style=${{ "--row": `${row}px` }}>${parts.slice(0, some).map((p, i) => html`<li key=${p.key} title=${`${name(p)}: ${show(p.v, c, f)}`}><i class="box" style=${{ background: color(p.slot) }}></i><span>${tags[i]}</span>${told && html`<b>${pct(p)}</b>`}</li>`)}
+      ${some < n && html`<li class="more" title=${parts.slice(some).map((p) => `${name(p)}: ${pct(p)}`).join("\n")}>+${n - some} more</li>`}</ul>
     ${act && html`<${Tip} at=${act} title=${name(act.p)} rows=${[{ color: color(act.p.slot), name: main.name, value: show(act.p.v, c, f) }, { name: "of total", value: pct(act.p) }]} />`}
   </div>`;
 }
@@ -731,67 +884,151 @@ export function Scatter({ res, pick, opts, onPick }) {
 
 // Angka
 
-/** Angka besar yang selalu muat: pakai tulisan yang lebih pendek dulu, baru dikecilkan. */
+const BIG = "700 28px 'Hanken Grotesk'";
+
+/** Angka besar yang selalu muat: dikecilkan sampai 36px, lalu pakai tulisan yang lebih pendek, baru dikecilkan lagi. */
 function fitted(full, short, size, w) {
   const wide = (t) => textWidth(t, `700 ${size}px 'Hanken Grotesk'`);
   let text = full;
+  if (w && wide(full) > w - 4 && (size * (w - 4)) / wide(full) >= 36) return { text, size: (size * (w - 4)) / wide(full) };
   if (w && wide(full) > w - 4) { const s = short(); if (wide(s) < wide(full)) text = s; }
   return { text, size: w && wide(text) > w - 4 ? Math.max(15, (size * (w - 4)) / wide(text)) : size };
 }
+/** Ukuran angka di halaman pertanyaan: ikut membesar di layar yang tinggi. */
+const roomy = (h, part) => Math.max(22, Math.min(h * part || 40, Math.max(72, Math.min(128, h * 0.16))));
 
-/** Kerangka kartu angka di dashboard: ikon, judul, garis kecil, lalu isinya. head dibuat oleh kartunya. */
-const Kpi = ({ head, icon, side, children, box }) => html`<div class="kpi" ref=${box}>${head(html`<span class="kpi-i"><${Icon} n=${icon} size=${17} /></span>`, side)}${children}</div>`;
-export const glyph = (type, c, icon) => icon || { money: "money", percent: "percent", score: "star" }[c?.semantic] || type;
+/** Tulisan pendamping ikut membesar, tapi lebih pelan daripada angkanya. */
+const zoom = (size) => Math.max(1, Math.min(1.7, size / 44));
+/** Tinggi judul kartu ditambah jarak ke angkanya. Kartu yang sangat pendek memakai yang lebih rapat. */
+const lid = (h) => (h < 110 ? 30 : 38);
 
-export function BigNumber({ value, col, f = {}, label, mini, head, opts = {} }) {
-  const [box, { w, h }] = useSize();
-  const full = value === null || value === undefined ? "\u2013" : show(value, col, f);
-  const big = fitted(full, () => (isNum(col?.ty) ? brief(value, col, f) : full), head ? 28 : Math.max(22, Math.min(mini ? 44 : 72, h ? h * (label ? 0.42 : 0.6) : 40)), w);
-  const text = html`<span class="big-n" title=${full} style=${{ fontSize: `${big.size}px` }}>${big.text}</span>`;
-  if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("number", col, opts.icon)}><div class="kpi-n">${text}</div><//>`;
-  return html`<div class="big" ref=${box}>${text}${label && html`<span class="big-l">${label}</span>`}</div>`;
+/**
+ * Ukuran angka di kartu dashboard: sebesar yang muat, paling kecil 28px. low(z, size): tinggi isi di bawah angkanya.
+ * row: lencana di samping angka (side), di baris sendiri (under), atau sebaris dengan kalimat pembandingnya (join).
+ */
+function kpiFit({ w, h, full, short, chip, low = () => 0, part, max = 160 }) {
+  if (!w) return { text: full, size: 28, z: 1, row: "side", lines: 1 };
+  const cw = chip ? textWidth(chip, "700 13px 'Hanken Grotesk'") + 38 : 0, top = Math.floor(Math.max(28, Math.min(max, part ? (h - 36) * part : 28 + (h - 138) * 0.42)));
+  const unit = (t) => textWidth(t, BIG) / 28, tall = (s, under) => lid(h) + s * 1.12 + (under ? 4 + 22 * zoom(s) : 0) + low(zoom(s), s);
+  const best = (t, under) => { for (let s = top; s >= 28; s--) if (unit(t) * s + (under ? 0 : cw * zoom(s)) + 2 <= w && tall(s, under) <= h) return s; return 0; };
+  const done = (text, size, row) => ({ text, size, row, z: zoom(size), lines: tall(size, row !== "side") + 20 * zoom(size) <= h ? 2 : 1 });
+  for (const t of [full, short()]) {
+    const a = best(t, false), b = chip ? best(t, true) : 0;
+    if (a || b) return b > a * 1.25 ? done(t, b, "under") : done(t, a, "side");
+  }
+  const t = unit(full) * 28 + 2 <= w ? full : short();
+  return done(t, Math.max(15, Math.min(28, (w - 2) / unit(t))), chip ? "join" : "side");
 }
 
-/** Nilai terakhir dibanding sebelumnya, dengan garis kecil kalau datanya cukup. */
+/** Kerangka kartu angka di dashboard: ikon, judul, garis kecil, lalu isinya. head dibuat oleh kartunya. */
+const Kpi = ({ head, icon, side, children, box, fit, h }) => html`<div class=${cls("kpi", h > 0 && lid(h) < 38 && "low")} ref=${box} style=${{ "--z": fit.z.toFixed(2), "--lines": fit.lines }}>${head(html`<span class="kpi-i"><${Icon} n=${icon} size=${17} /></span>`, side)}${children}</div>`;
+/** Angka, lencana, dan kalimat pembandingnya, disusun menurut kpiFit. said: {all, brief, title}; brief dipakai kalau all tidak muat. */
+const KpiText = ({ fit, full, pill, said, w }) => {
+  const text = html`<span class="big-n" title=${full} style=${{ fontSize: `${fit.size}px` }}>${fit.text}</span>`;
+  const room = fit.row === "join" ? w - 84 : (w || 1e4) * (fit.lines > 1 ? 1.8 : 1);
+  const than = said && html`<span class="than" title=${said.title}>${textWidth(said.all, "450 13px 'Hanken Grotesk'") * fit.z <= room ? said.all : said.brief}</span>`;
+  return fit.row === "join" ? html`<div class="kpi-n">${text}</div><div class="kpi-j">${pill}${than}</div>` : html`<div class=${cls("kpi-n", fit.row)}>${text}${pill}</div>${than}`;
+};
+export const glyph = (type, c, icon) => icon || { money: "money", percent: "percent", score: "star" }[c?.semantic] || type;
+
+const terse = (v, col, f) => (show(v, col, f).length > 12 ? brief(v, col, f) : show(v, col, f));
+/** Lencana dan kalimat pembanding untuk kartu satu angka. past: {old, name}. chip: tulisan di lencananya. */
+function versusText({ now, old, name }, col, f, good) {
+  const some = old !== null && old !== undefined, n = now === null || now === undefined ? null : Number(now), diff = some && n !== null ? n - Number(old) : null, pc = diff === null ? null : shift(n, Number(old));
+  const chip = diff === null ? null : pc !== null ? grew(pc) : diff ? show(Math.abs(diff), col, f) : "Same";
+  return {
+    chip, pill: diff !== null && html`<${Pill} diff=${diff} good=${verdict(diff, good)}>${chip}<//>`,
+    said: some ? { all: `was ${terse(old, col, f)}, ${name}`, brief: `was ${terse(old, col, f)}`, title: `${show(old, col, f)}, ${name}` } : { all: `no data for ${name}`, brief: "nothing to compare" },
+  };
+}
+
+export function BigNumber({ value, col, f = {}, label, mini, head, past, opts = {} }) {
+  const [box, { w, h }] = useSize();
+  const full = value === null || value === undefined ? "\u2013" : show(value, col, f), short = () => (isNum(col?.ty) ? brief(value, col, f) : full);
+  const { pill, said, chip } = past ? versusText({ now: value, ...past }, col, f, opts.good) : {};
+  if (head) {
+    const fit = kpiFit({ w, h, full, short, chip, low: (z) => (said ? 3 + 19.5 * z : 0) });
+    return html`<${Kpi} box=${box} h=${h} fit=${fit} head=${head} icon=${glyph("number", col, opts.icon)}><${KpiText} fit=${fit} w=${w} full=${full} pill=${pill} said=${said} /><//>`;
+  }
+  const part = past ? 0.34 : label ? 0.42 : 0.6, big = fitted(full, short, mini ? Math.max(22, Math.min(44, h * part || 40)) : roomy(h, part), w);
+  const text = html`<span class="big-n" title=${full} style=${{ fontSize: `${big.size}px` }}>${big.text}</span>`;
+  return html`<div class=${cls("big", past && "vs")} ref=${box} style=${{ "--z": zoom(big.size).toFixed(2) }}>${past ? html`<div class="kpi-n">${text}${pill}</div>` : text}${label && html`<span class="big-l">${label}</span>`}${said && html`<span class="than" title=${said.title}>${said.all}</span>`}</div>`;
+}
+
+/** Garis yang mengisi tempatnya, untuk kartu tren yang cukup besar. Tanggal awal dan akhir ditulis kalau cukup tinggi. */
+function Spark({ pts, hue, when, tail, name, say }) {
+  const [box, { w, h }] = useSize();
+  const [act, setAct] = useState(null);
+  const axis = h >= 90, H = h - (axis ? 22 : 0), vs = pts.map((p) => p.v).filter((v) => v !== null), lo = Math.min(...vs), hi = Math.max(...vs), n = pts.length;
+  const at = pts.map((p, i) => (p.v === null ? null : [5 + (i / (n - 1)) * (w - 10), 6 + (1 - (p.v - lo) / (hi - lo || 1)) * (H - 12), i])), dots = at.filter(Boolean), end = dots[dots.length - 1];
+  const line = (a) => a.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join("");
+  const near = (e) => { const x = e.clientX - e.currentTarget.getBoundingClientRect().left; const q = dots.reduce((b, d) => (Math.abs(d[0] - x) < Math.abs(b[0] - x) ? d : b)); setAct({ i: q[2], x: e.clientX, y: e.clientY }); };
+  return html`<div class="sparks" ref=${box}>
+    ${w > 40 && h > 20 && html`<svg width=${w} height=${h} class="spark" role="img" aria-label=${`From ${when(pts[0].k)} to ${when(pts[n - 1].k)}`} onPointerMove=${near} onPointerLeave=${() => setAct(null)}>
+      <rect width=${w} height=${h} fill="transparent" />
+      ${act && html`<line class="cross" x1=${at[act.i][0]} x2=${at[act.i][0]} y1="0" y2=${H} />`}
+      <path d=${line(tail ? dots.slice(0, -1) : dots)} stroke=${hue} />${tail && html`<path d=${line(dots.slice(-2))} stroke=${hue} class="tail" />`}
+      <circle cx=${end[0]} cy=${end[1]} r="4" fill=${hue} />
+      ${act && act.i !== end[2] && html`<circle cx=${at[act.i][0]} cy=${at[act.i][1]} r="4.5" fill=${hue} />`}
+      ${axis && html`<text x="0" y=${h - 3}>${when(pts[0].k)}</text><text x=${w} y=${h - 3} text-anchor="end">${when(pts[n - 1].k)}</text>`}
+    </svg>`}
+    ${act && html`<${Tip} at=${act} title=${when(pts[act.i].k)} rows=${[{ color: hue, name, value: say(pts[act.i].v) }]} />`}
+  </div>`;
+}
+
+/** Nilai terakhir dibanding sebelumnya. Garisnya kecil di pojok, atau mengisi kartu kalau tempatnya ada. */
 export function Trend({ res, pick, opts, mini, head }) {
   const { cols, rows } = res, xc = cols[pick.x], yc = cols[pick.ys[0]], f = opts.formats?.[yc.name] || {};
   const [box, { w, h }] = useSize();
-  const pts = rows.filter((r) => r[pick.x] !== null).map((r) => ({ k: r[pick.x], v: r[pick.ys[0]] === null ? null : Number(r[pick.ys[0]]) })).sort((a, b) => byValue(a.k, b.k));
-  const now = pts[pts.length - 1], old = pts[pts.length - 2];
+  const past = res.versus ? earlier(cols, pick.ys[0]) : -1, read = (v) => (v === null || v === undefined ? null : Number(v));
+  const pts = rows.filter((r) => r[pick.x] !== null).map((r) => ({ k: r[pick.x], v: read(r[pick.ys[0]]), old: past < 0 ? null : read(r[past]) })).sort((a, b) => byValue(a.k, b.k));
+  const now = pts[pts.length - 1], old = past < 0 ? pts[pts.length - 2] : now && now.old !== null ? { v: now.old } : undefined;
   if (!now) return html`<${BigNumber} value=${null} col=${yc} head=${head} opts=${opts} />`;
   const diff = old && old.v !== null && now.v !== null ? now.v - old.v : null;
   const pc = diff !== null && old.v ? diff / Math.abs(old.v) : null;
-  const partial = running(now.k, xc.bucket), good = partial ? "flat" : verdict(diff, opts.good), hue = color(opts.slots?.get("m:" + yc.name) ?? 0);
+  const partial = running(now.k, xc.bucket), good = partial && past < 0 ? "flat" : verdict(diff, opts.good), hue = color(opts.slots?.get("m:" + yc.name) ?? 0);
   const u = xc.bucket, when = (k) => (u ? (u.includes("_of_") ? part(k, u) : date(k, u)) : show(k, xc));
-  const full = show(now.v, yc, f), big = fitted(full, () => brief(now.v, yc, f), head ? 28 : Math.max(20, Math.min(mini ? 34 : 64, h * 0.34 || 30)), w);
-  const sv = pts.map((p) => p.v).filter((v) => v !== null), lo = Math.min(...sv), hi = Math.max(...sv);
+  const full = show(now.v, yc, f), short = () => brief(now.v, yc, f);
+  const sv = pts.map((p) => p.v).filter((v) => v !== null), lo = Math.min(...sv), hi = Math.max(...sv), drawn = sv.length > 2;
   /** Garis kecil selebar W setinggi H. Titik akhirnya ditandai karena itulah angka yang sedang dibaca. */
   const spark = (W, H, r) => {
     const at = (p, i) => [r + 1 + (i / (pts.length - 1)) * (W - r * 2 - 2), r + 1 + (1 - (p.v - lo) / (hi - lo || 1)) * (H - r * 2 - 2)];
     const dots = pts.map((p, i) => (p.v === null ? null : at(p, i))).filter(Boolean), end = dots[dots.length - 1];
     return html`<path d=${dots.map((q, i) => `${i ? "L" : "M"}${q[0].toFixed(1)} ${q[1].toFixed(1)}`).join("")} stroke=${hue} /><circle cx=${end[0]} cy=${end[1]} r=${r} fill=${hue} />`;
   };
-  const pill = old && html`<${Pill} diff=${diff} good=${good}>${pc !== null ? grew(pc) : diff ? show(Math.abs(diff), yc, f) : "Same"}<//>`;
-  const text = html`<span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>`;
-  const than = html`<span class="than">${when(now.k)}${partial ? ", so far" : ""}${old && old.v !== null ? `, was ${show(old.v, yc, f).length > 12 ? brief(old.v, yc, f) : show(old.v, yc, f)} ${{ month: "in", quarter: "in", year: "in", day: "on" }[u] || "for"} ${when(old.k)}` : ""}</span>`;
-  if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("trend", yc, opts.icon)} side=${sv.length > 2 && html`<svg width="93" height="32" viewBox="0 0 93 32" preserveAspectRatio="xMaxYMid slice" role="img" aria-label=${`From ${when(pts[0].k)} to ${when(now.k)}`} class="spark side">${spark(93, 32, 3.5)}</svg>`}>
-    <div class="kpi-n">${text}${pill}</div>${than}<//>`;
-  const sh = Math.min(120, h * 0.32);
-  return html`<div class="trend" ref=${box}><div class="kpi-n">${text}${pill}</div>${than}
-    ${sv.length > 2 && h > 130 && html`<svg width=${w} height=${sh} aria-hidden="true" class="spark">${spark(w, sh, 4)}</svg>`}
+  const chip = old ? (pc !== null ? grew(pc) : diff ? show(Math.abs(diff), yc, f) : "Same") : null;
+  const pill = old && html`<${Pill} diff=${diff} good=${good}>${chip}<//>`;
+  const first = when(now.k) + (partial ? ", so far" : ""), was = old && old.v !== null ? `, was ${terse(old.v, yc, f)}` : "";
+  const said = { all: first + (was && `${was} ${past >= 0 && partial ? "at this point " : ""}${{ month: "in", quarter: "in", year: "in", day: "on" }[u] || "for"} ${past < 0 ? when(old.k) : timely(xc) ? twin(now.k, u, res.versus) : pastName(res.versus)}`), brief: first + was };
+  const wide = html`<${Spark} pts=${pts} hue=${hue} when=${when} tail=${partial && now.v !== null} name=${yc.label} say=${(v) => show(v, yc, f)} />`;
+  if (head) {
+    const tall = drawn && h >= 190, beside = drawn && !tall && w >= 480 && h >= 110;
+    const fit = kpiFit({ w: beside ? w * 0.5 : w, h, full, short, chip, low: (z) => 3 + 19.5 * z + (tall ? 82 : 0), ...(tall && { part: 0.17, max: 104 }) }), text = html`<${KpiText} fit=${fit} w=${beside ? w * 0.5 : w} full=${full} pill=${pill} said=${said} />`;
+    return html`<${Kpi} box=${box} h=${h} fit=${fit} head=${head} icon=${glyph("trend", yc, opts.icon)} side=${drawn && !tall && !beside && html`<svg width="93" height="32" viewBox="0 0 93 32" preserveAspectRatio="xMaxYMid slice" role="img" aria-label=${`From ${when(pts[0].k)} to ${when(now.k)}`} class="spark side">${spark(93, 32, 3.5)}</svg>`}>
+      ${tall ? html`<div class="kpi-up">${text}</div>${wide}` : beside ? html`<div class="kpi-2"><div>${text}</div>${wide}</div>` : text}<//>`;
+  }
+  const big = fitted(full, short, mini ? Math.max(20, Math.min(34, h * 0.34 || 30)) : roomy(h, 0.34), w);
+  return html`<div class="trend" ref=${box} style=${{ "--z": zoom(big.size).toFixed(2) }}><div class="kpi-n"><span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>${pill}</div><span class="than">${said.all}</span>
+    ${drawn && h > 130 && html`<div class="trend-g" style=${{ height: `${Math.min(320, h * 0.38)}px` }}>${wide}</div>`}
   </div>`;
 }
 
 /** Satu nilai terhadap batas atasnya. */
-export function Meter({ value, col, f = {}, opts, mini, head }) {
+export function Meter({ value, col, f = {}, opts, mini, head, past }) {
   const lo = Number(opts.min ?? 0), hi = Number(opts.max ?? 100), v = value === null || value === undefined ? null : Number(value);
   const p = v === null ? 0 : Math.max(0, Math.min(1, (v - lo) / (hi - lo || 1)));
   const [box, { w, h }] = useSize();
-  const full = v === null ? "\u2013" : show(value, col, f), big = fitted(full, () => brief(value, col, f), head ? 28 : Math.max(20, Math.min(mini ? 34 : 64, h * 0.36 || 30)), w);
-  const hue = color(opts.slots?.get("m:" + col?.name) ?? 0), text = html`<span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>`;
-  const bar = html`
-    <div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label} style=${{ background: tint(hue) }}><i style=${{ width: `${p * 100}%`, background: hue }}></i></div>
-    <div class="meter-l"><span>${show(lo, col, f)}</span><span>${opts.label || ""}</span><span>${show(hi, col, f)}</span></div>`;
-  if (head) return html`<${Kpi} box=${box} head=${head} icon=${glyph("gauge", col, opts.icon)}><div class="kpi-n">${text}</div>${bar}<//>`;
-  return html`<div class="meter" ref=${box}>${text}${bar}</div>`;
+  const full = v === null ? "\u2013" : show(value, col, f), short = () => brief(value, col, f), hue = color(opts.slots?.get("m:" + col?.name) ?? 0);
+  const { pill, said, chip } = past ? versusText({ now: value, ...past }, col, f, opts.good) : {};
+  const thick = (s) => Math.round(Math.max(9, Math.min(30, 9 + (s - 28) * 0.24)));
+  const bar = (tall) => html`<div class="meter-t" role="meter" aria-valuemin=${lo} aria-valuemax=${hi} aria-valuenow=${v ?? undefined} aria-label=${col?.label} style=${{ background: tint(hue), height: `${tall}px` }}><i style=${{ width: `${p * 100}%`, background: hue }}></i></div>`;
+  const ends = html`<div class="meter-l"><span>${show(lo, col, f)}</span><span>${opts.label || ""}</span><span>${show(hi, col, f)}</span></div>`;
+  if (head) {
+    // Kartu yang pendek melepas kalimat pembanding dulu, lalu angka batasnya. Batangnya selalu ada.
+    const base = lid(h) + 31.4 + 23, limits = !h || base + 18 <= h, told = !!said && (!h || base + 18 + 22.5 <= h);
+    const fit = kpiFit({ w, h, full, short, chip, low: (z, s) => 14 + thick(s) + (limits ? 18 * z : 0) + (told ? 3 + 19.5 * z : 0) });
+    return html`<${Kpi} box=${box} h=${h} fit=${fit} head=${head} icon=${glyph("gauge", col, opts.icon)}><${KpiText} fit=${fit} full=${full} w=${w} pill=${pill} said=${told && said} />${bar(thick(fit.size))}${limits && ends}<//>`;
+  }
+  const big = fitted(full, short, mini ? Math.max(20, Math.min(34, h * 0.36 || 30)) : roomy(h, 0.36), w), text = html`<span class="big-n" style=${{ fontSize: `${big.size}px` }} title=${full}>${big.text}</span>`;
+  return html`<div class="meter" ref=${box} style=${{ "--z": zoom(big.size).toFixed(2) }}>${pill ? html`<div class="kpi-n">${text}${pill}</div><span class="than" title=${said.title}>${said.all}</span>` : text}${bar(mini ? 9 : thick(big.size) * 0.8)}${ends}</div>`;
 }

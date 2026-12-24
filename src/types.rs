@@ -132,7 +132,8 @@ pub struct OutCol {
     pub ty: Ty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic: Option<String>,
-    /// "raw", "dim" (kelompok), atau "metric" (hitungan)
+    /// "raw", "dim" (kelompok), "metric" (hitungan), atau pendamping sebuah hitungan:
+    /// "before" (nilai masa sebelumnya) dan "change" (perubahannya, 0.1 berarti naik 10%)
     #[serde(default)]
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -143,6 +144,9 @@ pub struct OutCol {
     pub bin_width: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r: Option<Value>,
+    /// Nama hitungan yang didampingi kolom "before" atau "change".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
 }
 
 impl OutCol {
@@ -157,6 +161,7 @@ impl OutCol {
             bucket: None,
             bin_width: None,
             r: None,
+            of: None,
         }
     }
 }

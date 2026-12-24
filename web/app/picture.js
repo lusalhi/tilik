@@ -224,7 +224,7 @@ function whole(box, drop) {
 }
 
 /** Kartu angka sudah memuat judulnya sendiri di samping ikon. */
-const titled = (n) => { const t = n.querySelector(".kpi .tile-t"); return !!t && t.scrollWidth <= t.clientWidth; };
+const titled = (n) => { const t = n.querySelector(".kpi .tile-t"); return !!t && t.scrollWidth <= t.clientWidth && t.scrollHeight <= t.clientHeight + 2; };
 
 /** Isi sebuah wadah tanpa jarak tepinya dan tanpa ruang kosong di atas dan bawahnya. */
 function frame(n, page) {

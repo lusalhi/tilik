@@ -64,6 +64,33 @@ export function refLabel(ref, groups) {
   return ref.via || ref.join ? `${c.group.title} → ${c.label}` : c.label;
 }
 
+// Pembanding dengan masa sebelumnya
+
+const RANGED = ["rel", "on", "after", "between", "bucket", "="];
+/**
+ * Satuan terhalus dari kelompok waktu, misalnya "month". Kosong kalau tidak ada.
+ * Sama seperti server, hanya kolom waktu pertama yang dihitung. Tanggal tanpa satuan berarti per hari.
+ */
+const stepOf = (q, groups) => {
+  const clocks = (q.groups || []).filter((g) => { const ty = findCol(groups, g.col)?.ty; return g.bucket ? isTime(ty) && !g.bucket.includes("_of_") : ty === "date"; });
+  const u = clocks.filter((g) => sameRef(g.col, clocks[0].col)).map((g) => g.bucket || "day");
+  return BUCKETS.map(([k]) => k).find((k) => u.includes(k));
+};
+/** Ada filter tanggal yang punya awal, jadi masa sebelumnya bisa dihitung. Setahun sebelumnya cukup dengan akhir saja (ops). */
+const dated = (q, groups, ops = RANGED) => (q.filters || []).some((f) => f.col && ops.includes(f.op) && isTime(findCol(groups, f.col)?.ty));
+const yearly = (q, groups) => !!stepOf(q, groups) || dated(q, groups, [...RANGED, "before"]);
+
+/** Pilihan pembanding: [kunci, nama, alasan kalau belum bisa dipakai]. */
+export function compares(q, groups) {
+  const u = stepOf(q, groups), wait = "Add a date filter, here or on a dashboard, to see the comparison.";
+  return [...(u ? [["step", `Previous ${u}`]] : []), ["period", "Previous period", dated(q, groups) ? null : wait], ["year", "Same time last year", yearly(q, groups) ? null : wait]];
+}
+/** Yang paling mungkin dimaksud saat Compare baru ditekan. */
+export const firstCompare = (q, groups) => (dated(q, groups) ? "period" : stepOf(q, groups) ? "step" : yearly(q, groups) ? "year" : "period");
+
+/** Judul sebuah urutan yang memakai hasil hitungan. */
+export const sortedLabel = (s, q, groups) => aggLabel(q.aggs[s.agg], groups) + ({ before: " (earlier)", change: " change" }[s.part] || "");
+
 export const sourceName = (s, S) => (s?.table ? S.byId.get(s.table)?.label : S.cards.get(s?.card)?.name) || "Missing source";
 
 export function aggLabel(a, groups) {
@@ -162,6 +189,7 @@ export function tidy(ask) {
   for (const k of ["joins", "custom", "filters", "aggs", "groups", "having", "sort"]) if (!q[k]?.length) delete q[k];
   if (!q.limit) delete q.limit;
   if (!q.columns) delete q.columns;
+  if (!q.compare || !q.aggs) delete q.compare;
   return a;
 }
 
@@ -177,7 +205,10 @@ export function repair(q, S) {
   if (n.columns) n.columns = n.columns.filter(ok);
   const agg = grouped(n);
   n.having = (n.having || []).filter((h) => h.agg < n.aggs.length);
-  n.sort = (n.sort || []).filter((s) => (s.agg !== undefined ? agg && s.agg < n.aggs.length : s.group !== undefined ? agg && s.group < n.groups.length : !agg && ok(s.col)));
+  if (!n.aggs.length) delete n.compare;
+  // Tanpa kelompok waktu tidak ada "bulan sebelumnya".
+  if (n.compare === "step" && !stepOf(n, known)) n.compare = "period";
+  n.sort = (n.sort || []).filter((s) => (s.agg !== undefined ? agg && s.agg < n.aggs.length && (!s.part || !!n.compare) : s.group !== undefined ? agg && s.group < n.groups.length : !agg && ok(s.col)));
   if (agg) delete n.columns;
   return n;
 }
@@ -205,7 +236,7 @@ export function drills(ask, dims, S, types) {
   const base = () => ({ ...clone(q), filters: [...(q.filters || []), ...pins] });
   const out = [];
   const rows = base();
-  for (const k of ["aggs", "groups", "having", "sort", "limit", "columns"]) delete rows[k];
+  for (const k of ["aggs", "groups", "having", "sort", "limit", "columns", "compare"]) delete rows[k];
   out.push({ key: "rows", label: "View the rows", icon: "rows", ask: { query: rows }, viz: { type: "table" } });
   const t = dims.find((d) => d.col?.bucket && FINER[d.col.bucket] && d.value !== null);
   if (t && !(t.col.ty === "date" && FINER[t.col.bucket] === "hour" && fieldTy(t.col.r, q, S) === "date")) {
