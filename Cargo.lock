@@ -5243,6 +5243,7 @@ dependencies = [
 name = "tilik-native"
 version = "0.5.0"
 dependencies = [
+ "chrono-tz",
  "nsh-base",
  "nsh-core",
  "nsh-platform-linux",
