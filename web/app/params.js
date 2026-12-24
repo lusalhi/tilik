@@ -14,7 +14,7 @@ const text = (p, v, col) => {
   return [].concat(v).join(", ");
 };
 
-/** Satu isian. p: {name, type: date|text|number|field|day, col}; col: kolom asal pilihannya. */
+/** Satu isian. p: {name, type: date|text|number|field|day, col, within}; col: kolom asal pilihannya, within: filter lain yang menyempitkannya. */
 export function Param({ p, value, onChange, extra }) {
   const col = p.col;
   const t = text(p, value, col);
@@ -25,7 +25,7 @@ export function Param({ p, value, onChange, extra }) {
       if (p.type === "plain") return html`<${One} type="text" value=${value} onSave=${save} />`;
       if (p.type === "count") return html`<${One} type="number" value=${value} onSave=${save} />`;
       if (p.type === "date" || (p.type === "field" && col && isTime(col.ty))) return html`<${DateFilter} value=${value} onSave=${save} blanks=${false} clock=${col ? col.ty === "datetime" : true} />`;
-      return html`<${FilterEditor} item=${col || { ty: p.type === "number" ? "float" : "text", ref: {} }} value=${value} onSave=${save} />`;
+      return html`<${FilterEditor} item=${{ ...(col || { ty: p.type === "number" ? "float" : "text", ref: {} }), within: p.within }} value=${value} onSave=${save} />`;
     }}><span class="param-n">${p.name}</span>${t && html`<b>${t}</b>`}<${Icon} n="chevDown" size=${13} /><//>
     ${filled(value) && html`<button type="button" class="chip-x" aria-label=${`Clear ${p.name}`} onClick=${() => onChange(undefined)}><${Icon} n="x" size=${12} /></button>`}${extra}
   </span>`;

@@ -61,12 +61,12 @@ export function DateFilter({ value, onSave, clock, blanks = true }) {
 }
 
 const seen = new Map();
-/** Isi unik sebuah kolom, diambil dari database dan diingat sebentar. */
-export function loadValues(field, q = "", signal) {
-  const k = field + "\u0000" + q;
+/** Isi unik sebuah kolom, diambil dari database dan diingat sebentar. `within` membatasinya ke isi yang cocok dengan filter lain. */
+export function loadValues(field, q = "", within) {
+  const k = [field, q, JSON.stringify(within)].join("\u0000");
   if (!seen.has(k)) {
     if (seen.size > 200) seen.clear();
-    const p = get(`/api/fields/${field}/values?q=${encodeURIComponent(q)}`, signal);
+    const p = get(`/api/fields/${field}/values?${new URLSearchParams({ q, ...(within && { within: JSON.stringify(within) }) })}`);
     p.catch(() => seen.delete(k));
     seen.set(k, p);
     setTimeout(() => seen.delete(k), 120e3);
@@ -74,17 +74,18 @@ export function loadValues(field, q = "", signal) {
   return seen.get(k);
 }
 
-/** Pilih satu atau banyak nilai dari isi kolom, atau ketik sendiri. */
-export function ValueList({ field, col = {}, picked, onChange, single }) {
+/** Pilih satu atau banyak nilai dari isi kolom, atau ketik sendiri. within: {names, from}, filter lain yang menyempitkan pilihannya. */
+export function ValueList({ field, col = {}, picked, onChange, single, within }) {
   const [q, setQ] = useState("");
   const [s, set] = useState({ list: [], more: false, busy: !!field });
   useEffect(() => {
     if (!field) return;
     let on = true;
     set((o) => ({ ...o, busy: true }));
-    const t = setTimeout(() => loadValues(field, q).then((r) => on && set({ list: r.values, more: r.more, busy: false }), (e) => on && set({ list: [], busy: false, bad: e.message })), q ? 180 : 0);
+    const t = setTimeout(() => loadValues(field, q, within?.from).then((r) => on && set({ list: r.values, more: r.more, busy: false }), (e) => on && set({ list: [], busy: false, bad: e.message })), q ? 180 : 0);
     return () => { on = false; clearTimeout(t); };
-  }, [field, q]);
+  }, [field, q, JSON.stringify(within?.from)]);
+  const match = within && new Intl.ListFormat("en").format(within.names);
   const has = (v) => picked.some((p) => String(p) === String(v));
   const flip = (v) => onChange(single ? (has(v) ? [] : [v]) : has(v) ? picked.filter((p) => String(p) !== String(v)) : [...picked, v]);
   const typed = q.trim();
@@ -95,14 +96,16 @@ export function ValueList({ field, col = {}, picked, onChange, single }) {
     <div class="slist-in values">
       ${fresh && html`<button type="button" class="menu-item" onClick=${() => { flip(asValue); setQ(""); }}><${Icon} n="plus" /><span class="grow">Use "${typed}"</span></button>`}
       ${rows.map((v) => html`<label class="check" key=${String(v)}><input type="checkbox" checked=${has(v)} onChange=${() => flip(v)} /><span>${v === "" ? html`<i class="muted">(empty text)</i>` : show(v, col)}</span></label>`)}
-      ${!s.busy && !rows.length && !fresh && html`<p class="slist-none">${s.bad || (field ? "No matching values." : "No values yet.")}</p>`}
+      ${!s.busy && !rows.length && !fresh && html`<p class="slist-none">${s.bad || (match && !q ? `No values match ${match}.` : field ? "No matching values." : "No values yet.")}</p>`}
       ${s.more && html`<p class="slist-none">Only the first 200 values. Type to find others.</p>`}
-    </div></div>`;
+    </div>${match && s.list.length > 0 && html`<p class="slist-foot slist-by">Only values that match ${match}.</p>`}</div>`;
 }
 
 const TEXT_OPS = [["=", "is"], ["!=", "is not"], ["contains", "contains"], ["not_contains", "doesn't contain"], ["starts", "starts with"], ["ends", "ends with"], ["is_empty", "is empty"], ["not_empty", "is not empty"]];
 const NUM_OPS = [["=", "equal to"], ["!=", "not equal to"], ["between", "between"], [">", "greater than"], [">=", "at least"], ["<", "less than"], ["<=", "at most"], ["is_null", "is empty"], ["not_null", "is not empty"]];
 const parse = readNum;
+/** Kolom yang filternya dipilih dari daftar isi, bukan dari kalender atau batas angka. */
+export const hasList = (c) => !isTime(c.ty) && c.ty !== "bool" && (!isNum(c.ty) || ["pk", "fk", "category"].includes(c.semantic));
 
 /** Penyunting satu saringan untuk jenis kolom apa pun. */
 export function FilterEditor({ item, value, onSave, onDrop, noValues }) {
@@ -111,7 +114,7 @@ export function FilterEditor({ item, value, onSave, onDrop, noValues }) {
   const ty = item.ty;
   if (isTime(ty)) return html`<${DateFilter} value=${v} onSave=${onSave} clock=${ty === "datetime"} />${onDrop && html`<div class="pop-foot"><${Btn} kind="bare" icon="trash" onClick=${onDrop}>Delete filter<//></div>`}`;
   if (ty === "bool") return html`<div class="menu">${[["Yes", { op: "=", args: [true] }], ["No", { op: "=", args: [false] }], ["Empty", { op: "is_null", args: [] }], ["Not empty", { op: "not_null", args: [] }]].map(([l, x]) => html`<button type="button" class="menu-item" onClick=${() => onSave(x)}><span class="grow">${l}</span></button>`)}${onDrop && html`<hr /><button type="button" class="menu-item danger" onClick=${onDrop}>Delete filter</button>`}</div>`;
-  return isNum(ty) && !["pk", "fk", "category"].includes(item.semantic) ? html`<${NumberFilter} item=${item} value=${v} foot=${foot} onSave=${onSave} noValues=${noValues} />` : html`<${TextFilter} item=${item} value=${v} foot=${foot} onSave=${onSave} noValues=${noValues} />`;
+  return !hasList(item) ? html`<${NumberFilter} item=${item} value=${v} foot=${foot} onSave=${onSave} noValues=${noValues} />` : html`<${TextFilter} item=${item} value=${v} foot=${foot} onSave=${onSave} noValues=${noValues} />`;
 }
 
 function NumberFilter({ item, value, foot, onSave }) {
@@ -134,7 +137,7 @@ function NumberFilter({ item, value, foot, onSave }) {
 }
 
 function TextFilter({ item, value, foot, onSave, noValues }) {
-  const [op, setOp] = useState(value.op && TEXT_OPS.some((o) => o[0] === value.op) ? value.op : value.op === "is_null" ? "is_empty" : value.op === "not_null" ? "not_empty" : ["long_text"].includes(item.semantic) || (item.field?.stats?.distinct ?? 0) > 2000 && item.ty === "text" ? "contains" : "=");
+  const [op, setOp] = useState(value.op && TEXT_OPS.some((o) => o[0] === value.op) ? value.op : value.op === "is_null" ? "is_empty" : value.op === "not_null" ? "not_empty" : ["long_text"].includes(item.semantic) || (item.field?.stats?.distinct ?? 0) > 2000 && item.ty === "text" && !item.within ? "contains" : "=");
   const [vals, setVals] = useState((value.args || []).filter((x) => x !== null));
   const [text, setText] = useState(["=", "!="].includes(value.op) ? "" : (value.args || []).join("; "));
   const none = op === "is_empty" || op === "not_empty", list = op === "=" || op === "!=";
@@ -142,7 +145,7 @@ function TextFilter({ item, value, foot, onSave, noValues }) {
   const ok = none || (list ? vals.length : words.length);
   const save = () => onSave({ op, args: none ? [] : list ? vals : words });
   return html`<div class="form"><${Select} value=${op} aria-label="Condition" options=${TEXT_OPS.map(([value, label]) => ({ value, label }))} onChange=${setOp} />
-    ${list && html`<${ValueList} field=${noValues ? null : item.field?.id} col=${{ ty: item.ty, semantic: item.semantic }} picked=${vals} onChange=${setVals} />`}
+    ${list && html`<${ValueList} field=${noValues ? null : item.field?.id} col=${{ ty: item.ty, semantic: item.semantic }} within=${item.within} picked=${vals} onChange=${setVals} />`}
     ${!list && !none && html`<${Input} autofocus value=${text} onInput=${setText} placeholder="Text to find" aria-label="Text to find" onKeyDown=${(e) => e.key === "Enter" && ok && save()} />`}
     ${foot(ok, save)}</div>`;
 }

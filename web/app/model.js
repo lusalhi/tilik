@@ -51,6 +51,48 @@ export function columnsOf(q, S, types = {}) {
   return out;
 }
 
+/**
+ * Tabel tempat beberapa kolom bertemu lewat relasi, misalnya pesanan untuk nama cabang dan kota pelanggan.
+ * Tabel milik kolom pertama didahulukan karena isinya paling lengkap, lalu yang jalannya paling pendek.
+ * like: {tables, vias} yang dipakai kartu, penentu kalau ada beberapa yang sama pendeknya.
+ */
+export function meet(S, ids, like) {
+  const want = ids.map((id) => S.fields.get(id)?.t.id);
+  if (want.includes(undefined)) return null;
+  // Kolom relasi tiap tabel dicatat sekali, supaya database dengan ribuan tabel tetap cepat.
+  const links = (S.links ||= new Map(S.tables.map((t) => [t.id, t.fields.filter((f) => S.fields.has(f.fk_field))])));
+  // Jalan terpendek dari satu tabel ke tabel lain, berupa deretan kolom relasinya.
+  const reach = (t) => {
+    const ways = new Map([[t.id, []]]);
+    for (const [id, way] of ways) {
+      if (way.length === 3) continue;
+      const out = links.get(id);
+      for (const f of [...out.filter((x) => like.vias.has(x.id)), ...out.filter((x) => !like.vias.has(x.id))]) {
+        const to = S.fields.get(f.fk_field).t.id;
+        if (!ways.has(to)) ways.set(to, [...way, f.id]);
+      }
+    }
+    return want.every((id) => ways.has(id)) ? ways : null;
+  };
+  const own = S.byId.get(want[0]);
+  let best = { table: own, ways: reach(own), cost: 0 };
+  if (!best.ways) for (const table of S.tables) {
+    const ways = reach(table), cost = ways && want.reduce((n, id) => n + ways.get(id).length, 0) - (like.tables.has(table.id) ? 0.5 : 0);
+    if (ways && (!best.ways || cost < best.cost)) best = { table, ways, cost };
+  }
+  if (!best.ways) return null;
+  const joins = [];
+  // Relasi terakhir digabung sendiri oleh mesin lewat `via`. Yang sebelumnya harus digabung di sini.
+  const join = (way) => {
+    if (!way.length) return {};
+    const alias = `j${way.join("_")}`, left = join(way.slice(0, -1)), field = way[way.length - 1], to = S.fields.get(S.fields.get(field).f.fk_field);
+    if (!joins.some((j) => j.alias === alias)) joins.push({ alias, source: { table: to.t.id }, kind: "left", on: [{ left: { field, ...left }, right: { field: to.f.id } }], show: false });
+    return { join: alias };
+  };
+  const cols = ids.map((field, i) => { const way = best.ways.get(want[i]); return way.length ? { field, via: way[way.length - 1], ...join(way.slice(0, -1)) } : { field }; });
+  return { table: best.table.id, joins, cols };
+}
+
 export const findCol = (groups, ref) => {
   for (const g of groups) for (const i of g.items) if (same(sorted(i.ref), sorted(ref))) return { ...i, group: g };
   return null;
