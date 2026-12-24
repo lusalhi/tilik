@@ -222,6 +222,13 @@ impl Store {
                     o.shift_remove("made");
                     o.shift_remove("called");
                 }
+                // Nomor dashboard yang sudah dihapus bisa dipakai lagi. Yang dibuat setelah versi ini pasti bukan yang dulu dibuka kartunya.
+                if let Some(n) = t["opts"]["jump"]["board"].as_i64() {
+                    let there = c.query_row("SELECT 1 FROM board WHERE id = ?1 AND created_at <= ?2", params![n, at], |_| Ok(())).optional()?;
+                    if let (None, Some(o)) = (there, t["opts"].as_object_mut()) {
+                        o.shift_remove("jump");
+                    }
+                }
                 kept.push(t);
             }
             v["tiles"] = json!(kept);
@@ -324,6 +331,28 @@ mod tests {
         let v = s.version("board", id, first).unwrap();
         assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (1, &json!(["Stok"])));
         assert!(v["tiles"][0].get("made").is_none());
+    }
+
+    #[test]
+    fn an_old_version_never_opens_another_board_by_number() {
+        let s = Store::memory().unwrap();
+        let c = s.save_card(&card(0, "Omzet", "SELECT 1")).unwrap();
+        let from = s.save_board(&board(0, vec![])).unwrap();
+        let to = s.save_board(&board(0, vec![])).unwrap();
+        let link = json!({ "title": "X", "jump": { "board": to, "set": {} } });
+        s.save_board(&board(from, vec![tile(Some(c), 0, link.clone())])).unwrap();
+        s.save_board(&board(from, vec![tile(Some(c), 0, json!({ "title": "X" }))])).unwrap();
+        let old = s.versions("board", from).unwrap()[1]["id"].as_i64().unwrap();
+        let opts = || s.version("board", from, old).unwrap()["tiles"][0]["opts"].clone();
+        assert_eq!(opts(), link);
+        s.trash("board", to, true).unwrap();
+        assert_eq!(opts(), link);
+        s.purge("board", to).unwrap();
+        assert_eq!(opts(), json!({ "title": "X" }));
+        // Dashboard berikutnya mendapat nomor yang sama.
+        assert_eq!(s.save_board(&board(0, vec![])).unwrap(), to);
+        s.conn().execute("UPDATE board SET created_at = '2999-01-01 00:00:00' WHERE id = ?1", [to]).unwrap();
+        assert_eq!(opts(), json!({ "title": "X" }));
     }
 
     #[test]
