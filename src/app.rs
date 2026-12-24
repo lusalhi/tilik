@@ -79,6 +79,9 @@ pub struct Answer {
     pub versus: Option<Versus>,
 }
 
+/// Bagian dari penanda hasil yang tersimpan. Bertambah hanya kalau hasil lama gagal dihapus.
+const ROUND: &str = "results_round";
+
 impl App {
     pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
         App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
@@ -177,13 +180,26 @@ impl App {
     /// Buang hasil dashboard yang tersimpan: semuanya, atau dari satu sumber data. false kalau masih ada yang tertinggal.
     pub async fn forget_results(self: &Arc<App>, source: Option<i64>) -> bool {
         let app = self.clone();
-        tokio::task::spawn_blocking(move || app.last.forget(source)).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move || {
+            let done = app.last.forget(source);
+            // Yang tertinggal tidak boleh tampil lagi, juga setelah Tilik dibuka ulang, jadi penandanya diganti.
+            if !done && let Err(e) = app.store.set_setting(ROUND, &(app.round() + 1).to_string()) {
+                eprintln!("  Old saved results may still be shown: {e}");
+            }
+            done
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    fn round(&self) -> u64 {
+        self.store.setting(ROUND).and_then(|v| v.parse().ok()).unwrap_or(0)
     }
 
     /// Penanda satu hasil: pertanyaannya, isian dashboardnya, dan pengaturan yang ikut menentukan angkanya.
     pub fn key(&self, ask: &Ask, extra: &Extra) -> String {
         let vars: std::collections::BTreeMap<_, _> = extra.vars.iter().collect();
-        json!([ask, extra.filters, vars, extra.unit, self.tz().name(), self.week() == WeekStart::Sunday]).to_string()
+        json!([ask, extra.filters, vars, extra.unit, self.tz().name(), self.week() == WeekStart::Sunday, self.round()]).to_string()
     }
 
     pub async fn sync(self: &Arc<App>, id: i64) -> Res<()> {
@@ -300,6 +316,19 @@ fn discard(gone: Vec<Pending>) {
 mod tests {
     use super::*;
     use crate::drivers::ConnSpec;
+
+    #[tokio::test]
+    async fn results_that_cannot_be_deleted_are_never_found_again() {
+        let ask: Ask = serde_json::from_value(json!({ "native": { "db": 1, "sql": "SELECT 1" } })).unwrap();
+        // Sebuah folder tidak bisa dibuka sebagai berkas hasil, dan tidak bisa dihapus sebagai berkas.
+        let dir = std::env::temp_dir();
+        for (last, done) in [(Last::none(), true), (Last::new(dir.clone()), false)] {
+            let app = Arc::new(App::new(Store::memory().unwrap(), last, dir.clone()));
+            let old = app.key(&ask, &Extra::default());
+            assert_eq!(app.forget_results(Some(1)).await, done);
+            assert_eq!(app.key(&ask, &Extra::default()) == old, done);
+        }
+    }
 
     #[tokio::test]
     async fn uploads_that_are_never_saved_are_let_go() {
