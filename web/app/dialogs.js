@@ -60,13 +60,15 @@ export function HistoryDialog({ kind, id, onOpen, onClose }) {
   const { data, error, again } = useLoad(() => get(`/api/versions/${kind}/${id}`), [kind, id]);
   const [busy, setBusy] = useState(null);
   const open = async (v) => {
+    if (busy !== null) return;
     setBusy(v.id);
-    try { await onOpen({ ...(await get(`/api/versions/${kind}/${id}/${v.id}`)), id: v.id }); } catch (e) { failed(e); setBusy(null); }
+    try { await onOpen({ ...(await get(`/api/versions/${kind}/${id}/${v.id}`)), id: v.id }); } catch (e) { failed(e); }
+    setBusy(null);
   };
   return html`<${Dialog} title="Version history" sub="Open a version to look at it. Nothing changes until you restore it." width=${520} onClose=${onClose}>
     ${error ? html`<${Problem} error=${error} retry=${again} />` : !data ? html`<${Loading} />` : html`<ol class="versions">${data.map((v, i) => html`<li key=${v.id ?? "now"}>${v.id === null
       ? html`<div class="menu-item"><${Icon} n="check" /><span class="grow">${when(v.at)}<small>${data.length > 1 ? told(v) : "Saved"}</small></span><span class="tag">Current</span></div>`
-      : html`<button type="button" class="menu-item" disabled=${busy !== null} onClick=${() => open(v)}><${Icon} n="history" /><span class="grow">${when(v.at)}<small>${v.name !== data[i - 1].name ? `"${v.name}". ` : ""}${told(v)}</small></span>${busy === v.id ? html`<${Spin} size=${14} />` : html`<span class="hint">${ago(v.at)}</span>`}</button>`}</li>`)}</ol>
+      : html`<button type="button" class="menu-item" aria-disabled=${busy !== null} onClick=${() => open(v)}><${Icon} n="history" /><span class="grow">${when(v.at)}<small>${v.name !== data[i - 1].name ? `"${v.name}". ` : ""}${told(v)}</small></span>${busy === v.id ? html`<${Spin} size=${14} />` : html`<span class="hint">${ago(v.at)}</span>`}</button>`}</li>`)}</ol>
     ${data.length === 1 && html`<p class="muted">No earlier versions yet. Tilik keeps one each time you save a change, up to 50.</p>`}`}
   <//>`;
 }

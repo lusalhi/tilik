@@ -101,13 +101,20 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
     add(a["params"] != b["params"], "filters");
     let (p, q) = (tiles(a), tiles(b));
     let (gone, new) = moved(&p, &q);
-    let texts = |l: &[&Value]| l.iter().filter(|t| t["kind"] != "card").map(|t| (t["kind"].clone(), t["opts"].clone())).collect::<Vec<_>>();
+    let texts = |l: &[&Value]| {
+        let mut v: Vec<_> = l.iter().filter(|t| t["kind"] != "card").map(|t| format!("{} {}", t["kind"], t["opts"])).collect();
+        v.sort();
+        v
+    };
+    let written = texts(&p) != texts(&q);
     let cards = |l: &[&Value]| {
         let mut v: Vec<_> = l.iter().filter(|t| t["kind"] == "card").map(|t| (t["card_id"].as_i64(), t["opts"].clone())).collect();
         v.sort_by_key(|x| x.0);
         v
     };
-    let place = |l: &[&Value]| l.iter().map(|t| ["x", "y", "w", "h"].map(|k| t[k].clone())).collect::<Vec<_>>();
+    // Penghuninya ikut dibandingkan, supaya dua kartu seukuran yang bertukar tempat tetap tercatat.
+    let who = |t: &Value| if t["kind"] == "card" { t["card_id"].clone() } else if written { t["kind"].clone() } else { t["opts"].clone() };
+    let place = |l: &[&Value]| l.iter().map(|t| (["x", "y", "w", "h"].map(|k| t[k].clone()), who(t))).collect::<Vec<_>>();
     add(!gone.is_empty() || !new.is_empty(), "cards");
     if gone.is_empty() && new.is_empty() {
         let (c, d) = (cards(&p), cards(&q));
@@ -115,7 +122,7 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
         add(c.iter().zip(&d).any(|(m, n)| m.1["title"] != n.1["title"]), "titles");
         add(place(&p) != place(&q), "layout");
     }
-    add(texts(&p) != texts(&q), "text");
+    add(written, "text");
     out
 }
 
@@ -283,6 +290,24 @@ mod tests {
         let v = s.version("board", id, first).unwrap();
         assert_eq!((v["tiles"].as_array().unwrap().len(), &v["lost"]), (1, &json!(["Stok"])));
         assert!(v["tiles"][0].get("made").is_none());
+    }
+
+    #[test]
+    fn swapping_places_is_a_change() {
+        let s = Store::memory().unwrap();
+        let (a, b) = (s.save_card(&card(0, "Omzet", "SELECT 1")).unwrap(), s.save_card(&card(0, "Stok", "SELECT 1")).unwrap());
+        let note = |text: &str, x| tile(None, x, json!({ "text": text }));
+        let id = s.save_board(&board(0, vec![tile(Some(a), 0, json!({})), tile(Some(b), 6, json!({})), note("Satu", 12), note("Dua", 18)])).unwrap();
+        let steps = [
+            (vec![tile(Some(b), 0, json!({})), tile(Some(a), 6, json!({})), note("Satu", 12), note("Dua", 18)], json!(["layout"])),
+            (vec![tile(Some(b), 0, json!({})), tile(Some(a), 6, json!({})), note("Dua", 12), note("Satu", 18)], json!(["layout"])),
+            (vec![tile(Some(b), 0, json!({})), tile(Some(a), 6, json!({})), note("Dua", 12), note("Tiga", 18)], json!(["text"])),
+        ];
+        for (n, (tiles, want)) in steps.into_iter().enumerate() {
+            s.save_board(&board(id, tiles)).unwrap();
+            let l = s.versions("board", id).unwrap();
+            assert_eq!((l.len(), &l[0]["changes"]), (n + 2, &want));
+        }
     }
 
     #[test]

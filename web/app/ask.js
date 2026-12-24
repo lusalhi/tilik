@@ -1,7 +1,7 @@
 // Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan.
 import { html, useState, useEffect, useRef, useLoad, useLatest, useKey, clone, same, cls } from "./kit.js";
 import { get, post, put, schema, withCards, sources, loadSources, loadLibrary, tag, library } from "./api.js";
-import { Btn, Icon, Spin, Menu, MenuList, Pop, Seg, Rename, Problem, Gone, Loading, Empty, toast, failed } from "./ui.js";
+import { Btn, Icon, Spin, Menu, MenuList, Pop, Seg, Rename, Problem, Gone, Loading, Empty, toast, failed, confirm } from "./ui.js";
 import { num, count, show, isNum, isTime } from "./format.js";
 import { copy } from "./window.js";
 import { copyImage, picked } from "./picture.js";
@@ -65,7 +65,8 @@ function AskView({ card: first, start, version, back, onTurn }) {
   const types = useTypes(q);
   const changed = card ? !!old || !same(tidy(ask), tidy(card.ask)) || !same(viz, card.viz || {}) : true;
   // Versi lama yang hanya dilihat boleh ditinggalkan tanpa ditanya.
-  const looking = old && !back.changed && same(tidy(ask), tidy(old.ask)) && same(viz, old.viz || {});
+  const intact = old && same(tidy(ask), tidy(old.ask)) && same(viz, old.viz || {});
+  const looking = intact && !back.changed;
 
   useEffect(() => {
     let on = true;
@@ -116,13 +117,15 @@ function AskView({ card: first, start, version, back, onTurn }) {
   const once = useRef(false), result = useRef(null);
   useEffect(() => { if (native && once.current) run(); once.current = true; }, [JSON.stringify(vars)]);
 
-  // Alamat ikut berubah supaya hasilnya tidak hilang saat halaman dimuat ulang.
+  // Alamat ikut berubah supaya hasilnya tidak hilang saat halaman dimuat ulang. Versi lama yang hanya dilihat
+  // tidak ikut ditulis: memuat ulang mengembalikan isi sebelum versi itu dibuka.
   useEffect(() => {
-    const body = pack({ ask: tidy(ask), viz, ...(Object.keys(vars).length ? { vars } : {}) });
+    const at = intact ? back : { ask, viz, vars, changed };
+    const body = pack({ ask: tidy(at.ask), viz: at.viz, ...(Object.keys(at.vars).length ? { vars: at.vars } : {}) });
     const base = card ? `/ask/${card.id}` : native ? "/sql" : "/ask/new";
-    if (card ? changed : true) rewrite(base + "#" + body);
+    if (card ? at.changed : true) rewrite(base + "#" + body);
     else rewrite(base);
-  }, [JSON.stringify(ask), JSON.stringify(viz), JSON.stringify(vars), card?.id]);
+  }, [JSON.stringify(ask), JSON.stringify(viz), JSON.stringify(vars), card?.id, !!old]);
   useEffect(() => {
     unsaved.check = () => (card ? changed && !looking : native && ask.native.sql.trim().length > 40 && !start?.run);
     return () => { unsaved.check = null; };
@@ -148,12 +151,14 @@ function AskView({ card: first, start, version, back, onTurn }) {
     toast(id && old ? "Version restored." : id ? "Changes saved." : `"${fresh.name}" saved.`, !id ? { action: { label: "Add to dashboard", on: () => setDlg("board") } } : {});
   };
   const save = useLatest(() => { if (!S || (native && !ask.native.sql.trim())) return; if (!card) setDlg("save"); else if (changed) store(old ? { name: old.name, description: old.description } : {}, card.id).catch(failed); });
+  const mayLeave = async () => !old || intact || (await confirm({ title: "Discard changes?", text: "Your changes to this version will be lost.", yes: "Discard changes", danger: true }));
   const openVersion = async (v) => {
     // Versi yang database atau pertanyaan asalnya sudah tidak ada akan gagal di sini, sebelum halamannya diganti.
     try { await withCards(await schema((v.ask.native || v.ask.query).db), v.ask); } catch (e) { throw e.status === 404 ? new Error("This version can't be opened because the data it uses was deleted.") : e; }
+    if (!(await mayLeave())) return;
     onTurn({ card, start: { ask: v.ask, viz: v.viz || {} }, version: v, back: back && old ? back : { ask, viz, vars, changed } });
   };
-  const leaveVersion = () => onTurn({ card, start: back });
+  const leaveVersion = async () => { if (await mayLeave()) onTurn({ card, start: back }); };
   const meta = (patch) => put(`/api/cards/${card.id}`, { ...card, ...patch }).then(() => { setCard({ ...card, ...patch }); loadLibrary(); }, failed);
   const showSql = () => post("/api/sql", { ask: tidy(ask), vars }).then((x) => setDlg({ sql: x.sql }), failed);
 
