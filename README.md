@@ -86,7 +86,7 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 
 ### And the rest
 
-- **Charts:** line, area, bar, row, combined, composition, pie, scatter, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel, and add a goal line or a trend line.
+- **Charts:** line, area, bar, row, combined, composition, pie, scatter, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, filter every card at once, refresh on a timer, and show full screen.
 - **Automatic summaries:** one click turns a table into a dashboard.

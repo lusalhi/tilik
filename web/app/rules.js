@@ -38,8 +38,8 @@ export function fits(r, v, c) {
         case ">": return n > a;
         case ">=": return n >= a;
         case "between": return inside(n, a, b);
-        // 0.1 + 0.2 tetap dianggap sama dengan 0.3.
-        default: return Math.abs(n - a) <= 1e-12 * Math.max(Math.abs(n), Math.abs(a));
+        // 0.1 + 0.2 tetap dianggap sama dengan 0.3, tapi dua nomor besar yang berurutan tidak.
+        default: return Math.abs(n - a) <= Math.min(1e-12 * Math.max(Math.abs(n), Math.abs(a)), 1e-3);
       }
     }
     case "time": {

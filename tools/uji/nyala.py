@@ -7,6 +7,7 @@ Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya m
 Yang diuji hanya bingkai jendelanya, kecuali kalau ada --devtools: isi halamannya ikut dibaca lewat pintu itu.
 WebView2 harus sudah diminta membuka pintunya lewat registry, lihat ci.yml. Variabel lingkungannya bisa diabaikan.
 Dengan --foto, layar Windows dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal.
+--foto dan --devtools hanya berlaku bersama --jendela.
 """
 import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
@@ -45,9 +46,15 @@ def powershell(perintah, **env):
 
 
 def potret(foto):
-    print(powershell("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $l = [Windows.Forms.SystemInformation]::VirtualScreen;"
-                     "$g = New-Object Drawing.Bitmap $l.Width, $l.Height; [Drawing.Graphics]::FromImage($g).CopyFromScreen($l.Location, [Drawing.Point]::Empty, $l.Size); $g.Save($env:FOTO)",
-                     FOTO=str(Path(foto).resolve())) or f"layarnya dipotret ke {foto}")
+    """Alasan layarnya tidak bisa dipotret, atau None kalau berhasil."""
+    foto = Path(foto).resolve()
+    foto.unlink(missing_ok=True)
+    pesan = powershell("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $l = [Windows.Forms.SystemInformation]::VirtualScreen;"
+                       "$g = New-Object Drawing.Bitmap $l.Width, $l.Height; [Drawing.Graphics]::FromImage($g).CopyFromScreen($l.Location, [Drawing.Point]::Empty, $l.Size); $g.Save($env:FOTO)",
+                       FOTO=str(foto))
+    if not foto.is_file():
+        return f"layarnya tidak bisa dipotret: {pesan}"
+    print(f"layarnya dipotret ke {foto.name}")
 
 
 def keadaan():
@@ -58,11 +65,8 @@ def keadaan():
 
 def isi_jendela(pintu, alamat):
     """Tulisan yang tampil di jendela, dibaca lewat DevTools milik WebView2."""
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{pintu}/json/list", timeout=5) as r:
-            daftar = json.load(r)
-    except OSError as e:
-        raise Belum(f"DevTools tidak menjawab: {e}")
+    with urllib.request.urlopen(f"http://127.0.0.1:{pintu}/json/list", timeout=5) as r:
+        daftar = json.load(r)
     jalur = next((h["webSocketDebuggerUrl"] for h in daftar if h["type"] == "page" and f":{alamat.rsplit(':', 1)[1]}/" in h["url"]), None)
     if not jalur:
         raise Belum(f"halaman Tilik tidak ada di antara {[h['url'] for h in daftar]}")
@@ -70,13 +74,16 @@ def isi_jendela(pintu, alamat):
     with socket.create_connection(("127.0.0.1", pintu), timeout=10) as s, s.makefile("rb") as f:
         kunci = base64.b64encode(os.urandom(16)).decode()
         s.sendall(f"GET /{jalur.split('/', 3)[3]} HTTP/1.1\r\nHost: 127.0.0.1:{pintu}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {kunci}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
-        assert b" 101 " in f.readline(), "DevTools menolak disambungi"
+        if b" 101 " not in (jawab := f.readline()):
+            raise Belum(f"DevTools menolak disambungi: {jawab!r}")
         while f.readline().strip():
             pass
         tanya = json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": "document.querySelector('main')?.innerText || ''", "returnByValue": True}}).encode()
         s.sendall(b"\x81" + (bytes([0x80 | len(tanya)]) if len(tanya) < 126 else b"\xfe" + struct.pack(">H", len(tanya))) + bytes(4) + tanya)
         while True:
-            panjang = f.read(2)[1]
+            if len(awal := f.read(2)) < 2:
+                raise Belum("sambungan DevTools terputus")
+            panjang = awal[1]
             if panjang > 125:
                 panjang = int.from_bytes(f.read(2 if panjang == 126 else 8), "big")
             jawab = json.loads(f.read(panjang))
@@ -118,7 +125,10 @@ def periksa(proses, folder, jendela, pintu, foto):
         print("jendelanya terbuka" + ("" if pintu else ", isinya tidak diperiksa"))
         if pintu:
             def tampil():
-                isi = isi_jendela(pintu, alamat)
+                try:
+                    isi = isi_jendela(pintu, alamat)
+                except (OSError, ValueError, KeyError) as e:
+                    raise Belum(f"DevTools belum bisa ditanyai: {e!r}")
                 if "Coffee shop overview" not in isi:
                     raise Belum(f"isinya baru {isi[:200]!r}")
                 return isi
@@ -126,7 +136,8 @@ def periksa(proses, folder, jendela, pintu, foto):
             isi = tunggu("menampilkan dashboard contohnya di jendela", NYALA, proses, tampil)
             print("isi jendelanya:", " / ".join(b for b in isi.splitlines() if b.strip())[:200])
         if foto:
-            potret(foto)
+            gagal = potret(foto)
+            assert not gagal, gagal
 
     minta(alamat, "/api/quit", {})
     kode = proses.wait(TUTUP)
@@ -142,6 +153,10 @@ def main():
     p.add_argument("--devtools", type=int)
     a = p.parse_args()
     jendela, windows = a.jendela, sys.platform == "win32"
+    if (a.foto or a.devtools) and not jendela:
+        p.error("--foto dan --devtools hanya berlaku bersama --jendela")
+    if a.foto and not windows:
+        p.error("--foto hanya bisa di Windows")
     # Di Windows, mesin web kadang masih memegang berkasnya sebentar setelah Tilik ditutup.
     with tempfile.TemporaryDirectory(prefix="tilik-nyala-", ignore_cleanup_errors=True) as t:
         folder, catatan = Path(t) / "data", Path(t) / "keluaran.txt"
@@ -153,7 +168,7 @@ def main():
                 if windows and jendela:
                     print(keadaan())
                     if a.foto:
-                        potret(a.foto)
+                        print(potret(a.foto) or "")
                 sys.exit(f"GAGAL: {e}\n--- keluaran Tilik ---\n{catatan.read_text(errors='replace')}")
             finally:
                 if proses.poll() is None:
