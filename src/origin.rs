@@ -592,18 +592,23 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
         let sheet = top.as_ref().and_then(|t| take.iter().find(|p| p.sheet.to_lowercase() == *t)).map(|p| p.sheet.clone());
         groups.push(Group { name: if main.len() > 1 { sheet.clone().unwrap_or_else(|| folder.clone()) } else { folder.clone() }, sheet, head: head.clone(), rows: take.iter().map(|p| p.rows).sum(), files: in_it.len(), cols });
     }
-    let mut aside = vec![];
-    if let Some((k, _)) = main.first() {
-        let head = &groups[0].head;
-        for p in peeks.iter().filter(|p| p.rows > 0 && used.contains(&p.file) && !taken_in.contains(&std::ptr::from_ref(*p))) {
-            let lack: Vec<&str> = head.iter().filter(|h| place(&p.head, h).is_none()).map(String::as_str).collect();
-            let why = if lack.is_empty() { "Another sheet of this file is used.".into() } else if lack.len() == head.len() { "Its columns are completely different.".into() } else { without(&lack) };
-            aside.push(Skipped { file: format!("{}, {}", files[p.file].name, p.sheet), why });
+    // Alasannya dilihat dari kelompok yang paling mirip.
+    let why = |sheets: &[&Peek]| {
+        let near = groups.iter().flat_map(|g| sheets.iter().map(move |p| (g.head.len(), g.head.iter().filter(|h| place(&p.head, h).is_none()).map(String::as_str).collect::<Vec<_>>())));
+        match near.min_by_key(|(all, lack)| (lack.len() == *all, lack.len())) {
+            Some((_, lack)) if lack.is_empty() => "Another sheet of this file is used.".into(),
+            Some((all, lack)) if lack.len() < all => without(&lack),
+            _ => "Its columns are completely different.".to_string(),
         }
-        for (i, f) in files.iter().enumerate().filter(|(i, _)| !used.contains(i)) {
-            let Some(near) = peeks.iter().filter(|p| p.file == i).max_by_key(|p| set(&p.head).intersection(k).count()) else { continue };
-            let lack: Vec<&str> = head.iter().filter(|h| place(&near.head, h).is_none()).map(String::as_str).collect();
-            skipped.push(Skipped { file: f.name.clone(), why: if lack.len() == head.len() { "Its columns are completely different.".into() } else { without(&lack) } });
+    };
+    let mut aside = vec![];
+    for p in peeks.iter().filter(|p| p.rows > 0 && used.contains(&p.file) && !taken_in.contains(&std::ptr::from_ref(*p))) {
+        aside.push(Skipped { file: format!("{}, {}", files[p.file].name, p.sheet), why: why(&[p]) });
+    }
+    for (i, f) in files.iter().enumerate().filter(|(i, _)| !used.contains(i)) {
+        let mine: Vec<&Peek> = peeks.iter().filter(|p| p.file == i).collect();
+        if !mine.is_empty() {
+            skipped.push(Skipped { file: f.name.clone(), why: why(&mine) });
         }
     }
     skipped.sort_by_cached_key(|s| order(&s.file));
@@ -1090,6 +1095,15 @@ mod tests {
         let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
         assert_eq!((f.groups.len(), f.groups[0].files, f.groups[0].rows, f.skipped.len()), (1, 2, 2, 0));
         assert_eq!(f.aside.iter().map(|s| format!("{}: {}", s.file, s.why)).collect::<Vec<_>>(), ["a.xlsx, Catatan: Its columns are completely different.", "b.xlsx, Lama: Another sheet of this file is used."]);
+
+        // Dengan dua kelompok, alasannya mengikuti kelompok yang paling mirip, bukan selalu yang pertama.
+        let stock: &[&[&str]] = &[&["Barang", "Rak", "Sisa"], &["Kopi", "A", "4"]];
+        at.put("c.xlsx", book(&[("Stok", stock), ("Arsip", stock), ("Sebagian", &[&["Barang", "Rak"], &["Teh", "B"]])]));
+        at.put("d.xlsx", book(&[("Stok", stock)]));
+        at.put("e.csv", "Barang,Sisa\nGula,2\n");
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        assert_eq!((f.groups.len(), f.skipped.len(), f.skipped[0].why.as_str()), (2, 1, "It has no column \"Rak\"."));
+        assert_eq!(f.aside[2..].iter().map(|s| format!("{}: {}", s.file, s.why)).collect::<Vec<_>>(), ["c.xlsx, Arsip: Another sheet of this file is used.", "c.xlsx, Sebagian: It has no column \"Sisa\"."]);
     }
 
     #[tokio::test]
