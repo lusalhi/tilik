@@ -229,11 +229,10 @@ fn order(name: &str) -> Vec<(u64, String)> {
 /// Baca berkas-berkasnya beberapa sekaligus, lalu serahkan hasilnya satu per satu sesuai urutan.
 fn each<T: Send>(files: &[Found], stop: &AtomicBool, read: impl Fn(&Found) -> Res<T> + Sync, mut then: impl FnMut(&Found, Res<T>) -> Res<()>) -> Res<()> {
     let most = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
+    let going = || if stop.load(Ordering::Relaxed) { Err(Fail::new(STOPPED)) } else { Ok(()) };
     let mut rest = files;
     while !rest.is_empty() {
-        if stop.load(Ordering::Relaxed) {
-            return Err(Fail::new(STOPPED));
-        }
+        going()?;
         let mut sum = 0;
         let n = rest.iter().take(most).take_while(|f| { sum += f.size; sum <= TOGETHER }).count().max(1);
         let (now, later) = rest.split_at(n);
@@ -241,12 +240,14 @@ fn each<T: Send>(files: &[Found], stop: &AtomicBool, read: impl Fn(&Found) -> Re
             let on: Vec<_> = now.iter().map(|f| s.spawn(|| read(f))).collect();
             on.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(Fail::new("This file can't be read.")))).collect()
         });
+        // Satu berkas besar bisa lama dibaca, jadi diperiksa lagi sebelum isinya dipakai.
+        going()?;
         for (f, x) in now.iter().zip(got) {
             then(f, x)?;
         }
         rest = later;
     }
-    Ok(())
+    going()
 }
 
 // Mencocokkan kolom
@@ -982,6 +983,19 @@ mod tests {
             Done::Same => panic!("nothing was read"),
             Done::Ask(d, _) => panic!("asked about {d:?}"),
         }
+    }
+
+    #[test]
+    fn stopping_works_even_during_the_only_file() {
+        let (p, _app) = place("stop");
+        let one = [Found::at(&p.put("a.csv", "a\n1\n")).unwrap()];
+        let stop = AtomicBool::new(false);
+        let r = each(&one, &stop, |_| { stop.store(true, Ordering::Relaxed); Ok(()) }, |_, _| panic!("used after it was stopped"));
+        assert_eq!(r.unwrap_err().message, STOPPED);
+        // Dihentikan waktu isinya sedang ditulis.
+        stop.store(false, Ordering::Relaxed);
+        let r = each(&one, &stop, |_| Ok(()), |_, _| { stop.store(true, Ordering::Relaxed); Ok(()) });
+        assert_eq!(r.unwrap_err().message, STOPPED);
     }
 
     #[tokio::test]
