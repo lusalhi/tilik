@@ -25,7 +25,7 @@ for (const [f, s] of fonts) copyFileSync(join(mods, `@fontsource-variable/${f}/f
 
 // Nama pendek di aplikasi -> nama ikon Lucide.
 const icons = {
-  board: "layout-dashboard", table: "table-2", line: "chart-line", area: "chart-area", bar: "chart-column", row: "chart-bar", pie: "chart-pie", scatter: "chart-scatter",
+  board: "layout-dashboard", table: "table-2", line: "chart-line", area: "chart-area", bar: "chart-column", row: "chart-bar", pie: "chart-pie", scatter: "chart-scatter", spread: "chart-candlestick",
   funnel: "funnel", number: "hash", trend: "trending-up", down: "trending-down", gauge: "gauge", pivot: "grid-3x3", split: "split", stacked: "chart-bar-stacked", search: "search", plus: "plus", x: "x", check: "check",
   chevDown: "chevron-down", chevRight: "chevron-right", chevLeft: "chevron-left", chevUp: "chevron-up", arrowUp: "arrow-up", arrowDown: "arrow-down", sort: "arrow-up-down", more: "ellipsis",
   star: "star", folder: "folder", folderPlus: "folder-plus", trash: "trash-2", pencil: "pencil", copy: "copy", download: "download", upload: "upload", database: "database",
@@ -43,6 +43,8 @@ for (const [k, n] of Object.entries(icons)) {
   const body = svg.replace(/<!--[\s\S]*?-->/g, "").replace(/<svg[\s\S]*?>/, "").replace("</svg>", "").replace(/\s+/g, " ").trim();
   out += `  ${k}: ${JSON.stringify(body)},\n`;
 }
+// Lucide belum punya grafik air terjun.
+out += `  waterfall: ${JSON.stringify('<path d="M3 3v16a2 2 0 0 0 2 2h16" /> <path d="M8 17v-5" /> <path d="M13 12V6" /> <path d="M18 6v5" />')},\n`;
 writeFileSync(join(web, "app/icons.js"), out + "};\n");
 
 const lic = [["Preact", "preact/LICENSE"], ["htm", "htm/LICENSE"], ["CodeMirror", "codemirror/LICENSE"], ["Lezer", "@lezer/highlight/LICENSE"], ["Lucide", "lucide-static/LICENSE"], ["Hanken Grotesk", "@fontsource-variable/hanken-grotesk/LICENSE"], ["Geist Mono", "@fontsource-variable/geist-mono/LICENSE"]];
