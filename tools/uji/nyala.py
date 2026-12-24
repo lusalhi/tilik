@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Nyalakan Tilik dengan folder data sementara, pastikan isinya bekerja, lalu tutup lagi.
 
-Pakai: nyala.py <berkas tilik> [--jendela | --native] [--foto <berkas png>] [--devtools <pintu>] [--papan]
+Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan]]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
-Yang diuji hanya bingkai jendelanya, kecuali kalau ada --devtools: isi halamannya ikut dibaca lewat pintu itu.
-WebView2 harus sudah diminta membuka pintunya lewat registry, lihat ci.yml. Variabel lingkungannya bisa diabaikan.
-Dengan --foto, layar Windows dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal.
---native menguji jendela yang digambar sendiri, tanpa mesin web. Isinya hanya bisa dilihat lewat fotonya.
-Di Windows, memori yang dipakai jendelanya ikut dicatat. --foto butuh salah satu jendela, --devtools butuh --jendela.
+Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto: isinya ikut diperiksa dari gambarnya. Hanya di Windows.
+Layarnya dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal. Memori yang dipakai jendelanya ikut dicatat.
 --papan membuka dashboard contoh, bukan halaman depan. Memorinya jadi memori saat grafiknya tampil.
 """
-import argparse, base64, json, os, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
+import argparse, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
 NYALA, SIAP, TUTUP = 60, 240, 20  # batas tunggu dalam detik
@@ -25,22 +22,15 @@ def minta(alamat, jalur, isi=None):
         return r.read().decode()
 
 
-class Belum(Exception):
-    """Yang ditunggu belum ada. Isinya alasan terakhir, supaya kegagalannya bisa ditelusuri."""
-
-
 def tunggu(apa, batas, proses, coba):
-    habis, alasan = time.monotonic() + batas, ""
+    habis = time.monotonic() + batas
     while time.monotonic() < habis:
         if proses.poll() is not None:
             raise AssertionError(f"Tilik berhenti sendiri dengan kode {proses.returncode} sebelum {apa}")
-        try:
-            if (hasil := coba()) is not None:
-                return hasil
-        except Belum as e:
-            alasan = f" ({e})"
+        if (hasil := coba()) is not None:
+            return hasil
         time.sleep(0.25)
-    raise AssertionError(f"lewat {batas} detik, tapi belum {apa}{alasan}")
+    raise AssertionError(f"lewat {batas} detik, tapi belum {apa}")
 
 
 def powershell(perintah, **env):
@@ -121,51 +111,11 @@ def titik(foto):
 
 
 def keadaan():
-    """Jendela dan proses mesin web yang sedang ada di Windows, untuk menelusuri kegagalan."""
-    return powershell("Get-Process | ? MainWindowTitle | % { 'jendela: ' + $_.ProcessName + ' | ' + $_.MainWindowTitle };"
-                      "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | % { 'mesin web: ' + $_.CommandLine }")
+    """Jendela yang sedang ada di Windows, untuk menelusuri kegagalan."""
+    return powershell("Get-Process | ? MainWindowTitle | % { 'jendela: ' + $_.ProcessName + ' | ' + $_.MainWindowTitle }")
 
 
-ISI = "document.querySelector('main')?.innerText || ''"
-
-
-def isi_jendela(pintu, alamat, naskah=ISI):
-    """Tulisan yang tampil di jendela, dibaca lewat DevTools milik WebView2."""
-    with urllib.request.urlopen(f"http://127.0.0.1:{pintu}/json/list", timeout=5) as r:
-        daftar = json.load(r)
-    jalur = next((h["webSocketDebuggerUrl"] for h in daftar if h["type"] == "page" and f":{alamat.rsplit(':', 1)[1]}/" in h["url"]), None)
-    if not jalur:
-        raise Belum(f"halaman Tilik tidak ada di antara {[h['url'] for h in daftar]}")
-    # WebSocket sederhana: satu pertanyaan, satu jawaban.
-    with socket.create_connection(("127.0.0.1", pintu), timeout=10) as s, s.makefile("rb") as f:
-        kunci = base64.b64encode(os.urandom(16)).decode()
-        s.sendall(f"GET /{jalur.split('/', 3)[3]} HTTP/1.1\r\nHost: 127.0.0.1:{pintu}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {kunci}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
-        if b" 101 " not in (jawab := f.readline()):
-            raise Belum(f"DevTools menolak disambungi: {jawab!r}")
-        while f.readline().strip():
-            pass
-        tanya = json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": naskah, "returnByValue": True}}).encode()
-        s.sendall(b"\x81" + (bytes([0x80 | len(tanya)]) if len(tanya) < 126 else b"\xfe" + struct.pack(">H", len(tanya))) + bytes(4) + tanya)
-        while True:
-            if len(awal := f.read(2)) < 2:
-                raise Belum("sambungan DevTools terputus")
-            panjang = awal[1]
-            if panjang > 125:
-                panjang = int.from_bytes(f.read(2 if panjang == 126 else 8), "big")
-            jawab = json.loads(f.read(panjang))
-            if jawab.get("id") == 1:
-                return jawab["result"]["result"].get("value") or ""
-
-
-def grafik(pintu, alamat):
-    try:
-        n = isi_jendela(pintu, alamat, "location.pathname.startsWith('/dashboard/') ? document.querySelectorAll('main svg[role=img]').length : 0")
-    except (OSError, ValueError, KeyError) as e:
-        raise Belum(f"DevTools belum bisa ditanyai: {e!r}")
-    return n or None
-
-
-def periksa(proses, folder, jendela, pintu, foto, papan):
+def periksa(proses, folder, jendela, foto, papan):
     def port():
         try:
             return int((folder / "tilik.port").read_text())
@@ -207,27 +157,10 @@ def periksa(proses, folder, jendela, pintu, foto, papan):
     print(f"{len(jakarta)} dari {len(semua)} cabang cocok dengan kotanya")
 
     if jendela:
-        # Kalau mesin webnya gagal, Tilik pindah ke browser dan jendelanya tercatat tertutup.
+        # Kalau jendelanya gagal, Tilik berhenti atau pindah ke browser, dan jendelanya tercatat tertutup.
         time.sleep(5)
         assert json.loads(minta(alamat, "/api/boot"))["window"], "jendelanya tidak terbuka"
-        print("jendelanya terbuka" + ("" if pintu else ", isinya tidak diperiksa"))
-        if pintu:
-            def tampil():
-                try:
-                    isi = isi_jendela(pintu, alamat)
-                except (OSError, ValueError, KeyError) as e:
-                    raise Belum(f"DevTools belum bisa ditanyai: {e!r}")
-                if "Coffee shop overview" not in isi:
-                    raise Belum(f"isinya baru {isi[:200]!r}")
-                return isi
-
-            isi = tunggu("menampilkan dashboard contohnya di jendela", NYALA, proses, tampil)
-            print("isi jendelanya:", " / ".join(b for b in isi.splitlines() if b.strip())[:200])
-            if papan:
-                # Yang dihitung grafik yang sudah digambar, bukan bingkainya.
-                isi_jendela(pintu, alamat, f"location.assign('/dashboard/{PAPAN}')")
-                n = tunggu("menggambar grafik di dashboardnya", NYALA, proses, lambda: grafik(pintu, alamat))
-                print(f"{n} grafik tampil di dashboardnya")
+        print("jendelanya terbuka" + ("" if foto else ", isinya tidak diperiksa"))
         if papan:
             time.sleep(5)
         if foto:
@@ -251,30 +184,22 @@ def main():
     p = argparse.ArgumentParser(usage=__doc__)
     p.add_argument("berkas")
     p.add_argument("--jendela", action="store_true")
-    p.add_argument("--native", action="store_true")
     p.add_argument("--foto")
-    p.add_argument("--devtools", type=int)
     p.add_argument("--papan", action="store_true")
     a = p.parse_args()
-    jendela, windows = a.jendela or a.native, sys.platform == "win32"
-    if a.jendela and a.native:
-        p.error("pilih salah satu: --jendela atau --native")
-    if a.foto and not jendela or a.devtools and not a.jendela:
-        p.error("--foto butuh --jendela atau --native, --devtools butuh --jendela")
-    if a.papan and not (a.native or a.devtools):
-        p.error("--papan butuh --native atau --devtools")
-    if a.foto and not windows:
-        p.error("--foto hanya bisa di Windows")
-    # Di Windows, mesin web kadang masih memegang berkasnya sebentar setelah Tilik ditutup.
+    windows = sys.platform == "win32"
+    if (a.foto or a.papan) and not (a.jendela and windows):
+        p.error("--foto dan --papan butuh --jendela, dan hanya bisa di Windows")
+    # Di Windows, berkasnya kadang masih dipegang sebentar setelah Tilik ditutup.
     with tempfile.TemporaryDirectory(prefix="tilik-nyala-", ignore_cleanup_errors=True) as t:
         folder, catatan = Path(t) / "data", Path(t) / "keluaran.txt"
         with catatan.open("wb") as keluar:
-            proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *(["--native"] if a.native else [] if jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar,
-                                      env={**os.environ, "TILIK_BOARD": str(PAPAN)} if a.native and a.papan else None)
+            proses = subprocess.Popen([Path(a.berkas).resolve(), "--data-dir", folder, *([] if a.jendela else ["--no-browser"])], stdin=subprocess.DEVNULL, stdout=keluar, stderr=keluar,
+                                      env={**os.environ, "TILIK_BOARD": str(PAPAN)} if a.papan else None)
             try:
-                periksa(proses, folder, jendela, a.devtools, a.foto, a.papan)
+                periksa(proses, folder, a.jendela, a.foto, a.papan)
             except (AssertionError, OSError, subprocess.TimeoutExpired) as e:
-                if windows and jendela:
+                if windows and a.jendela:
                     print(keadaan())
                     if a.foto:
                         print(potret(a.foto) or "")

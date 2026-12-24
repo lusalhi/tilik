@@ -4,11 +4,9 @@ import glob, json, os, subprocess, hashlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 TARGET = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
-# Sama dengan pilihan di bangun.sh.
-PILIHAN = {"x86_64-pc-windows-gnu": ["--features", "nsh"]}
 paket, pakai = {}, set()
 for t in TARGET:
-    m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t, *PILIHAN.get(t, [])], cwd=ROOT))
+    m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t], cwd=ROOT))
     paket.update({p["id"]: p for p in m["packages"]})
     simpul = {n["id"]: n for n in m["resolve"]["nodes"]}
     # Dicatat per sistem, karena pustaka yang sama bisa membawa pustaka lain di sistem lain.
@@ -42,6 +40,5 @@ with open(os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt"), "w", encoding="utf-8")
         o.write("\n" + "=" * 78 + "\n" + "".join(f"{x}\n" for x in sorted(set(n))) + "-" * 78 + "\n\n" + s + "\n")
     # DuckDB membawa pustaka lain di dalam kodenya. Kalau DuckDB dinaikkan, berkas ini ikut diperbarui.
     o.write("\n" + "=" * 78 + "\nInside DuckDB\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/duckdb-licenses.txt"), encoding="utf-8").read())
-    o.write("\n" + "=" * 78 + "\nWebView2Loader.dll 1.0.3800.47 (Windows only)\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/webview2-loader/LICENSE.txt"), encoding="utf-8").read())
     o.write("\n" + "=" * 78 + "\nWeb interface libraries, fonts, and icons\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "web/vendor/LICENSES.txt"), encoding="utf-8").read())
 print(len(pakai) - 1, "pustaka,", len(teks), "teks lisensi,", len(kurang), "tanpa berkas")

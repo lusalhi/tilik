@@ -12,6 +12,7 @@ use crate::look::*;
 use crate::folder::{folder, trash};
 use crate::over::{Dialog, Menu, Panel, Toast, item, overlay, toasts};
 use crate::ui::*;
+use nsh_core::desktop::WindowAttributes;
 use nsh_core::element::desktop::{WindowRef, current_window, quit, window as app_window};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -99,11 +100,14 @@ impl Shell {
     fn leave(&self, then: impl Fn(Shell) + 'static) {
         let me = *self;
         self.find.set(false);
-        if self.guard.get_untracked().is_some_and(|g| untracked(|| g())) {
+        if untracked(|| self.unsaved()) {
             self.confirm("Discard changes?", "This page has unsaved changes.", "Discard changes", move || then(me));
         } else {
             then(me);
         }
+    }
+    fn unsaved(&self) -> bool {
+        self.guard.get().is_some_and(|g| g())
     }
     fn clear(&self) {
         self.hint.set(None);
@@ -326,7 +330,15 @@ fn obey(me: WindowRef) {
 pub fn App() -> impl IntoElement {
     let sh = Shell { trail: signal_with((vec![(Page::Home, Rc::default())], 0), SignalEquals::Never), library: signal(None), sources: signal(None), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     sh.start();
-    app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true).content(move || page(sh))
+    app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true)
+        // Selama ada yang belum disimpan, tombol tutup bertanya dulu. Selain itu jendelanya langsung tertutup, walaupun sedang sibuk.
+        .attributes(move || {
+            let mut a = WindowAttributes::default();
+            a.close_on_press = Some(!sh.unsaved());
+            a
+        })
+        .on_close_press(move |_| if untracked(|| sh.unsaved()) { sh.leave(|_| quit()) })
+        .content(move || page(sh))
 }
 // Dashboard atau pertanyaan yang langsung dibuka: "3" atau "ask/3". Hanya dipakai saat menguji.
 thread_local! { static FIRST: std::cell::Cell<Option<String>> = std::cell::Cell::new(std::env::var("TILIK_BOARD").ok()); }

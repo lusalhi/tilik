@@ -10,7 +10,7 @@ build = "build.rs"
 name = "tilik"
 path = "src/main.rs"
 
-# Jendela tanpa mesin web, dibuka dengan --native. Belum lengkap, jadi belum ikut secara bawaan.
+# Jendela tanpa mesin web. Di Windows selalu dipakai. Pilihan ini untuk mencobanya di Linux, dan butuh GTK 4.14.
 [features]
 nsh = ["dep:tilik-native"]
 
@@ -37,7 +37,6 @@ rust_xlsxwriter = { version = "0.107", features = ["constant_memory", "chrono"] 
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tilik-native = { path = "native", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"
@@ -47,20 +46,18 @@ webpki-roots = "1"
 # Jendela Linux memakai pustaka sistem yang dicari saat berjalan.
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.9"
-
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
-wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+tilik-native = { path = "native", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", default-features = false }
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+tilik-native = { path = "native" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
-# Salinan yang mencari WebView2Loader.dll saat berjalan. Lihat catatan di dalamnya.
 [patch.crates-io]
-webview2-com-sys = { path = "vendor/webview2-com-sys" }
 oracledb = { path = "vendor/oracledb" }
 
 [build-dependencies]

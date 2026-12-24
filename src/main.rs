@@ -31,24 +31,10 @@ const PORT: u16 = 7373;
 /// Cara Tilik ditampilkan.
 #[derive(Clone, Copy, PartialEq)]
 enum View {
-    #[cfg_attr(all(feature = "nsh", target_os = "linux"), allow(dead_code))]
+    /// Tilik punya jendelanya sendiri, jadi menutupnya berarti menutup Tilik.
     Window,
-    #[cfg(feature = "nsh")]
-    Native,
     Browser,
     Nothing,
-}
-impl View {
-    /// Di Linux, mesin web memakai GTK 3 dan jendela baru memakai GTK 4. Keduanya tidak bisa hidup dalam satu program,
-    /// jadi yang memuat keduanya selalu membuka jendela baru.
-    #[cfg(all(feature = "nsh", target_os = "linux"))]
-    const FIRST: View = View::Native;
-    #[cfg(not(all(feature = "nsh", target_os = "linux")))]
-    const FIRST: View = View::Window;
-    /// Tilik punya jendelanya sendiri, jadi menutupnya berarti menutup Tilik.
-    fn own(self) -> bool {
-        !matches!(self, View::Browser | View::Nothing)
-    }
 }
 
 struct Args {
@@ -75,7 +61,7 @@ Double-click to open it, or from a terminal:
 ";
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::FIRST, sample: true, detach: false };
+    let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::Window, sample: true, detach: false };
     let mut behind = false;
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -83,8 +69,8 @@ fn args() -> Result<Args, String> {
             "--port" => a.port = Some(it.next().and_then(|p| p.parse().ok()).ok_or("--port needs a number from 1 to 65535")?),
             "--data-dir" => a.dir = Some(it.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
             "--browser" => a.view = View::Browser,
-            #[cfg(feature = "nsh")]
-            "--native" => a.view = View::Native,
+            // Dulu memilih jendela yang sekarang sudah jadi bawaan.
+            "--native" => {}
             "--no-browser" => a.view = View::Nothing,
             "--no-sample" => a.sample = false,
             "--detach" => a.detach = true,
@@ -95,8 +81,7 @@ fn args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                let native = if cfg!(feature = "nsh") { "  --native             Preview the new window that needs no web engine\n" } else { "" };
-                println!("{HELP}{native}");
+                println!("{HELP}");
                 std::process::exit(0);
             }
             // macOS lama menambahkan argumen ini saat aplikasi dibuka lewat Finder.
@@ -174,7 +159,7 @@ fn wake(dir: &Path, view: View) {
     let port = port.unwrap_or(PORT);
     let url = format!("http://localhost:{port}");
     println!("Tilik is already running at {url}");
-    let shown = view.own() && {
+    let shown = view == View::Window && {
         desk::pass_focus();
         focus(port).unwrap_or(false)
     };
@@ -204,7 +189,7 @@ fn start(a: Args) -> Res<()> {
     let url = format!("http://localhost:{port}");
 
     println!("\n  Tilik {} is running.\n\n  Address : {url}\n  Data    : {}", env!("CARGO_PKG_VERSION"), dir.display());
-    println!("  To stop : {}\n", if a.view.own() { "close its window" } else { "Settings > Quit Tilik, or press Ctrl+C here" });
+    println!("  To stop : {}\n", if a.view == View::Window { "close its window" } else { "Settings > Quit Tilik, or press Ctrl+C here" });
 
     let _in = rt.enter();
     if a.sample {
@@ -230,27 +215,14 @@ fn start(a: Args) -> Res<()> {
                 Some("light") => Some(false),
                 _ => None,
             };
-            match window::run(window::Plan { url: url.clone(), dir: dir.clone(), dark, remote: app.window.clone() }) {
+            match window::run(window::Plan { port, dir: dir.clone(), dark, remote: app.window.clone() }) {
                 Ok(()) => app.quit.notify_one(),
                 Err(e) => {
                     eprintln!("  Tilik's window can't be opened here ({e}), so it opens in your browser. To stop: Settings > Quit Tilik.");
                     show(&url);
-                    // Cukup dijelaskan sekali, bukan tiap kali Tilik dibuka.
-                    if cfg!(windows) && app.store.setting("told_no_window").is_none() {
-                        let _ = app.store.set_setting("told_no_window", "1");
-                        desk::tell("Tilik", "Tilik's own window needs Microsoft Edge WebView2, which was not found or could not start on this computer.\n\nTilik opened in your browser instead, and everything works there too. To stop it, go to Settings > Quit Tilik.\n\nTo get the window, install the WebView2 Runtime from Microsoft and open Tilik again.");
-                    }
                 }
             }
         }
-        #[cfg(feature = "nsh")]
-        View::Native => match window::native(port, &dir, &app.window) {
-            Ok(()) => app.quit.notify_one(),
-            Err(e) => {
-                eprintln!("  The native window can't be opened here ({e}), so Tilik opens in your browser. To stop: Settings > Quit Tilik.");
-                show(&url);
-            }
-        },
         View::Browser => show(&url),
         View::Nothing => {}
     }
