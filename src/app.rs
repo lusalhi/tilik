@@ -227,7 +227,11 @@ impl App {
     pub fn sync_later(self: &Arc<App>, id: i64) {
         let app = self.clone();
         let _ = self.store.source_status(id, "syncing", None);
+        let files = self.files() == Some(id);
         tokio::spawn(async move {
+            // "My files" tidak dibaca ulang selagi tabelnya sedang ditambah atau dibuang, supaya susunan yang lama
+            // tidak tercatat lagi.
+            let _turn = if files { Some(app.uploads.lock().await) } else { None };
             if let Err(e) = app.sync(id).await {
                 eprintln!("  Sync failed: {e}");
             }

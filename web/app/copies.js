@@ -6,14 +6,21 @@ import { count, when, ago } from "./format.js";
 import { askUrl, newQuery } from "./model.js";
 import { go } from "./router.js";
 
-const list = store([]);
+/** Kosong sebelum pertama kali dibaca. */
+const list = store(null);
+/** Salinan milik satu pertanyaan. Sebelum daftarnya terbaca, yang dipakai adalah kabar yang ikut dengan pertanyaannya. */
+export function useCopy(card) {
+  const all = useCopies();
+  return card ? (list.get() ? all.find((c) => c.card === card.id) : card.copy || undefined) : undefined;
+}
+
 /** Pertanyaan yang salinannya baru saja berganti isi. Hasil yang membacanya perlu dihitung lagi. */
 export const renewed = store(null);
 export const loadCopies = async () => list.set(await get("/api/copies"));
 
 /** Semua salinan. Selama ada yang sedang dibuat, keadaannya dicek berkala. */
 export function useCopies() {
-  const all = list.use(), busy = all.some((c) => c.busy);
+  const all = list.use() || [], busy = all.some((c) => c.busy);
   useEffect(() => { loadCopies().catch(() => {}); }, []);
   useEffect(() => { if (!busy) return; const t = setInterval(() => loadCopies().catch(() => {}), 1500); return () => clearInterval(t); }, [busy]);
   return all;
@@ -29,20 +36,47 @@ const changed = async () => {
 
 /** Buat salinannya, atau perbarui yang sudah ada. */
 export async function keepCopy({ id, name }) {
-  const mine = () => list.get().find((c) => c.card === id);
+  const mine = () => list.get()?.find((c) => c.card === id);
   // Dari dashboard, daftar salinannya bisa jadi belum pernah dibaca.
   if (!mine()) await loadCopies().catch(() => {});
   const had = mine();
-  list.set((l) => (had ? l.map((c) => (c.card === id ? { ...c, busy: true } : c)) : [...l, { card: id, name, busy: true }]));
+  list.set((l) => (had ? l.map((c) => (c.card === id ? { ...c, busy: true } : c)) : [...(l || []), { card: id, name, busy: true }]));
   let done;
   const slow = setTimeout(() => toast(`${had?.at ? "Updating the copy of" : "Copying"} "${name}". You can keep working.`), 1500);
   try { done = await post(`/api/cards/${id}/copy`); } catch (e) { if (e.message !== "Copying was stopped.") toast(`${had?.at ? "The copy could not be updated." : "The copy could not be made."} ${e.message}${e.detail ? ` ${e.detail}` : ""}`, { bad: true }); }
   clearTimeout(slow);
   await changed();
   if (!done) return false;
-  renewed.set({ card: id });
+  renewed.set({ cards: [id] });
   toast(`${had?.at ? "Copy updated" : `"${name}" is now a table in My files`}: ${count(done.rows, "row")}.`, had?.at || !done.table ? {} : { action: { label: "Open table", on: () => go(tableUrl(done)) } });
   return true;
+}
+
+/** Sedang memperbarui semua salinan sekaligus. */
+export const renewing = store(false);
+
+/** Perbarui semua salinan. Yang dari database yang sama bergantian, supaya database itu tidak dibebani sekaligus. */
+export async function updateCopies() {
+  if (renewing.get()) return;
+  const by = {}, done = [], bad = [];
+  for (const c of list.get() || []) if (!c.busy) (by[c.source] ||= []).push(c);
+  const busy = (id, on) => list.set((l) => (l || []).map((c) => (c.card === id ? { ...c, busy: on } : c)));
+  renewing.set(true);
+  const slow = setTimeout(() => toast("Updating copies. You can keep working."), 1500);
+  await Promise.all(Object.values(by).map(async (some) => {
+    for (const c of some) {
+      busy(c.card, true);
+      try { await post(`/api/cards/${c.card}/copy`); done.push(c); } catch (e) { if (e.message !== "Copying was stopped.") bad.push({ c, e }); }
+      busy(c.card, false);
+    }
+  }));
+  clearTimeout(slow);
+  await changed();
+  renewing.set(false);
+  if (done.length) renewed.set({ cards: done.map((c) => c.card) });
+  const ok = done.length ? `${count(done.length, "copy", "copies")} updated.` : "";
+  if (bad.length) toast(`${ok} ${bad.map(({ c, e }) => `"${c.name}" could not be updated: ${e.message}`).join(" ")}`.trim(), { bad: true });
+  else if (ok) toast(ok);
 }
 const tableUrl = (c) => askUrl({ query: newQuery(files(), { table: c.table }) }, {});
 
@@ -89,7 +123,7 @@ export function CopyList({ used }) {
 }
 
 /** Umur salinan di bawah hasil sebuah pertanyaan. */
-export const UsedCopies = ({ used, label = ageOf(used), class: c }) => html`<${Drop} class=${cls("copied", c)} width=${360} align="end" label=${ageOf(used)} panel=${() => html`<${CopyList} used=${used} />`}>${!c && html`<${Icon} n="copy" size=${14} />`}<span>${label}</span><//>`;
+export const UsedCopies = ({ used, label = ageOf(used), class: c }) => html`<${Drop} class=${cls("copied", c)} width=${360} align="end" label=${ageOf(used)} panel=${() => html`<${CopyList} used=${used} />`}><${Icon} n="copy" size=${14} /><span>${label}</span><//>`;
 
 /** Jalankan `f` kalau salinan yang dibaca hasil ini baru saja diperbarui. */
 export function useRenewed(used, f) {
@@ -97,6 +131,6 @@ export function useRenewed(used, f) {
   useEffect(() => {
     if (now === seen.v) return;
     seen.v = now;
-    if (used?.some((c) => c.card === now.card)) f();
+    if (used?.some((c) => now.cards.includes(c.card))) f();
   }, [now]);
 }

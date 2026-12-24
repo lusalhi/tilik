@@ -5,6 +5,7 @@ use crate::drivers::{Engine, Job, Msg, duck, moment_kind, stream};
 use crate::import;
 use crate::query::Ask;
 use crate::query::compile::unique;
+use crate::query::dates::parse_moment;
 use crate::query::sql::Dialect;
 use crate::store::{Card, Store};
 use crate::sync;
@@ -78,10 +79,10 @@ impl Store {
         self.conn().execute("DELETE FROM copy WHERE card_id = ?1", [card])?;
         Ok(())
     }
-    fn copy_done(&self, card: i64, name: &str, at: &str, rows: i64, ask: &str, cols: &[OutCol]) -> Res<()> {
+    fn copy_set(&self, c: &Copy) -> Res<()> {
         self.conn().execute(
-            "UPDATE copy SET name = ?2, at = ?3, rows = ?4, ask = ?5, cols = ?6, error = NULL, tried_at = datetime('now') WHERE card_id = ?1",
-            params![card, name, at, rows, ask, serde_json::to_string(cols)?],
+            "UPDATE copy SET name = ?2, at = ?3, rows = ?4, ask = ?5, cols = ?6, error = ?7, tried_at = datetime('now') WHERE card_id = ?1",
+            params![c.card, c.name, c.at, c.rows, c.ask, serde_json::to_string(&c.cols)?, c.error],
         )?;
         Ok(())
     }
@@ -145,15 +146,17 @@ impl Kind {
             _ => false,
         };
         let forever = |s: &str| matches!(s, "infinity" | "-infinity");
+        // Yang bentuknya benar tapi tidak ada di kalender atau jam, misalnya 99:99, akan ditolak DuckDB.
+        let real = |s: &str| parse_moment(s).is_some() && !s.starts_with("0000") && !s.contains(":60");
         match (self, v) {
             (Kind::Bool, v) => v.is_boolean(),
             (Kind::Int, _) => digits(18),
             (Kind::Huge, _) => digits(37),
             (Kind::Num, Value::Number(_)) => true,
             (Kind::Num, Value::String(s)) => s.bytes().any(|b| b.is_ascii_digit()) && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E')) && s.parse::<f64>().is_ok(),
-            (Kind::Date, Value::String(s)) => forever(s) || moment_kind(s) == Some(Ty::Date),
+            (Kind::Date, Value::String(s)) => forever(s) || (moment_kind(s) == Some(Ty::Date) && real(s)),
             // Jam dengan selisih zona, misalnya `+07:00`, tidak bisa disimpan tanpa mengubah tulisannya.
-            (Kind::Moment, Value::String(s)) => forever(s) || moment_kind(s).is_some_and(|t| t == Ty::Date || !s[11..].contains(['+', '-', ' '])),
+            (Kind::Moment, Value::String(s)) => forever(s) || (real(s) && moment_kind(s).is_some_and(|t| t == Ty::Date || !s[11..].contains(['+', '-', ' ']))),
             (Kind::Time, Value::String(s)) => ["%H:%M:%S%.f", "%H:%M"].iter().any(|f| NaiveTime::parse_from_str(s, f).is_ok()),
             (Kind::Json, Value::String(s)) => serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok(),
             (Kind::Json, _) => true,
@@ -286,8 +289,9 @@ fn quote(n: &str) -> String {
     Dialect::Duckdb.ident(n)
 }
 
-/// Ganti isi tabel salinannya sekaligus. Kalau gagal, tabel yang lama tidak berubah. Hasilnya nama tabelnya.
-fn put(path: &Path, s: &Stage, old: Option<&str>, want: &str) -> Res<String> {
+/// Ganti isi tabel salinannya sekaligus, lalu catat lewat `note` sebelum disahkan. Kalau salah satunya gagal, tabel yang
+/// lama tidak berubah. Hasilnya nama tabelnya.
+fn put(path: &Path, s: &Stage, old: Option<&str>, want: &str, note: impl FnOnce(&str) -> Res<()>) -> Res<String> {
     duck::write_from(path, &s.part.0, |c| {
         let mut name = old.unwrap_or(want).to_string();
         let mut i = 2;
@@ -298,6 +302,7 @@ fn put(path: &Path, s: &Stage, old: Option<&str>, want: &str) -> Res<String> {
         let list: Vec<String> = s.cols.iter().zip(&s.kinds).enumerate().map(|(i, (c, k))| format!("{} AS {}", k.map_or(format!("c{i}"), |k| format!("CAST(c{i} AS {})", k.sql())), quote(&c.name))).collect();
         let t = quote(&name);
         c.execute_batch(&format!("DROP TABLE IF EXISTS main.{t}; CREATE TABLE main.{t} AS SELECT {} FROM part.t", list.join(", ")))?;
+        note(&name)?;
         Ok(name)
     })
 }
@@ -417,15 +422,33 @@ impl App {
         // Selama datanya diambil, salinannya bisa saja sudah dimatikan atau pertanyaannya dihapus.
         let Some(old) = self.store.copy(card.id)? else { return Err(stop()) };
         let source = self.uploads_source()?;
-        let (path, want, had) = (self.uploads_path(), import::slug(&card.name), old.name.clone());
-        let (name, s) = tokio::task::spawn_blocking(move || put(&path, &s, had.as_deref(), &want).map(|n| (n, s)))
-            .await
-            .map_err(|e| Fail::with("Copying stopped unexpectedly.", e))??;
-        self.store.copy_done(card.id, &name, &at, s.rows, &serde_json::to_string(&card.ask)?, &s.cols)?;
+        let (path, want, first) = (self.uploads_path(), import::slug(&card.name), old.name.is_none());
+        let new = Copy { at: Some(at), rows: Some(s.rows), ask: Some(serde_json::to_string(&card.ask)?), cols: s.cols.clone(), error: None, ..old.clone() };
+        let app = self.clone();
+        let (name, s) = tokio::task::spawn_blocking(move || {
+            let made = put(&path, &s, old.name.as_deref(), &want, |name| app.store.copy_set(&Copy { name: Some(name.into()), ..new }));
+            // Kalau tabelnya batal berganti, catatan lamanya dikembalikan.
+            if made.is_err() {
+                let _ = app.store.copy_set(&old);
+            }
+            made.map(|n| (n, s))
+        })
+        .await
+        .map_err(|e| Fail::with("Copying stopped unexpectedly.", e))??;
         self.forget_results(Some(source)).await;
+        // Mulai di sini datanya sudah berganti, jadi yang gagal bukan lagi penyalinannya. Susunan tabelnya dibaca ulang saja.
+        if let Err(e) = self.learn(card, source, &name, &s.cols, first).await {
+            eprintln!("  The copied table \"{name}\" could not be read yet: {e}");
+            self.sync_later(source);
+        }
+        Ok(())
+    }
+
+    /// Kenali tabel salinan yang baru berganti isi.
+    async fn learn(&self, card: &Card, source: i64, name: &str, cols: &[OutCol], first: bool) -> Res<()> {
         let (_, e) = self.engine(source)?;
-        sync::touch(&self.store, e, source, Some(&name), self.tz()).await?;
-        self.dress(card, source, &name, &s.cols, old.name.is_none())
+        sync::touch(&self.store, e, source, Some(name), self.tz()).await?;
+        self.dress(card, source, name, cols, first)
     }
 
     /// Beri tabel salinannya judul dan nama kolom yang sama dengan pertanyaannya.
@@ -553,6 +576,12 @@ mod tests {
             (Ty::Datetime, Sure, vec![json!("2026-01-31 08:00:00.123")], Some(Kind::Moment)),
             (Ty::Datetime, Sure, vec![json!("2026-01-31 08:00:00+07:00")], None),
             (Ty::Date, Sure, vec![json!("infinity"), json!("2026-01-31")], Some(Kind::Date)),
+            // Bentuknya seperti tanggal, tapi tidak ada jam atau harinya.
+            (Ty::Text, Loose, vec![json!("2026-01-31 99:99")], None),
+            (Ty::Datetime, Loose, vec![json!("2026-01-31 23:59:60")], None),
+            (Ty::Date, Sure, vec![json!("0000-00-00")], None),
+            (Ty::Date, Sure, vec![json!("0000-01-01")], None),
+            (Ty::Text, Loose, vec![json!("2026-01-31 08:00")], Some(Kind::Moment)),
             (Ty::Time, Sure, vec![json!("23:59:59")], Some(Kind::Time)),
             (Ty::Time, Sure, vec![json!("838:59:59")], None),
             (Ty::Json, Sure, vec![json!("{\"a\":1}")], Some(Kind::Json)),
@@ -738,7 +767,13 @@ mod tests {
         let s = stage(Part(at.0.join("copy-1.part")), Known::Sure, rx).unwrap().unwrap();
         assert_eq!(s.cols.iter().map(|c| c.ty).collect::<Vec<_>>(), vals.iter().map(|v| v.0).collect::<Vec<_>>());
         let path = at.0.join("it's mine.duckdb");
-        assert_eq!(put(&path, &s, None, "all").unwrap(), "all");
+        assert_eq!(put(&path, &s, None, "all", |_| Ok(())).unwrap(), "all");
+        // Salinan yang batal dicatat tidak mengubah tabelnya.
+        let (tx, rx) = mpsc::channel(4);
+        tx.try_send(Msg::Cols(vec![OutCol::plain("lain", Ty::Int)])).ok().unwrap();
+        drop(tx);
+        let other = stage(Part(at.0.join("copy-2.part")), Known::Sure, rx).unwrap().unwrap();
+        assert_eq!(put(&path, &other, Some("all"), "all", |_| Err(Fail::new("penuh"))).unwrap_err().message, "penuh");
         let e = Arc::new(Engine::new(Dialect::Duckdb, &ConnSpec { path: Some(path.to_string_lossy().into_owned()), ..Default::default() }));
         let job = Job { sql: "SELECT * FROM \"all\"".into(), params: vec![], hints: None, max_rows: 9, timeout: Duration::from_secs(20), tz: chrono_tz::Tz::UTC };
         let got = tokio::runtime::Runtime::new().unwrap().block_on(crate::drivers::collect(e, job)).unwrap();

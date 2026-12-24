@@ -463,6 +463,14 @@ impl Store {
             .unwrap_or_default();
         Ok(CardDef { name: c.name, ask: c.ask, cols: c.cols, files, copy })
     }
+    /// Nomor yang akan didapat pertanyaan baru berikutnya.
+    pub fn next_card(&self) -> Res<i64> {
+        Ok(self.conn().query_row(
+            "SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM card), 0), COALESCE((SELECT CAST(value AS INTEGER) FROM setting WHERE key = 'last_card'), 0))",
+            [],
+            |r| r.get(0),
+        )?)
+    }
     pub fn save_card(&self, card: &Card) -> Res<i64> {
         let mut c = self.conn();
         let name = clean(&card.name, "question")?;
@@ -713,12 +721,13 @@ mod tests {
         let (a, b) = (s.save_card(&card("A")).unwrap(), s.save_card(&card("B")).unwrap());
         s.trash("card", b, true).unwrap();
         s.purge("card", b).unwrap();
+        let next = s.next_card().unwrap();
         let c = s.save_card(&card("C")).unwrap();
-        assert!(a < b && b < c, "{a} {b} {c}");
+        assert!(a < b && b < c && c == next, "{a} {b} {c} {next}");
         assert_eq!(s.card(c).unwrap().name, "C");
         // Data dari versi yang belum mencatat nomor terakhirnya.
         s.conn().execute("DELETE FROM setting WHERE key = 'last_card'", []).unwrap();
-        assert_eq!(s.save_card(&card("D")).unwrap(), c + 1);
+        assert_eq!((s.next_card().unwrap(), s.save_card(&card("D")).unwrap()), (c + 1, c + 1));
     }
 
     #[test]

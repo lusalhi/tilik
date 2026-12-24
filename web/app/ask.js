@@ -12,7 +12,7 @@ import { ColumnPicker, FilterEditor } from "./filters.js";
 import { Param, varParam } from "./params.js";
 import { SaveDialog, MoveDialog, AddToBoard, ExportMenu, SqlDialog, RecordDialog, HistoryDialog, OldVersion, trashItem } from "./dialogs.js";
 import { autoTitle, tidy, drills, pin, groupFor, askUrl, pack, unpack, newQuery, grouped, sameRef, columnsOf, findCol, filterText } from "./model.js";
-import { useCopies, keepCopy, dropCopy, askCopy, useRenewed, OwnCopy, UsedCopies } from "./copies.js";
+import { useCopy, keepCopy, dropCopy, askCopy, useRenewed, OwnCopy, UsedCopies } from "./copies.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 const mem = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("tilik." + k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem("tilik." + k, JSON.stringify(v)); } catch { /* penyimpanan browser dimatikan */ } } };
@@ -143,7 +143,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
   });
   useKey((e) => (e.ctrlKey || e.metaKey) && e.key === "s", () => save());
   useKey((e) => (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === "z" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName) && !document.activeElement?.closest?.(".cm-editor"), undo, []);
-  const own = useCopies().find((c) => c.card === card?.id), local = S?.source.kind === "uploads";
+  const own = useCopy(card), local = S?.source.kind === "uploads";
   useRenewed(r.res?.copies, run);
   useEffect(() => { document.title = `${card?.name || "New question"} \u00b7 Tilik`; }, [card?.name]);
 
@@ -244,7 +244,7 @@ function AskView({ card: first, start, version, back, onTurn }) {
         : menu.kind === "cell" ? html`<${CellMenu} m=${menu} S=${S} close=${() => setMenu(null)} addFilter=${addFilter} open=${setDlg} />`
         : html`<${HeadMenu} c=${menu.c} q=${q} S=${S} types=${types} agg=${agg} viz=${viz} setViz=${setViz} close=${() => setMenu(null)} addFilter=${addFilter} sortBy=${sortBy} setQ=${setQ} />`}<//>`}
     ${dlg === "save" && html`<${SaveDialog} name=${card ? `${card.name} (copy)` : title} description=${card?.description} folder=${card?.folder_id ?? undefined} keep=${local ? undefined : false} onClose=${() => setDlg(null)} onSave=${(m, keep) => store(m, undefined, keep)} />`}
-    ${dlg === "about" && html`<${SaveDialog} title="Name and description" name=${card.name} description=${card.description} folder=${card.folder_id ?? ""} keep=${local && !own ? undefined : !!own} onClose=${() => setDlg(null)} onSave=${async (m, keep) => { await meta(m); setDlg(null); if (keep !== !!own) (keep ? keepCopy : dropCopy)({ ...card, ...m }); }} />`}
+    ${dlg === "about" && html`<${SaveDialog} title="Name and description" name=${card.name} description=${card.description} folder=${card.folder_id ?? ""} keep=${local && !own ? undefined : !!own} onClose=${() => setDlg(null)} onSave=${async (m, keep) => { await meta(m); setDlg(null); if (keep !== undefined) (keep ? keepCopy : dropCopy)({ ...card, ...m }); }} />`}
     ${dlg === "move" && html`<${MoveDialog} item=${{ kind: "card", ...card }} onClose=${() => setDlg(null)} />`}
     ${dlg === "history" && html`<${HistoryDialog} kind="card" id=${card.id} onOpen=${openVersion} onClose=${() => setDlg(null)} />`}
     ${dlg === "board" && html`<${AddToBoard} card=${card} onClose=${() => setDlg(null)} />`}

@@ -83,27 +83,44 @@ function GroupEdit({ g, item, onSave, close }) {
   return html`<p class="muted pad">Each value of ${item?.label || "this column"} is its own group.</p>`;
 }
 
-/** Tebak pasangan kolom penghubung dari relasi yang dikenal. */
+/** Nama yang terlalu umum untuk dianggap berisi hal yang sama. */
+const VAGUE = new Set(["id", "no", "number", "nomor", "name", "nama", "title", "judul", "status", "type", "tipe", "jenis", "note", "notes", "catatan", "description", "deskripsi", "keterangan"]);
+/** Angka hanya dicocokkan kalau berupa kode atau waktu. Jumlah dan harga yang namanya sama bukan penghubung. */
+const CODE = /(^|[^\p{L}])(id|code|kode|no|number|nomor|year|tahun|month|bulan|week|minggu|quarter|day)$|^kode |^nomor |^no /iu;
+const APART = ["created_at", "updated_at", "long_text", "url", "image", "score", "quantity", "latitude", "longitude"];
+
+/** Kolom yang bernama dan berjenis sama di kedua sisi. */
+function sameNames(q, S, source) {
+  const key = (i) => i.label.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const fits = (i) => !VAGUE.has(key(i)) && !APART.includes(i.semantic) && (["text", "date"].includes(i.ty) || (i.ty === "int" && CODE.test(i.label.trim())));
+  const right = (columnsOf({ db: q.db, source }, S)[0]?.items || []).filter(fits);
+  const left = columnsOf(q, S).filter((g) => !g.linked && g.title !== "Formula column").flatMap((g) => g.items).filter(fits);
+  return right.flatMap((r) => { const l = left.find((x) => key(x) === key(r) && x.ty === r.ty); return l ? [{ left: l.ref, right: r.ref }] : []; });
+}
+
+/** Tebak pasangan kolom penghubung: dari relasi yang dikenal, atau dari nama kolomnya. */
 function guessOn(q, S, source) {
-  if (!source.table) return [{}];
   const t = S.byId.get(source.table), base = q.source.table && S.byId.get(q.source.table);
-  const from = [base && { t: base }, ...(q.joins || []).map((j) => j.source.table && { t: S.byId.get(j.source.table), join: j.alias })].filter((x) => x?.t);
+  const from = !t ? [] : [base && { t: base }, ...(q.joins || []).map((j) => j.source.table && { t: S.byId.get(j.source.table), join: j.alias })].filter((x) => x?.t);
   for (const { t: b, join } of from) {
     const j = join ? { join } : {};
     for (const f of b.fields) if (f.fk_field && t.fields.some((x) => x.id === f.fk_field)) return [{ left: { field: f.id, ...j }, right: { field: f.fk_field } }];
     for (const f of t.fields) if (f.fk_field && b.fields.some((x) => x.id === f.fk_field)) return [{ left: { field: f.fk_field, ...j }, right: { field: f.id } }];
   }
-  return [{}];
+  const same = sameNames(q, S, source);
+  return same.length ? same : [{}];
 }
 
 function JoinEditor({ q, S, types, value, index, onSave, onDrop, close, engine }) {
-  const [j, set] = useState(value ? clone(value) : null);
+  const [j, set] = useState(value ? clone(value) : null), [auto, setAuto] = useState(false);
   if (!j) return html`<div class="pop-head"><b>Join with</b></div><${SourcePicker} db=${q.db} onPick=${async ({ source }) => {
     if (source.card && !S.cards.has(source.card)) S.cards.set(source.card, await get(`/api/cards/${source.card}`));
     const base = sourceName(source, S), used = [sourceName(q.source, S), ...(q.joins || []).map((x) => x.alias)].map((s) => s.toLowerCase());
     let alias = base, n = 2;
     while (used.includes(alias.toLowerCase())) alias = `${base} ${n++}`;
-    set({ alias, source, kind: "left", on: guessOn(q, S, source), show: true });
+    const on = guessOn(q, S, source);
+    set({ alias, source, kind: "left", on, show: true });
+    setAuto(!!on[0].left);
   }} />`;
   const before = { ...q, joins: (q.joins || []).slice(0, value ? index : undefined) };
   const L = columnsOf(before, S, types).filter((g) => !g.linked && g.title !== "Formula column"), R = columnsOf({ db: q.db, source: j.source }, S).slice(0, 1);
@@ -114,7 +131,7 @@ function JoinEditor({ q, S, types, value, index, onSave, onDrop, close, engine }
   return html`<div class="form"><b>${j.alias}</b>
     <${Field} label="Rows to keep"><${Select} value=${j.kind} onChange=${(kind) => set({ ...j, kind })} options=${[{ value: "left", label: `All from ${sourceName(q.source, S)}, plus matches from ${j.alias}` }, { value: "inner", label: "Only rows found in both tables" }, { value: "right", label: `All from ${j.alias}` }, ...(engine === "mysql" ? [] : [{ value: "full", label: "All from both tables" }])]} /><//>
     <div class="field"><span class="field-label">Matched on</span>${j.on.map((c, i) => html`<div class="inline" key=${i}>${pickCol(L, c.left, (r) => upd(i, "left", r), "Left column")}<span>=</span>${pickCol(R, c.right && bare(c.right), (r) => upd(i, "right", r), "Right column")}${j.on.length > 1 && html`<${Btn} kind="bare" small icon="x" aria-label="Delete condition" onClick=${() => set({ ...j, on: j.on.filter((_, n) => n !== i) })} />`}</div>`)}
-      <button type="button" class="link" onClick=${() => set({ ...j, on: [...j.on, {}] })}><${Icon} n="plus" size=${13} />More conditions</button></div>
+      <button type="button" class="link" onClick=${() => set({ ...j, on: [...j.on, {}] })}><${Icon} n="plus" size=${13} />More conditions</button>${auto && html`<span class="field-hint">Matched by name. Check before you save.</span>`}</div>
     <${Switch} on=${j.show !== false} onChange=${(show) => set({ ...j, show })} label="Show its columns in the table" />
     <div class="pop-foot">${onDrop && html`<${Btn} kind="bare" icon="trash" onClick=${() => { onDrop(); close(); }}>Remove<//>`}<span class="grow"></span><${Btn} kind="main" disabled=${!ok} onClick=${() => { onSave(j); close(); }}>Save<//></div></div>`;
 }

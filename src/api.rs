@@ -909,16 +909,18 @@ async fn card_one(State(a): Ax, Path(id): Path<i64>) -> Out {
 /// Pertanyaan tidak boleh memakai dirinya sendiri sebagai sumber, langsung atau tidak.
 fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
     let mut todo = vec![ask.clone()];
-    let mut hops = 0;
+    let mut seen = std::collections::HashSet::new();
     while let Some(x) = todo.pop() {
-        hops += 1;
         let refs: Vec<i64> = match &x {
             Ask::Query(q) => std::iter::once(&q.source).chain(q.joins.iter().map(|j| &j.source)).filter_map(|s| if let Source::Card(c) = s { Some(*c) } else { None }).collect(),
             Ask::Native(n) => native::uses(&n.sql).1,
         };
         for c in refs {
-            if c == id || hops > 100 {
+            if c == id {
                 return Err(Fail::new("This question would use itself as its source."));
+            }
+            if !seen.insert(c) {
+                continue;
             }
             match a.store.card(c) {
                 Ok(c) => todo.push(c.ask),
@@ -933,6 +935,8 @@ fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
 
 async fn card_save(State(a): Ax, Json(mut c): Json<Card>) -> Out {
     c.id = 0;
+    // SQL boleh menyebut nomor yang belum ada, jadi bisa saja itu nomor yang akan didapat pertanyaan ini.
+    check_loop(&a, a.store.next_card()?, &c.ask)?;
     let id = a.store.save_card(&c)?;
     a.store.touch("card", id);
     Ok(Json(json!({ "id": id })))

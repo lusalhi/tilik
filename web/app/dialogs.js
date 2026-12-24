@@ -19,16 +19,17 @@ export function folderOptions(lib, skip) {
 }
 const lastFolder = { v: "" };
 
-/** `keep`: pilihan menyimpan salinannya di komputer ini. Tidak ditampilkan kalau tidak diisi. */
+/** `keep`: pilihan menyimpan salinannya di komputer ini. Tidak ditampilkan kalau tidak diisi, dan `onSave` hanya
+    menerimanya kalau diganti di sini. */
 export function SaveDialog({ title = "Save question", name: n0, description: d0, folder: f0, keep: k0, onSave, onClose, what = "question" }) {
   const lib = library.use();
-  const [name, setName] = useState(n0 || ""), [about, setAbout] = useState(d0 || ""), [folder, setFolder] = useState(f0 ?? lastFolder.v), [keep, setKeep] = useState(!!k0);
+  const [name, setName] = useState(n0 || ""), [about, setAbout] = useState(d0 || ""), [folder, setFolder] = useState(f0 ?? lastFolder.v), [keep, setKeep] = useState(!!k0), [start] = useState(!!k0);
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (!lib) loadLibrary().catch(failed); }, []);
   const save = async () => {
     if (!name.trim()) return;
     setBusy(true);
-    try { lastFolder.v = folder; await onSave({ name: name.trim(), description: about.trim() || null, folder_id: folder === "" ? null : folder }, keep); } catch (e) { failed(e); setBusy(false); }
+    try { lastFolder.v = folder; await onSave({ name: name.trim(), description: about.trim() || null, folder_id: folder === "" ? null : folder }, keep === start ? undefined : keep); } catch (e) { failed(e); setBusy(false); }
   };
   return html`<${Dialog} title=${title} onClose=${onClose} foot=${html`<${Btn} kind="bare" onClick=${onClose}>Cancel<//><${Btn} kind="main" busy=${busy} disabled=${!name.trim()} onClick=${save}>Save<//>`}>
     <div class="form" onKeyDown=${(e) => e.key === "Enter" && e.target.tagName === "INPUT" && save()}>

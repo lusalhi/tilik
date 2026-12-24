@@ -6,7 +6,7 @@ import { num, count, show, date, ago, isTime, isNum } from "./format.js";
 import { ColumnPicker } from "./filters.js";
 import { typeIcon, TYPE_NAME, SEMANTIC, askUrl, newQuery } from "./model.js";
 import { go } from "./router.js";
-import { dropCopy, keepCopy, useCopies, useRenewed } from "./copies.js";
+import { dropCopy, keepCopy, renewing, updateCopies, useCopies, useRenewed } from "./copies.js";
 
 export const ENGINE = { sqlite: "SQLite", duckdb: "DuckDB", postgres: "PostgreSQL", mysql: "MySQL / MariaDB", oracle: "Oracle" };
 /** Database yang berupa satu berkas di komputer ini. */
@@ -110,7 +110,7 @@ export function SourceForm({ s, onClose }) {
 }
 
 export function SourcePage({ id }) {
-  const list = useSources(), copies = useCopies();
+  const list = useSources(), copies = useCopies(), renew = renewing.use();
   const s = list?.find((x) => x.id === id);
   const [q, setQ] = useState(""), [form, setForm] = useState(false), [up, setUp] = useState(null), [hid, setHid] = useState(false);
   const { data: S, error, again } = useLoad(() => (s && s.status !== "syncing" ? schema(id) : null), [id, s?.status, s?.synced_at, s?.tables]);
@@ -130,12 +130,12 @@ export function SourcePage({ id }) {
   return html`<main class="page">
     <nav class="crumbs"><a href="/data">Data</a><${Icon} n="chevRight" size=${13} /></nav>
     <header class="page-head"><div class="grow"><h1>${s.name}</h1><p class="muted">${kindName(s)}${s.version ? ` \u00b7 ${s.version}` : ""}${where(s) ? ` \u00b7 ${where(s)}` : ""}${s.synced_at ? ` \u00b7 read ${ago(s.synced_at)}` : ""}</p></div>
-      ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//><${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>
-      <${Menu} items=${[s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
+      ${s.kind === "uploads" && html`<${Btn} icon="upload" onClick=${() => setUp({})}>Upload file<//>`}<${Btn} icon="sql" onClick=${() => go(`/sql?db=${id}`)}>Write SQL<//>${s.kind !== "uploads" ? html`<${Btn} icon="refresh" busy=${s.status === "syncing"} onClick=${sync}>Reread tables<//>` : copies.length > 0 && html`<${Btn} icon="refresh" busy=${renew} onClick=${updateCopies}>Update copies<//>`}
+      <${Menu} items=${[s.kind === "uploads" && { label: "Reread tables", icon: "refresh", on: sync }, s.kind === "user" && { label: "Edit connection", icon: "pencil", on: () => setForm(true) }, { label: "Remove", icon: "trash", danger: true, on: drop }]} /></header>
     ${s.status === "error" && html`<${Problem} error=${{ message: "This database can't be read yet.", detail: s.error }} retry=${sync} />`}
     ${error ? html`<${Problem} error=${error} retry=${again} />` : !S ? html`<${Loading} text=${s.status === "syncing" ? "Reading tables and their contents\u2026" : ""} />` : html`
       ${all.length > 6 && html`<div class="searchbar"><${Icon} n="search" /><input value=${q} placeholder="Search tables" aria-label="Search tables" onInput=${(e) => setQ(e.target.value)} /></div>`}
-      <ul class="tables">${shown.map((t) => html`<li key=${t.id} class=${t.hidden && "off"}><a class="grow" href=${browse(t)}><b>${t.label}</b>${t.schema && t.schema !== "public" && html`<small class="mono">${t.schema}</small>`}<span class="muted">${copyOf(t) ? `Copied from ${copyOf(t).source || "a question"} ${ago(copyOf(t).at)}` : t.description || (t.kind === "view" ? "View" : "")}</span></a><span class="muted n">${t.row_count === null ? "" : count(t.row_count, "row")}</span>
+      <ul class="tables">${shown.map((t) => html`<li key=${t.id} class=${t.hidden && "off"}><a class="grow" href=${browse(t)}><b>${t.label}</b>${t.schema && t.schema !== "public" && html`<small class="mono">${t.schema}</small>`}<span class="muted">${copyOf(t) ? `Copied from ${copyOf(t).source || "a question"} ${ago(copyOf(t).at)}${copyOf(t).busy ? ". Updating\u2026" : copyOf(t).error ? ". The last update failed." : ""}` : t.description || (t.kind === "view" ? "View" : "")}</span></a><span class="muted n">${t.row_count === null ? "" : count(t.row_count, "row")}</span>
         <${Btn} small icon="sparkles" title="Create an automatic summary dashboard" onClick=${() => go(`/summary/${t.id}`)}>Summarize<//><a class="btn bare small square" href=${`/table/${t.id}`} title="Edit columns and descriptions" aria-label=${`Edit ${t.label}`}><${Icon} n="sliders" size=${15} /></a></li>`)}</ul>
       ${!shown.length && html`<${Empty} icon="table" title=${all.length ? "No matching tables" : "No tables here yet"} />`}
       ${nHid > 0 && html`<button type="button" class="link" onClick=${() => setHid(!hid)}>${hid ? "Hide again" : `Show ${count(nHid, "hidden table")}`}</button>`}`}

@@ -29,7 +29,8 @@ fn card_id(s: &str) -> Option<i64> {
 fn is_end(c: &[char]) -> bool {
     let s: String = c.iter().collect();
     let mut s = s.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
-    while let Some(rest) = s.strip_prefix("--").map(|r| r.split_once('\n').map_or("", |x| x.1)).or_else(|| s.strip_prefix("/*").map(|r| r.split_once("*/").map_or("", |x| x.1))) {
+    // Titik koma di ujung bagian opsional yang terakhir juga penutup.
+    while let Some(rest) = s.strip_prefix("--").map(|r| r.split_once('\n').map_or("", |x| x.1)).or_else(|| s.strip_prefix("/*").map(|r| r.split_once("*/").map_or("", |x| x.1))).or_else(|| s.strip_prefix("]]")) {
         s = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
     }
     s.is_empty()
@@ -316,6 +317,8 @@ mod tests {
         assert_eq!(text("SELECT 1; /* a; b */ -- c;"), "SELECT 1 /* a; b */ -- c;");
         assert_eq!(text("SELECT ';' ; SELECT 2;"), "SELECT ';' ; SELECT 2");
         assert_eq!(text("SELECT 1 -- a; b"), "SELECT 1 -- a; b");
+        assert_eq!(text("SELECT 1 [[WHERE 1 = 1;]] ; -- a"), "SELECT 1 WHERE 1 = 1  -- a");
+        assert_eq!(text("SELECT 1 [[; SELECT 2]]"), "SELECT 1 ; SELECT 2");
     }
 
     #[test]

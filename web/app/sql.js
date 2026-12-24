@@ -139,9 +139,11 @@ WHERE 1 = 1
 
 /** Bagian atas halaman SQL: pilihan database, editor, dan tombol jalankan. */
 export function SqlPane({ n, S, setN, onRun, onStop, busy, handle, used, setUsed, except }) {
-  const list = sources.use() || [], lib = library.use();
+  const list = sources.use() || [], lib = library.use(), turn = useRef(0);
   const find = useLatest(async (sql) => {
-    const { vars, cards } = await post("/api/check", { ask: { native: { db: n.db, sql } } });
+    const now = ++turn.current, { vars, cards } = await post("/api/check", { ask: { native: { db: n.db, sql } } });
+    // Jawaban untuk SQL yang sudah diubah lagi tidak dipakai.
+    if (now !== turn.current) return;
     setUsed(cards);
     const old = n.vars || {};
     if (vars.length === Object.keys(old).length && vars.every((v) => old[v])) return;
