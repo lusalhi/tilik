@@ -242,7 +242,7 @@ fn shapes(d: Desk, res: &Res, kind: &str) -> View {
 fn glyphs(d: Desk, now: Option<&str>) -> View {
     let one = |on: bool, name: &'static str, inside: AnyElement, v: Value| {
         row().w(p(32.0)).h(p(32.0)).justify_center().rounded(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(name)
-            .bg(if on { ACTION } else { fade(TILE, 0.0, 0.0) }).text_color(if on { ON_ACTION } else { INK2 }).when(!on, |v| v.soft().hover(|s| s.bg(WASH).text_color(INK))).on_press(move || d.show(json!({ "icon": v }))).child(inside)
+            .bg(if on { ACTION } else { fade(TILE, 0.0, 0.0) }).text_color(if on { ON_ACTION } else { INK2 }).soft().when(!on, |v| v.hover(|s| s.bg(WASH).text_color(INK))).on_press(move || d.show(json!({ "icon": v }))).child(inside)
     };
     let now = now.unwrap_or_default().to_string();
     view().flex_row().flex_wrap().gap(p(4.0)).mx(p(-5.0)).child(one(now.is_empty(), "Automatic", say("Auto", 600, 12.0, 18.0).into_element(), Value::Null)).children(GLYPHS.map(|g| one(now == g, g, icon(g, 17.0).into_element(), g.into())))

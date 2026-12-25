@@ -53,9 +53,11 @@ pub fn from(y: f32) -> MotionSpec {
 }
 
 const SLIDE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseOut, 160.0);
-/// Yang berpindah atau berubah ukuran karena perubahan berikutnya akan meluncur ke tempatnya.
+/// Untuk yang hilang.
+const GONE: LayoutTransition = LayoutTransition::new(LayoutCurve::EaseOut, 100.0);
+/// Yang berpindah atau berubah ukuran karena perubahan berikutnya akan meluncur ke tempatnya, dan yang hilang memudar.
 pub fn glide() {
-    animate_layout(LayoutAnimation { update: Some(SLIDE), ..LayoutAnimation::default() });
+    animate_layout(LayoutAnimation { update: Some(SLIDE), delete: Some(GONE), ..LayoutAnimation::default() });
 }
 /// Seperti glide, tetapi hanya untuk satu bagian dan yang terdorong olehnya.
 pub fn nudge(me: &ElementRef) {
@@ -65,7 +67,7 @@ pub fn nudge(me: &ElementRef) {
 pub fn fade_when_shut(shown: impl Fn() -> bool + 'static) {
     let shown = computed(shown);
     effect(move || if !shown.get() {
-        animate_layout(LayoutAnimation { delete: Some(LayoutTransition::new(LayoutCurve::EaseOut, 100.0)), ..LayoutAnimation::default() });
+        animate_layout(LayoutAnimation { delete: Some(GONE), ..LayoutAnimation::default() });
     });
 }
 

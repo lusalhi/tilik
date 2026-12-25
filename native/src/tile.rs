@@ -293,7 +293,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
             about(line.child(name.cursor_pointer().soft().hover(|s| s.text_color(LINK)).on_press(open)))
                 .when_some(to, |v, to| v.child(view().text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
                 .child(view().flex_grow(1.0)).children(aged(tight).or_else(|| card_age(sh, &state.with(|s| s.chart.as_ref().map(|c| c.res.copies.clone()))?, tight)))
-                .child(view().element_ref(&spot).soft().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
+                .child(view().element_ref(&spot).soft().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).focus_within(|s| s.w(p(28.0)).opacity(1.0)).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
         }
     };
     let hover = Hover::new(sh, c.seen);
@@ -303,11 +303,13 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         }
         look.set(on);
     };
-    let full = Slot::new(state.with_untracked(|s| s.chart.is_some()));
+    let (full, m) = (Slot::new(state.with_untracked(|s| s.chart.is_some())), motion());
     frame().on_mouse_enter(move |_: &MouseEvent| point(true)).on_mouse_leave(move |_: &MouseEvent| point(false)).child(dynamic(move || {
         let s = state.get();
         // Isi yang baru datang memudar masuk. Isi yang hanya diperbarui langsung berganti.
-        let new = s.chart.is_some() && !full.replace(s.chart.is_some());
+        if s.chart.is_some() && !full.replace(s.chart.is_some()) {
+            let _ = m.entering(FADE.spec());
+        }
         let (w, h) = size.get();
         let jumps = leaps();
         hover.click.set(Some(click.clone()).filter(|_| jumps || drills));
@@ -315,7 +317,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         let kpi = s.chart.as_ref().filter(|c| !card.trashed && is_kpi(&c.opts.kind) && !c.res.rows.is_empty()).cloned();
         if let Some(c) = kpi {
             let go = go.clone();
-            return figure(c, (w, h), tiny, edit, hover, &bar, jumps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>)).when(new, |v| v.fade(200.0));
+            return figure(c, (w, h), tiny, edit, hover, &bar, jumps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>)).bind_motion(&m);
         }
         let flat = !card.trashed && s.chart.as_deref().is_some_and(flat);
         let body = match (&s.chart, &s.error) {
@@ -328,7 +330,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         };
         view().size_full()
             .child(row().h(p(37.0)).pt(p(9.0)).pl(p(15.0)).pr(p(9.0)).flex_none().child(bar(Some(w - 26.0), tiny)))
-            .child(view().flex_1().pt(p(if flat { 6.0 } else { 4.0 })).pl(p(if flat { 0.0 } else { 15.0 })).when(new, |v| v.fade(200.0)).child(body))
+            .child(view().flex_1().pt(p(if flat { 6.0 } else { 4.0 })).pl(p(if flat { 0.0 } else { 15.0 })).bind_motion(&m).child(body))
     })).into_element()
 }
 

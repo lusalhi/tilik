@@ -83,8 +83,8 @@ pub struct Hold {
     y: f64,
     /// Susunan kalau dilepas sekarang.
     to: Rc<Vec<Tile>>,
-    /// Sudah dilepas, dan sedang ditaruh.
-    done: bool,
+    /// Sudah dilepas dan tinggal ditaruh. Salah kalau geserannya dibatalkan.
+    done: Option<bool>,
 }
 /// Versi lama yang sedang dilihat. Isinya jadi suntingan yang belum disimpan.
 struct Old {
@@ -412,6 +412,7 @@ impl Bench {
         (untracked(broad) + GAP) / COLS as f64
     }
     pub fn lift(&self, k: u32, size: bool) {
+        self.settle();
         let base: Vec<Tile> = self.here().iter().map(slight).collect();
         let Some(i) = base.iter().position(|t| t.k == k) else { return };
         let (spot, base) = (place(&base, untracked(broad)).0[i], Rc::new(base));
@@ -419,11 +420,11 @@ impl Bench {
         if !size {
             self.pick.set(Some(k));
         }
-        self.hold.set(Some(Rc::new(Hold { k, size, spot, from: self.down.get_untracked(), to: base.clone(), base, by: (0.0, 0.0), y: 0.0, done: false })));
+        self.hold.set(Some(Rc::new(Hold { k, size, spot, from: self.down.get_untracked(), to: base.clone(), base, by: (0.0, 0.0), y: 0.0, done: None })));
     }
     /// at: sejauh apa tetikusnya bergerak, dan tingginya di jendela. Kosong: hanya halamannya yang bergulir.
     pub fn carry(&self, at: Option<(f64, f64, f64)>) {
-        let Some(h) = self.hold.get_untracked().filter(|h| !h.done) else { return };
+        let Some(h) = self.hold.get_untracked().filter(|h| h.done.is_none()) else { return };
         let ((x, y), high) = at.map_or((h.by, h.y), |a| ((a.0, a.1), a.2));
         let (cols, rows) = ((x / self.column()).round() as i32, ((y + self.down.get_untracked() - h.from) / ROW).round() as i32);
         let to = Rc::new(drag(&h.base, h.k, h.size, cols, rows));
@@ -433,19 +434,21 @@ impl Bench {
         self.hold.set(Some(Rc::new(Hold { by: (x, y), y: high, to, ..(*h).clone() })));
     }
     pub fn land(&self, keep: bool) {
-        let Some(h) = self.hold.get_untracked().filter(|h| !h.done) else { return };
+        let Some(h) = self.hold.get_untracked().filter(|h| h.done.is_none()) else { return };
         // Kotaknya ditaruh dulu di tempat ia dilepas, baru meluncur ke tempatnya.
-        self.hold.set(Some(Rc::new(Hold { done: true, ..(*h).clone() })));
+        self.hold.set(Some(Rc::new(Hold { done: Some(keep), ..(*h).clone() })));
         let me = *self;
-        self.home.run(|| set_timeout(Duration::from_millis(20), move || {
-            glide();
-            batch(|| {
-                me.hold.set(None);
-                if keep {
-                    me.arrange(&h.to);
-                }
-            });
-        }));
+        self.home.run(|| set_timeout(Duration::from_millis(20), move || me.settle()));
+    }
+    fn settle(&self) {
+        let Some((h, keep)) = self.hold.get_untracked().and_then(|h| h.done.map(|d| (h, d))) else { return };
+        glide();
+        batch(|| {
+            self.hold.set(None);
+            if keep {
+                self.arrange(&h.to);
+            }
+        });
     }
     pub fn step(&self, k: u32, size: bool, x: i32, y: i32) {
         if size {
@@ -622,7 +625,7 @@ fn cards(b: Bench) -> View {
     let (m, last) = (motion(), RefCell::new(b.tab.get_untracked()));
     effect(move || {
         let now = b.tab.get();
-        if last.replace(now.clone()).is_some_and(|l| now.is_some_and(|n| n != l)) {
+        if last.replace(now.clone()) != now {
             drop(m.play(FADE.spec()));
         }
     });
@@ -647,7 +650,7 @@ fn cards(b: Bench) -> View {
                 // Selama digeser letaknya tetap, dan yang bergerak hanya gambarnya. Jadi ia selalu tepat di bawah tetikus.
                 let mine = move || b.hold.get().filter(|h| h.k == k && !h.size);
                 let by = computed(move || mine().map_or((0.0, 0.0), |h| (h.by.0, h.by.1 + b.down.get() - h.from)));
-                let let_go = computed(move || mine().is_some_and(|h| h.done));
+                let let_go = computed(move || mine().is_some_and(|h| h.done.is_some()));
                 let at = computed(move || match mine() {
                     Some(h) if let_go.get() => (h.spot.0 + by.get().0, h.spot.1 + by.get().1, h.spot.2, h.spot.3),
                     Some(h) => h.spot,
