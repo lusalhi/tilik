@@ -635,6 +635,9 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
     let mut top = 0.0;
     let mut legend_find = None;
     let mut put = |chips: Vec<Chip>, trend: bool, can: bool| {
+        if !o.legend {
+            return;
+        }
         if let Some((sketch, find, tall)) = legend(&chips, None, w, full, trend, can.then_some(off), act) {
             s.place(sketch, 0.0, 0.0);
             top = tall + 6.0;
@@ -727,20 +730,20 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
     };
     let far = scale.lo.abs().max(scale.hi.abs());
     let y_labels: Vec<String> = if stack == "full" { scale.ticks.iter().map(|v| num(v * 100.0, 0, 0) + "%").collect() } else { scale.ticks.iter().map(|v| axis(far, mc, mf)(*v)).collect() };
-    let own_l = most(y_labels.iter().map(|t| w11(t))).ceil() + 12.0;
+    let own_l = if o.lines { most(y_labels.iter().map(|t| w11(t))).ceil() + 12.0 } else { 0.0 };
     let goal = goal_value.map(|v| (clip(o.goal.as_ref().map(|g| g.1.as_str()).filter(|t| !t.is_empty()).unwrap_or("Target"), 110.0, 600, 11.0), brief(v, mc, mf, 1)));
     let mut side = 10.0_f64;
     for t in goal.iter().flat_map(|g| [g.0.as_str(), g.1.as_str()]).chain((trends.len() == 1).then_some("Trend")) {
         side = side.max(cap11(t) + 14.0);
     }
-    let own_r = side.ceil();
+    let own_r = if o.lines || side > 10.0 { side.ceil() } else { 0.0 };
     let (left, right) = sp.pad.map_or((own_l, own_r), |p| (own_l.max(p.0), own_r.max(p.1)));
     let iw = (w - left - right).max(10.0);
     let band = iw / n.max(1) as f64;
     let spot = sp.kind == "bar" && m.series.len() == 1 && shown.len() == 1 && x.col.bin_width.is_none() && !sp.plain && o.spot && ghost.is_none() && n > 2;
     // Grafik yang pendek tidak menulis nilai di atas batangnya, supaya batangnya sendiri tetap punya tinggi.
     let low = h < 130.0;
-    let cap_room = if spot && !low { 38.0 } else { 8.0 };
+    let cap_room = if spot && !low { 38.0 } else if o.values { 20.0 } else { 8.0 };
     let edge = if bars || sp.pad.is_some() { band / 2.0 } else { (band / 2.0).min(14.0) };
     let xt = if sp.bare { Tags { h: 6.0, ..Tags::default() } } else { tags_of(x, o, Room { h, left, band, pad: edge, part: if sp.pad.is_some() { 0.5 } else { 0.32 } }) };
     let ih = (h - xt.h - cap_room).max(10.0);
@@ -773,7 +776,11 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
     let zero = yy(0.0_f64.min(hi).max(lo));
 
     let mut g = Sketch::default();
-    lines(&mut g, &scale.ticks, &y_labels, yy, ih, left, w - right);
+    if o.lines {
+        lines(&mut g, &scale.ticks, &y_labels, yy, ih, left, w - right);
+    } else {
+        g.line(left, zero.round() + 0.5, w - right, zero.round() + 0.5, EDGE);
+    }
     if let (true, Some(a)) = (bars, mark) {
         g.rect(left + a.i as f64 * band, cap_room, band, ih, 0.0, fade(INK, 0.045, 0.045));
     }
@@ -918,6 +925,30 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
         g.rect(cx - long / 2.0 - 4.0, cy - 26.0, long + 8.0, 31.0, 4.0, TILE);
         g.text(&a, cx, cy - 14.0, 500, 11.0, INK2, Side::Middle);
         g.text(&t, cx, cy, 600, 11.0, INK, Side::Middle);
+    }
+    if o.values && stack != "full" {
+        // Nilai tiap batang atau titik: tengahnya, atasnya, nilainya, dan lebar tempatnya. Yang bertumpuk menulis jumlahnya.
+        let mut at: Vec<(f64, f64, f64, f64)> = Vec::new();
+        if piled.is_some() {
+            at.extend((0..n).filter(|&i| shown.iter().any(|s| s.values[i].is_some())).map(|i| (xs[i], yy(totals[i]), totals[i], band)));
+        } else {
+            for (bars_k, &si) in geo.iter().zip(&bar_at) {
+                for (i, b) in bars_k.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).filter(|(i, _)| !(told && lit == Some(*i))) {
+                    let y = if b.up == Some(false) { b.y + b.h + 17.0 } else { b.y };
+                    at.push((b.x + b.w / 2.0, y, shown[si].values[i].unwrap_or(0.0), if group > 1.0 { bw + 2.0 } else { band }));
+                }
+            }
+            for l in &paths {
+                at.extend(l.pts.iter().zip(&shown[l.si].values).filter_map(|(p, v)| Some(((*p)?, (*v)?))).map(|((x, y), v)| (x, y - 3.0, v, band)));
+            }
+        }
+        for (x, y, v, room) in at {
+            let t = brief(v, mc, mf, 1);
+            // Yang tidak muat tidak ditulis.
+            if w11(&t) <= room + 8.0 {
+                g.text(&t, x.min(w - right - w11(&t) / 2.0).max(left + w11(&t) / 2.0), y - 5.0, 600, 11.0, INK, Side::Middle);
+            }
+        }
     }
     write_tags(&mut g, &xt, |i| if xt.edge { left + i as f64 * band } else { xs[i] }, cap_room + ih + 15.0, w);
     s.place(g, 0.0, top);

@@ -200,12 +200,13 @@ impl Plan {
     }
 }
 /// Rupa isi satu sel: tulisan, tebal, warna, latar, dan panah di depannya.
-struct Face {
-    text: String,
-    weight: u16,
-    ink: AdaptiveColor,
-    bg: Option<AdaptiveColor>,
-    sign: &'static str,
+#[derive(Clone)]
+pub struct Face {
+    pub text: String,
+    pub weight: u16,
+    pub ink: AdaptiveColor,
+    pub bg: Option<AdaptiveColor>,
+    pub sign: &'static str,
 }
 fn face(c: &Chart, i: usize, v: &Value, rules: &[Value]) -> Face {
     let col = &c.res.cols[i];
@@ -598,6 +599,31 @@ fn write(g: &mut Sketch, f: &Face, (x, w): (f64, f64), (y, h): (f64, f64), size:
 }
 fn plain(text: &str, weight: u16, ink: AdaptiveColor) -> Face {
     Face { text: text.into(), weight, ink, bg: None, sign: "" }
+}
+
+/// Isi tabel tanpa letaknya, untuk slide. Lebar kolomnya untuk tulisan berukuran 13.
+pub struct Grid {
+    pub titles: Vec<String>,
+    pub size: Vec<f64>,
+    pub right: Vec<bool>,
+    pub rows: Vec<Vec<Face>>,
+    pub foot: Vec<String>,
+    /// Banyaknya baris sebenarnya.
+    pub all: usize,
+}
+/// most: baris paling banyak yang perlu dibaca.
+pub fn grid(c: &Rc<Chart>, most: usize) -> Grid {
+    if c.opts.kind == "pivot" && !c.res.rows.is_empty() {
+        let t = Weave::new(c, 0.0);
+        let rows = (0..t.n.min(most)).map(|r| (0..t.titles.len()).map(|k| {
+            let (bg, ink) = t.wash(r, k);
+            Face { text: t.texts[k][r].clone(), weight: t.weight(k), ink, bg, sign: "" }
+        }).collect()).collect();
+        return Grid { right: (0..t.titles.len()).map(|k| k >= t.side).collect(), all: t.x.lines.len(), rows, titles: t.titles, size: t.size, foot: t.foot };
+    }
+    let Plan { vis, titles, rules, size, right } = Plan::new(c, 0.0);
+    let rows = c.res.rows.iter().take(most).map(|r| vis.iter().zip(&rules).map(|(&i, rules)| face(c, i, &r[i], rules)).collect()).collect();
+    Grid { titles, size, right, rows, foot: Vec::new(), all: c.res.rows.len() }
 }
 
 /// Bagian tabel yang sedang tampil, sebagai gambar. card: di dalam kartu, jadi garisnya sampai ke tepi kartunya.
