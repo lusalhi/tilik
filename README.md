@@ -240,6 +240,8 @@ bash tools/kemas/bangun.sh
 
 The results go to `dist/`. To build only one, add `windows`, `linux` or `macos` to the command.
 
+To release a new version, raise the number in the three `Cargo.toml` files and write its notes in `CHANGES.md`. Then start the **Release** workflow in the Actions tab with **Publish** on. It builds all three packages, tries the Windows and Linux ones, and publishes them.
+
 </details>
 
 ## Contributing

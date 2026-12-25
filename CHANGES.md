@@ -1,0 +1,40 @@
+# Changes
+
+The notes of each release. `tools/kemas/catatan.py` adds the download table and the checksums.
+
+## 0.6.0
+
+**Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik opens in its own window and needs no account.
+
+**This is the last version you need to download by hand on Windows and Linux.** From now on, Tilik gets new versions by itself.
+
+**This is a pre-release.** The Windows package is started and updated by an automated test on Windows, and its window has been used on a real Windows computer. The Linux version was opened and tested. On macOS, automated tests pass, but nobody has tried the app itself on a Mac yet. The **Restart to update** button has not been pressed by hand in the Windows window. Please open an issue if something does not work.
+
+### Update from 0.5.0
+
+Close Tilik, then put the new program in place of the old one. Your data stays where it is. Copy the data folder first, so that you can go back if something goes wrong. **Settings** shows where the folder is.
+
+### New in 0.6.0
+
+**Updates**
+- Tilik gets new versions from GitHub in the background and shows **Restart to update**. On macOS it only tells you.
+- For computers without internet access, choose a folder instead, on the computer or on your network. You can also turn updates off. All of this is in **Settings > Updates**.
+- If a new version can't start, Tilik puts back the old one, along with your questions, dashboards and settings.
+
+**A new interface**
+- The interface is now written in Rust with [nsh](https://github.com/longbridge/nsh). On Windows, Tilik draws its own window and no longer needs WebView2.
+- Tilik still opens in your browser if you prefer, with `--browser`.
+
+**Dashboards**
+- Split a dashboard into tabs, open another dashboard by clicking a card, and let one filter narrow the choices of another.
+- A dashboard shows its last results right away, then updates them.
+- Version history: look at earlier versions of a question or dashboard, and go back to one.
+
+**Questions and charts**
+- Compare a result with an earlier period, with the change in percent.
+- New charts: **Waterfall** and **Box plot**. Charts can show trend lines, and table cells can be colored by rules.
+- Build on a saved question, also inside SQL.
+
+**Your files**
+- Keep a copy of a question on this computer, and join it with your own files or with another database.
+- **Update from file** reads a changed file again, and **Import from folder** combines many files into one table.
