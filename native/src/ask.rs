@@ -77,6 +77,8 @@ pub struct Desk {
     /// Pertanyaan yang diminta jadi garis target, dan jawaban terakhirnya.
     want: Memo<Option<Value>>,
     pub target: Signal<Option<(Value, Rc<Target>)>>,
+    /// Permintaan target yang terakhir. Jawaban dari permintaan sebelumnya diabaikan.
+    asks: Signal<u32>,
     fail: Signal<Option<Fail>>,
     pub busy: Signal<bool>,
     turn: Signal<u32>,
@@ -148,7 +150,7 @@ impl Desk {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let d = Desk {
             sh, ask, viz, vars, hand, pen: component_ref(), used: signal(Rc::default()), book, groups, card, old, changed,
-            past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), want: computed(move || viz.with(wanted)), target: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
+            past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), want: computed(move || viz.with(wanted)), target: signal_with(None, SignalEquals::Never), asks: signal(0), fail: signal(None), busy: signal(false), turn: signal(0),
             wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), side: signal(SIDE.get() && !untracked(slim)), cross: signal(CROSS.get()), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
         };
         spawn(sh.read_copies());
@@ -202,6 +204,10 @@ impl Desk {
         cleanup(move || wire.borrow().cut());
         effect(move || {
             let want = d.want.get();
+            // Target yang dibuang tidak disimpan, supaya angkanya dibaca lagi kalau dipasang lagi.
+            if want.is_none() && d.target.with_untracked(|t| t.is_some()) {
+                d.target.set(None);
+            }
             if want.is_some() && d.target.with_untracked(|t| t.as_ref().map(|t| &t.0) != want.as_ref()) {
                 d.aim();
             }
@@ -488,7 +494,8 @@ impl Desk {
         self.wire.with_untracked(|w| w.borrow().cut());
         let wire = Wire::default();
         // Pertanyaan yang sama dijalankan lagi untuk mengambil angka terbaru, jadi targetnya ikut dibaca lagi.
-        if self.ran.with_untracked(|r| *r == a) {
+        // SQL hanya jalan kalau diminta, jadi targetnya selalu ikut.
+        if self.ran.with_untracked(|r| *r == a || !r.is_null() && self.hand.get_untracked()) {
             self.aim();
         }
         batch(|| {
@@ -522,10 +529,11 @@ impl Desk {
     }
     /// Baca angka untuk garis target dari pertanyaannya.
     fn aim(&self) {
-        let (d, Some(want)) = (*self, self.want.get_untracked()) else { return };
+        let (d, n, Some(want)) = (*self, self.asks.get_untracked() + 1, self.want.get_untracked()) else { return };
+        d.asks.set(n);
         self.work(async move {
             let got = post::<Target>("/api/goal", want.clone()).await.unwrap_or_else(|e| Target { error: Some(e.message), ..Target::default() });
-            if d.want.with_untracked(|w| w.as_ref() == Some(&want)) {
+            if d.asks.get_untracked() == n && d.want.with_untracked(|w| w.as_ref() == Some(&want)) {
                 d.target.set(Some((want, Rc::new(got))));
             }
         });

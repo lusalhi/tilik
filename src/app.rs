@@ -235,7 +235,7 @@ impl App {
         t.many = got.truncated || got.rows.len() > 1;
         t.cols = got.cols.iter().filter(|c| fit(c)).map(|c| (c.name.clone(), c.label.clone())).collect();
         let at = match &g.col {
-            Some(n) => got.cols.iter().position(|c| c.name == *n && c.ty.is_number()).ok_or_else(|| Fail::new("The chosen column is no longer in this question."))?,
+            Some(n) => got.cols.iter().position(|c| c.name == *n && fit(c)).ok_or_else(|| Fail::new("The chosen column is no longer in this question."))?,
             None => got.cols.iter().position(|c| fit(c) && c.role == "metric").or_else(|| got.cols.iter().position(fit)).ok_or_else(|| Fail::new("This question has no number to use."))?,
         };
         t.col = Some(got.cols[at].name.clone());

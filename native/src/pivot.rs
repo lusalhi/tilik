@@ -1,7 +1,7 @@
 //! Meringkas dengan menggeser kolom: kolom ditarik ke baris, kolom, nilai, atau filter.
 use crate::ask::Desk;
 use crate::drill::same_ref;
-use crate::hunt::{Entry, Line, Section, sift};
+use crate::hunt::{Entry, Line, Section, sift, tap};
 use crate::look::*;
 use crate::over::{Row, item};
 use crate::query::list;
@@ -43,7 +43,10 @@ impl Lay {
     pub fn of(q: &Value, viz: &Value, named: Option<usize>) -> Lay {
         let n = list(q, "groups").len();
         let (rows, cols) = match viz["across"].as_u64() {
-            Some(k) => (0..n).partition(|i| *i + (k as usize) < n),
+            Some(k) => {
+                let left = (n as u64).saturating_sub(k);
+                (0..n).partition(|i| (*i as u64) < left)
+            }
             None if n < 2 => ((0..n).collect(), Vec::new()),
             None => {
                 let one = named.filter(|i| *i < n).unwrap_or(n - 1);
@@ -261,7 +264,7 @@ fn zone(d: Desk, (z, sign, title, hold): (Zone, &'static str, &'static str, &'st
         let line = move |at: usize, right: bool| view().absolute().top(p(0.0)).bottom(p(0.0)).w(p(2.0)).rounded(p(1.0)).bg(ACTION).pointer_events(PointerEvents::None)
             .map(|v| if right { v.right(p(-4.0)) } else { v.left(p(-4.0)) }).opacity(move || if mark.get() == Some((z, at)) { 1.0f32 } else { 0.0 });
         view().max_w(relative(1.0)).cursor(Cursor::Grab)
-            .child(chip_of(d, z, i, name.clone()))
+            .child(chip_of(d, z, i, k, name.clone()))
             .drag_value(DragValue::new(Load::Piece(z, k))).drag_preview(ghost("", &name))
             // Filter tidak punya urutan, jadi yang menerima tetap tempatnya.
             .when(z != Zone::Filters, |v| v.can_drop(accept(d, z)).on_drag_over(move |e: &DragEvent| mark.set(Some((z, side(e))))).on_drag_leave(move |_: &DragEvent| mark.set(None)).on_drop(move |e: &DragEvent| land(e, side(e)))
@@ -276,18 +279,34 @@ fn zone(d: Desk, (z, sign, title, hold): (Zone, &'static str, &'static str, &'st
             view().flex_row().flex_wrap().gap(p(6.0)).children(pieces)
         })
 }
-fn chip_of(d: Desk, z: Zone, i: usize, name: String) -> View {
+/// k: urutannya di tempat itu, i: nomornya di pertanyaannya.
+fn chip_of(d: Desk, z: Zone, i: usize, k: usize, name: String) -> View {
+    let moved = move |v: View| view().child(v).children(moves(d, z, k));
     match z {
         Zone::Vals => {
             let w = if list(&d.query(), "aggs").get(i).is_some_and(|a| a["fn"] == "expr") { 420.0 } else { 320.0 };
-            crate::recipe::chip(d, name, w, move || old_agg(d, i), move || d.cut("aggs", i))
+            crate::recipe::chip(d, name, w, move || moved(old_agg(d, i)), move || d.cut("aggs", i))
         }
         Zone::Filters => {
             let w = if list(&d.query(), "filters").get(i).is_some_and(|f| f["expr"].is_string()) { 420.0 } else { 320.0 };
             crate::recipe::chip(d, name, w, move || old_filter(d, i), move || d.cut("filters", i))
         }
-        _ => crate::recipe::chip(d, name, 260.0, move || group_edit(d, i), move || d.cut("groups", i)),
+        _ => crate::recipe::chip(d, name, 260.0, move || moved(group_edit(d, i)), move || d.cut("groups", i)),
     }
+}
+/// Pengganti menggeser untuk papan tombol dan layar sentuh.
+fn ways(q: &Value, lay: &Lay, z: Zone, k: usize) -> Vec<(&'static str, &'static str, Zone, usize)> {
+    let n = if z == Zone::Vals { list(q, "aggs").len() } else { lay.at(z).len() };
+    let near = [(k > 0).then(|| ("arrowUp", "Move earlier", z, k - 1)), (k + 1 < n).then_some(("arrowDown", "Move later", z, k + 2))];
+    let far = [("rows", "Move to rows", Zone::Rows), ("columns", "Move to columns", Zone::Cols), ("sigma", "Move to values", Zone::Vals)];
+    near.into_iter().flatten().chain(far.into_iter().filter(|t| t.2 != z && takes(q, &Load::Piece(z, k), t.2)).map(|(sign, name, to)| (sign, name, to, usize::MAX))).collect()
+}
+fn moves(d: Desk, z: Zone, k: usize) -> Option<View> {
+    let l = ways(&d.query(), &d.lay(), z, k);
+    (!l.is_empty()).then(|| view().p(p(5.0)).flex_none().border_t(p(1.0)).border_t_color(LINE2).children(l.into_iter().map(|(sign, name, to, at)| tap(sign, name, None, move || {
+        d.sh.shut();
+        d.place(&Load::Piece(z, k), to, at);
+    }))))
 }
 
 /// Daftar kolom yang bisa digeser. Yang dilepas di sini dikeluarkan dari ringkasannya.
@@ -343,7 +362,8 @@ fn source(d: Desk, sign: &'static str, name: String, c: Option<Pick>, used: Memo
     });
     let me = element_ref();
     let by = me.clone();
-    row().element_ref(&me).h(p(30.0)).px(p(10.0)).gap(p(9.0)).rounded(p(8.0)).flex_none().cursor(Cursor::Grab).soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone())
+    row().element_ref(&me).h(p(30.0)).px(p(10.0)).gap(p(9.0)).rounded(p(8.0)).flex_none().cursor(Cursor::Grab).soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button)
+        .label({ let name = name.clone(); move || if on.get() { format!("Add {name}, already used") } else { format!("Add {name}") } })
         .drag_value(DragValue::new(what)).drag_preview(ghost(sign, &name))
         .on_press(move || {
             // Untuk yang memakai papan tombol atau layar sentuh.
@@ -406,6 +426,19 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_can_be_moved_without_dragging() {
+        let q = json!({ "groups": [{ "col": { "field": 1 } }, { "col": { "field": 2 } }, { "col": { "field": 5 } }], "aggs": [{ "fn": "count" }, { "fn": "sum", "col": { "field": 3 } }] });
+        let lay = Lay::of(&q, &json!({ "across": 1 }), None);
+        let of = |z, k| ways(&q, &lay, z, k).into_iter().map(|w| (w.1, put(&q, &lay, &Load::Piece(z, k), w.2, w.3, &cols()).map(|(q, n)| (ids(&q), n)).unwrap())).collect::<Vec<_>>();
+        assert_eq!(of(Zone::Rows, 0), [("Move later", (vec![2, 1, 5], 1)), ("Move to columns", (vec![2, 5, 1], 2)), ("Move to values", (vec![2, 5], 1))]);
+        assert_eq!(of(Zone::Cols, 0), [("Move to rows", (vec![1, 2, 5], 0)), ("Move to values", (vec![1, 2], 0))]);
+        // Banyaknya baris bukan kolom, jadi tetap di nilai.
+        assert_eq!(ways(&q, &lay, Zone::Vals, 0).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move later"]);
+        assert_eq!(ways(&q, &lay, Zone::Vals, 1).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move earlier", "Move to rows", "Move to columns"]);
+        assert!(ways(&q, &lay, Zone::Filters, 0).is_empty());
+    }
+
+    #[test]
     fn moving_a_piece_keeps_its_settings_and_what_points_at_it() {
         let q = json!({ "groups": [{ "col": { "field": 1 } }, { "col": { "field": 2 }, "bucket": "year" }], "aggs": [{ "fn": "count" }, { "fn": "sum", "col": { "field": 3 } }],
             "sort": [{ "group": 1 }, { "agg": 1, "desc": true }], "having": [{ "agg": 1, "op": ">", "args": [5] }] });
@@ -442,6 +475,7 @@ mod tests {
         assert_eq!(of(json!({}), Some(0)), Lay { rows: vec![1, 2], cols: vec![0] });
         assert_eq!(of(json!({ "across": 2 }), Some(0)), Lay { rows: vec![0], cols: vec![1, 2] });
         assert_eq!(of(json!({ "across": 9 }), None).cols.len(), 3);
+        assert_eq!(of(json!({ "across": u64::MAX }), None).cols.len(), 3);
         assert_eq!(Lay::of(&g(&[1]), &json!({}), None).rows, [0]);
     }
 }

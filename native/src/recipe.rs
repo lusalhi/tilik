@@ -632,7 +632,8 @@ pub fn recipe(d: Desk, card: Option<i64>) -> View {
         let made = each("groups", &|i, g| chip(d, group_label(g, &all), 260.0, move || group_edit(d, i), move || d.cut("groups", i)));
         out = out.child(step("group", "Group", with(made, add(d, "Group", 320.0, move || columns(&d.columns(), |_| true, move |_, c| {
             let (mut q, Some(b)) = (d.query(), d.book()) else { return };
-            if d.viz.with_untracked(|v| v["across"].is_u64()) {
+            // Grafik yang dulunya tabel silang masih menyimpan susunannya, tapi tetap jadi grafik.
+            if d.viz.with_untracked(|v| v["type"] == "pivot" && v["across"].is_u64()) {
                 d.sh.shut();
                 return d.place(&Load::Field(c.r.clone()), Zone::Rows, usize::MAX);
             }

@@ -280,7 +280,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
             let line = row().flex_grow(1.0).flex_shrink(1.0).min_w(p(0.0)).gap(p(if kpi { 6.0 } else { 7.0 })).when_some(w, |v, w| v.max_w(p(w)));
             let about = |v: View| v.when(!info.is_empty(), |v| v.child(view().text_color(INK3).tooltip(hint(&info)).child(icon("info", 14.0))))
                 .when(!missed.is_empty(), |v| v.child(view().text_color(WARN).tooltip(hint(&format!("Not affected by: {missed}"))).child(icon("eyeOff", 14.0))))
-                .when(!aim.is_empty(), |v| v.child(view().text_color(WARN).tooltip(hint(&format!("No goal: {aim}"))).child(icon("target", 14.0))));
+                .when(!aim.is_empty(), |v| v.child(view().accessible(true).label(format!("No goal: {aim}")).text_color(WARN).tooltip(hint(&format!("No goal: {aim}"))).child(icon("target", 14.0))));
             if edit {
                 let me = element_ref();
                 let pen = tool("Title and click", 28.0, icon("pencil", 14.0)).element_ref(&me).on_press(move || title_panel(b, k, &me));

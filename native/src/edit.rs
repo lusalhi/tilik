@@ -127,7 +127,7 @@ pub fn saved(sh: Shell, but: Option<i64>, foot: Option<View>, go: impl Fn(i64) +
             go(id);
         }) }
     }).collect::<Vec<_>>();
-    let none = if items.is_empty() { "No saved questions yet." } else { "No matching questions." };
+    let none = if !lib.iter().any(|x| x.kind == "card" && x.trashed_at.is_none()) { "No saved questions yet." } else { "No matching questions." };
     hunt(vec![Section { title: String::new(), sub: String::new(), items }], "Search saved questions", none, 340.0, foot)
 }
 
