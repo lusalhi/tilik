@@ -71,6 +71,21 @@ pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
 pub async fn choose_file() -> Result<Option<Handed>, String> {
     Ok(pick_files(FilePickRequest::new(false, 1).max_size(MOST as u64).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
 }
+pub async fn choose(name: &'static str, types: &'static [&'static str]) -> Result<Option<Handed>, String> {
+    Ok(pick_files(FilePickRequest::new(false, 1).max_size(PLAIN as u64).filter(FileFilter::new(name, types.iter().copied()))).await.into_iter().next())
+}
+/// Berkas yang dikirim apa adanya, seperti gambar, paling besar 50 MB.
+const PLAIN: usize = 50 << 20;
+pub fn file_name(file: &Handed) -> String {
+    file.name.to_string()
+}
+/// Kirim isi sebuah berkas apa adanya.
+pub async fn send_file<T: DeserializeOwned + Send + 'static>(path: String, file: Handed) -> Result<T, Fail> {
+    if file.status != PickedStatus::Read || file.data.bytes().len() > PLAIN {
+        return Err(Fail { message: "This file can't be opened, or it is larger than 50 MB.".into(), detail: None, code: 0 });
+    }
+    reach("POST", path, "application/octet-stream", file.data.bytes().to_vec(), None).await
+}
 pub async fn upload(file: Handed) -> Result<Plan, Fail> {
     if file.status != PickedStatus::Read || file.data.bytes().len() > MOST {
         return Err(Fail { message: "This file can't be opened, or it is larger than 300 MB.".into(), detail: None, code: 0 });

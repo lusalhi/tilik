@@ -68,6 +68,11 @@ const does = {
   },
   again() { if (back) history.go(back); },
   reload() { save(); location.reload(); },
+  /** Presentasi memenuhi layar. Tidak semua browser mengizinkannya, dan tanpa itu presentasinya memenuhi halaman ini saja. */
+  full(on) {
+    const p = on ? document.documentElement.requestFullscreen?.() : document.fullscreenElement && document.exitFullscreen();
+    p?.catch(() => {});
+  },
 };
 
 addEventListener("popstate", () => {

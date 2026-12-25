@@ -31,6 +31,12 @@ pub enum Page {
     /// Dashboard baru yang belum disimpan.
     NewBoard,
     Summary(i64),
+    /// Presentasi yang tersimpan.
+    Slides(i64),
+    /// Presentasi baru. Isinya dashboard yang langsung dijadikan slide.
+    NewSlides(Option<i64>),
+    /// Template slide buatan sendiri. Kosong: yang baru.
+    Template(Option<i64>),
     /// Pertanyaan: nomornya kalau sudah tersimpan, dan isi yang belum disimpan. Halamannya terus memperbarui catatan ini,
     /// jadi tombol kembali membukanya persis seperti saat ditinggalkan.
     Ask(Draft),
@@ -139,6 +145,9 @@ impl Shell {
             },
             Page::Folder(Some(id)) => named("folder", *id),
             Page::NewBoard => Some("New dashboard".into()),
+            Page::Slides(id) => named("deck", *id),
+            Page::NewSlides(_) => Some("New slides".into()),
+            Page::Template(_) => Some("Slide template".into()),
             Page::Folder(None) => Some("Collection".into()),
             Page::Trash => Some("Trash".into()),
             Page::Settings => Some("Settings".into()),
@@ -332,7 +341,7 @@ fn bar(sh: Shell) -> View {
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
     let fresh = move |e: &PressEvent| {
-        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard)), Row::Line, item("folderPlus", "Folder", move || sh.name_folder(None, None)), item("upload", "Upload file", move || crate::upload::pick(sh))]);
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard)), item("layers", "Slides", move || sh.go(Page::NewSlides(None))), Row::Line, item("folderPlus", "Folder", move || sh.name_folder(None, None)), item("upload", "Upload file", move || crate::upload::pick(sh))]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .when(framed(), |v| v.child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1))))
@@ -387,6 +396,9 @@ fn page(sh: Shell) -> impl IntoElement {
                 Page::Settings => settings(sh),
                 Page::Ask(draft) => ask(sh, draft),
                 Page::NewBoard => new_board(sh),
+                Page::Slides(id) => crate::reel::slides(sh, id),
+                Page::NewSlides(board) => crate::begin::begin(sh, board),
+                Page::Template(id) => crate::reel::template(sh, id),
                 Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
             }.enter(RISE))),
         }))

@@ -112,7 +112,7 @@ fn parts(name: &str) -> (&'static str, Vec<El>) {
     match name {
         "Cover" => ("p", vec![
             on("onp", big(ph(48.0, 104.0, 350.0, 150.0, 72.0, "Write a title"))),
-            on("onp", bold(600, ph(48.0, 276.0, 330.0, 32.0, 22.0, "Team or branches"))),
+            on("onp", bold(600, ph(48.0, 276.0, 330.0, 88.0, 22.0, "Team or branches"))),
             deco(420.0, 0.0, 540.0, "cover"),
         ]),
         "Section" => ("s", vec![

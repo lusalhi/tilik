@@ -81,6 +81,24 @@ pub type Handed = std::path::PathBuf;
 pub async fn choose_file() -> Result<Option<Handed>, String> {
     file_dialog().title("Choose a file").filter(FileFilter::new("Tables", crate::upload::TYPES)).open_file().await
 }
+pub async fn choose(name: &'static str, types: &'static [&'static str]) -> Result<Option<Handed>, String> {
+    file_dialog().title("Choose a file").filter(FileFilter::new(name, types.iter().copied())).open_file().await
+}
+pub fn file_name(file: &Handed) -> String {
+    file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+/// Kirim isi sebuah berkas apa adanya, seperti gambar, paling besar 50 MB.
+pub async fn send_file<T: DeserializeOwned + Send + 'static>(path: String, file: Handed) -> Result<T, Fail> {
+    away(move || {
+        let bad = |e: std::io::Error| Fail::new("This file can't be opened.", e);
+        let open = std::fs::File::open(&file).map_err(bad)?;
+        let info = open.metadata().map_err(bad)?;
+        if !info.is_file() || info.len() > 50 << 20 {
+            return Err(Fail { message: "This file can't be opened, or it is larger than 50 MB.".into(), detail: None, code: 0 });
+        }
+        speak("POST", &path, "application/octet-stream", info.len(), &mut open.take(info.len()), None)
+    }).await
+}
 /// Berkas pertama yang dijatuhkan ke jendela.
 pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
     e.uris.first().and_then(|u| local(u))

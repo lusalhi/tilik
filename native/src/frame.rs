@@ -73,6 +73,14 @@ pub fn updating(_: Option<i64>) {}
 pub fn veil(_: crate::app::Shell) -> AnyElement {
     dynamic(|| None::<View>)
 }
+/// Penuhi layar, atau kembali seperti semula.
+pub fn fill(on: bool) {
+    let me = nsh_core::element::desktop::current_window();
+    let full = untracked(|| me.state()).is_some_and(|s| s.mode == WindowMode::FullScreen);
+    if full != on {
+        me.set_mode(if on { WindowMode::FullScreen } else { WindowMode::Normal });
+    }
+}
 /// Tilik tampil di jendelanya sendiri, bukan di tab browser.
 pub fn framed() -> bool {
     true

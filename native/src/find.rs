@@ -24,7 +24,7 @@ struct Found {
     icon: &'static str,
     goal: Goal,
 }
-const PAGES: [(&str, &str, &str); 7] = [("New question", "/ask", "plus"), ("New SQL", "/sql", "sql"), ("New dashboard", "/dashboard/new", "board"), ("Data", "/data", "database"), ("Collection", "/collection", "folder"), ("Trash", "/trash", "trash"), ("Settings", "/settings", "settings")];
+const PAGES: [(&str, &str, &str); 8] = [("New question", "/ask", "plus"), ("New SQL", "/sql", "sql"), ("New dashboard", "/dashboard/new", "board"), ("New slides", "/slides/new", "layers"), ("Data", "/data", "database"), ("Collection", "/collection", "folder"), ("Trash", "/trash", "trash"), ("Settings", "/settings", "settings")];
 /// Baris yang muat ditampilkan tanpa digulir.
 const TALL: f64 = 33.0;
 const HEAD: f64 = 31.0;
@@ -52,11 +52,12 @@ fn library(sh: Shell) -> Vec<Found> {
             goal: match kind {
                 "board" => Goal::Here(Page::Board(x.id, Rc::default())),
                 "card" => Goal::Here(Page::card(x.id)),
+                "deck" => Goal::Here(Page::Slides(x.id)),
                 _ => Goal::Here(Page::Folder(Some(x.id))),
             },
         }).collect::<Vec<_>>()
     };
-    [of("board", "Dashboards"), of("card", "Questions"), of("folder", "Folders")].concat()
+    [of("board", "Dashboards"), of("deck", "Slides"), of("card", "Questions"), of("folder", "Folders")].concat()
 }
 
 pub fn finder(sh: Shell, open: Signal<bool>) -> AnyElement {

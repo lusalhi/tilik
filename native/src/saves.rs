@@ -61,7 +61,7 @@ pub fn save_form(sh: Shell, title: &'static str, m: Meta, save: impl Fn(Value, O
 
 // Riwayat versi
 
-const PARTS: [(&str, &str); 15] = [("name", "name"), ("description", "description"), ("data", "data"), ("formulas", "formulas"), ("filters", "filters"), ("summary", "summary"), ("sorting", "sorting"), ("sql", "SQL"), ("variables", "variables"), ("display", "display"), ("clicks", "click actions"), ("titles", "card titles"), ("tabs", "tabs"), ("layout", "layout"), ("text", "text")];
+const PARTS: [(&str, &str); 20] = [("name", "name"), ("description", "description"), ("data", "data"), ("formulas", "formulas"), ("filters", "filters"), ("summary", "summary"), ("sorting", "sorting"), ("sql", "SQL"), ("variables", "variables"), ("display", "display"), ("clicks", "click actions"), ("titles", "card titles"), ("tabs", "tabs"), ("layout", "layout"), ("text", "text"), ("template", "template"), ("slides", "slides"), ("order", "slide order"), ("content", "what is on the slides"), ("notes", "notes")];
 fn listed(l: &[String]) -> String {
     match l {
         [] => String::new(),

@@ -169,7 +169,7 @@ fn slight(t: &Tile) -> Tile {
 fn defaults(params: &[Value]) -> Picked {
     params.iter().filter(|p| filled(&p["default"])).map(|p| (p["id"].as_str().unwrap_or_default().to_string(), p["default"].clone())).collect()
 }
-fn lay(m: &mut Picked, id: &str, v: &Value) {
+pub fn lay(m: &mut Picked, id: &str, v: &Value) {
     if filled(v) { _ = m.insert(id.into(), v.clone()) } else { _ = m.remove(id) }
 }
 
@@ -978,7 +978,7 @@ fn chip(b: Bench, x: Value, edit: bool) -> View {
     shown.when(edit, |v| v.child(tool("Edit filter", 26.0, icon("sliders", 13.0)).mr(p(3.0)).on_press(move || gear(b, id.clone()))))
 }
 /// Isi sebuah saringan dalam beberapa kata.
-fn told(v: &Value, numeric: bool) -> String {
+pub fn told(v: &Value, numeric: bool) -> String {
     match v.as_str() {
         Some(u) => UNITS.iter().find(|x| x.0 == u).map_or(u.into(), |x| x.1.to_lowercase()),
         None => cond_text(v["op"].as_str().unwrap_or_default(), v["args"].as_array().map_or(&[], Vec::as_slice), numeric),

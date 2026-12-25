@@ -269,6 +269,10 @@ enum WindowIn {
     Zoom {
         step: Step,
     },
+    /// Penuhi layar selama presentasi.
+    Full {
+        on: bool,
+    },
     /// Buka halaman ini di browser.
     Browser,
 }
@@ -283,6 +287,9 @@ async fn window(State(a): Ax, headers: HeaderMap, Json(x): Json<WindowIn>) -> Ou
         WindowIn::Hold => w.answer(false),
         WindowIn::Zoom { step } => {
             w.send(Cmd::Zoom(step));
+        }
+        WindowIn::Full { on } => {
+            w.send(Cmd::Full(on));
         }
         WindowIn::Browser => {
             // Alamatnya sudah diperiksa di `guard`, jadi pasti Tilik sendiri.

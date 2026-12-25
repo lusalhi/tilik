@@ -18,6 +18,11 @@ pub fn path_of(page: &Page, stay: &Stay) -> String {
         Page::Home => "/".into(),
         Page::Board(id, _) => format!("/dashboard/{id}{}", kept()),
         Page::NewBoard => "/dashboard/new".into(),
+        Page::Slides(id) => format!("/slides/{id}"),
+        Page::NewSlides(None) => "/slides/new".into(),
+        Page::NewSlides(Some(board)) => format!("/slides/new?dashboard={board}"),
+        Page::Template(None) => "/slides/template/new".into(),
+        Page::Template(Some(id)) => format!("/slides/template/{id}"),
         Page::Summary(id) => format!("/summary/{id}{}", kept()),
         Page::Folder(None) => "/collection".into(),
         Page::Folder(Some(id)) => format!("/collection/{id}"),
@@ -59,6 +64,10 @@ pub fn page_of(path: &str) -> Option<(Page, Stay)> {
         ["dashboard", "new"] => Page::NewBoard,
         ["dashboard", n] => Page::Board(id(n)?, Rc::default()),
         ["summary", n] => Page::Summary(id(n)?),
+        ["slides", "new"] => Page::NewSlides(query.iter().find(|(k, _)| k == "dashboard").and_then(|(_, v)| id(v))),
+        ["slides", "template", "new"] => Page::Template(None),
+        ["slides", "template", n] => Page::Template(Some(id(n)?)),
+        ["slides", n] => Page::Slides(id(n)?),
         ["sql"] => Page::sql(query.iter().find(|(k, _)| k == "db").and_then(|(_, v)| id(v))),
         ["ask"] => Page::query(Value::Null, Value::Null),
         ["ask", n] => {
@@ -118,11 +127,11 @@ mod tests {
 
     #[test]
     fn every_page_comes_back_from_its_address() {
-        for p in ["/", "/data", "/data/3", "/table/12", "/collection", "/collection/4", "/trash", "/settings", "/dashboard/new", "/dashboard/3", "/summary/9", "/sql", "/sql?db=2", "/ask", "/ask/7", "/dashboard/3?a1=%5B%22Bandung%20%26%20co%22%5D&_tab=t2"] {
+        for p in ["/", "/data", "/data/3", "/table/12", "/collection", "/collection/4", "/trash", "/settings", "/dashboard/new", "/dashboard/3", "/summary/9", "/slides/new", "/slides/new?dashboard=3", "/slides/4", "/slides/template/new", "/slides/template/2", "/sql", "/sql?db=2", "/ask", "/ask/7", "/dashboard/3?a1=%5B%22Bandung%20%26%20co%22%5D&_tab=t2"] {
             let (page, stay) = page_of(p).unwrap();
             assert_eq!(path_of(&page, &Stay { turned: stay.tab.clone(), ..stay }), p);
         }
-        for p in ["/nowhere", "/data/x", "/ask/1/2", "/dashboard/"] {
+        for p in ["/nowhere", "/data/x", "/ask/1/2", "/dashboard/", "/slides", "/slides/x"] {
             assert!(page_of(p).is_none_or(|(p, _)| p == Page::Home), "{p}");
         }
     }

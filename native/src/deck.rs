@@ -485,6 +485,26 @@ pub fn resize(r: Rect, grip: Grip, by: (f64, f64), keep: bool) -> Rect {
     }
     (x.round(), y.round(), w.round(), h.round().max(1.0))
 }
+/// Ubah ukuran, dengan tepi yang ditarik menempel ke garis slide dan ke tepi elemen lain yang dekat.
+pub fn stretch(r: Rect, grip: Grip, by: (f64, f64), keep: bool, others: &[Rect], free: bool) -> (Rect, Vec<Guide>) {
+    let mut by = by;
+    let mut guides = Vec::new();
+    if !free {
+        let xs: Vec<f64> = [0.0, EDGE, W / 2.0, W - EDGE, W].into_iter().chain(others.iter().flat_map(|o| [o.0, o.0 + o.2])).collect();
+        let ys: Vec<f64> = [0.0, H / 2.0, H].into_iter().chain(others.iter().flat_map(|o| [o.1, o.1 + o.3])).collect();
+        let edge = |side: i8, at: f64, size: f64, by: f64| at + if side > 0 { size } else { 0.0 } + by;
+        if grip.0 != 0 && let Some((d, l)) = closest(edge(grip.0, r.0, r.2, by.0), 0.0, &xs) {
+            by.0 += d;
+            guides.push((true, l));
+        }
+        // Tinggi yang mengikuti lebarnya tidak ditempelkan sendiri.
+        if grip.1 != 0 && !(keep && grip.0 != 0) && let Some((d, l)) = closest(edge(grip.1, r.1, r.3, by.1), 0.0, &ys) {
+            by.1 += d;
+            guides.push((false, l));
+        }
+    }
+    (resize(r, grip, by, keep), guides)
+}
 /// Letak untuk salah satu dari sembilan titik. Yang kecil menempel lebih dekat ke tepi.
 pub fn nine(e: &El, col: i8, line: i8) -> (f64, f64) {
     let m = if e.w < 200.0 { 12.0 } else { EDGE };

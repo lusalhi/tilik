@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-const SHAPES: [(&str, &str, &str); 18] = [("table", "Table", "table"), ("number", "Number", "number"), ("trend", "Trend", "trend"), ("gauge", "Gauge", "gauge"), ("line", "Line", "line"), ("area", "Area", "area"), ("bar", "Bar", "bar"), ("combo", "Bar + line", "combo"), ("row", "Horizontal bar", "row"), ("share", "Composition", "stacked"), ("pie", "Pie", "pie"), ("waterfall", "Waterfall", "waterfall"), ("scatter", "Scatter", "scatter"), ("box", "Box plot", "spread"), ("funnel", "Funnel", "funnel"), ("flow", "Flow", "flow"), ("heat", "Heatmap", "heat"), ("pivot", "Pivot table", "pivot")];
+pub const SHAPES: [(&str, &str, &str); 18] = [("table", "Table", "table"), ("number", "Number", "number"), ("trend", "Trend", "trend"), ("gauge", "Gauge", "gauge"), ("line", "Line", "line"), ("area", "Area", "area"), ("bar", "Bar", "bar"), ("combo", "Bar + line", "combo"), ("row", "Horizontal bar", "row"), ("share", "Composition", "stacked"), ("pie", "Pie", "pie"), ("waterfall", "Waterfall", "waterfall"), ("scatter", "Scatter", "scatter"), ("box", "Box plot", "spread"), ("funnel", "Funnel", "funnel"), ("flow", "Flow", "flow"), ("heat", "Heatmap", "heat"), ("pivot", "Pivot table", "pivot")];
 const GLYPHS: [&str; 15] = ["trend", "money", "receipt", "bag", "users", "box", "store", "truck", "star", "heart", "percent", "target", "number", "clock", "calendar"];
 const HUES: [&str; 6] = ["Blue", "Orange", "Teal", "Yellow", "Plum", "Sky"];
 

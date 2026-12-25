@@ -61,6 +61,10 @@ impl Type {
         long(s, &self.family, self.weight) * self.size / 100.0
     }
 }
+/// Lebar sepotong tulisan.
+pub fn span_of(t: &Type, s: &str) -> f64 {
+    t.wide(s)
+}
 thread_local! { static WIDTHS: RefCell<HashMap<(String, u16), HashMap<String, f64>>> = RefCell::default(); }
 /// Lebar tulisan berukuran 100. Diingat, karena slide digambar ulang tiap kali ada yang digeser.
 fn long(s: &str, family: &str, weight: u16) -> f64 {
@@ -243,6 +247,13 @@ impl Skin {
             // Warna sorotan sama dengan warna deret kedua, jadi yang pertama terdaftar yang menang.
             map.push((plain(SERIES[i]), *c));
             map.push((plain(tint(SERIES[i])), blend(page, *c, 0.2)));
+        }
+        // Tanda naik dan turun memakai rona terangnya di latar yang gelap.
+        for c in [GOOD, DANGER, WARN] {
+            let night = plain(AdaptiveColor { light: c.dark, dark: c.dark });
+            if contrast(night, page) > contrast(plain(c), page) {
+                map.push((plain(c), night));
+            }
         }
         for i in 0..=40 {
             let at = i as f32 / 10.0;

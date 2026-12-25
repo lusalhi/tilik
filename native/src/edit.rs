@@ -376,7 +376,7 @@ fn map_row(i: usize, name: String, sub: String, on: impl Fn() -> bool + 'static,
 // Filter
 
 /// Nama menjadi pengenal yang belum dipakai filter lain.
-fn slug(name: &str, used: &[Value]) -> String {
+pub fn slug(name: &str, used: &[Value]) -> String {
     let words: Vec<String> = name.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
     let base = if words.is_empty() { "filter".to_string() } else { words.join("_") };
     let (mut id, mut n) = (base.clone(), 2);
@@ -418,7 +418,7 @@ fn new_param(b: Bench) -> View {
     view().child(dynamic(move || {
         if pick.get() {
             return b.books.with(|s| if s.is_empty() { loading().h(p(120.0)) } else {
-                let all = b.now.with_untracked(|n| shared_columns(&n.tiles, s));
+                let all = b.now.with_untracked(|n| shared_columns(n.tiles.iter().filter_map(|t| t.card.as_ref()), s));
                 columns(&all, |c| !c.is_time(), move |_, c| {
                     let ty = if c.is_num() && !c.means(&["category", "score"]) { "number" } else { "text" };
                     go(json!({ "name": c.label, "type": ty, "field": c.r["field"] }));
@@ -432,10 +432,10 @@ fn new_param(b: Bench) -> View {
             .child(one("clock", "Chart time unit", "day, month\u{2026}", Rc::new(move || go(json!({ "name": "Time unit", "type": "unit" })))))
     }))
 }
-/// Kolom dari semua tabel yang dipakai kartu di dashboard ini, masing-masing sekali.
-fn shared_columns(tiles: &[Tile], books: &crate::wire::Books) -> Vec<Group> {
+/// Kolom dari semua tabel yang dipakai kartu-kartu ini, masing-masing sekali.
+pub fn shared_columns<'a>(cards: impl Iterator<Item = &'a Card>, books: &crate::wire::Books) -> Vec<Group> {
     let mut out: Vec<(i64, Group)> = Vec::new();
-    for c in tiles.iter().filter_map(|t| t.card.as_ref()) {
+    for c in cards {
         let Some(s) = books.get(&crate::ask::db_of(&c.ask)) else { continue };
         let ids: Vec<i64> = match c.ask["native"]["vars"].as_object() {
             Some(vars) => vars.values().filter_map(|v| v["field"].as_i64()).collect(),

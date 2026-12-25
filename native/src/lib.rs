@@ -1,6 +1,7 @@
 //! Jendela Tilik yang digambar langsung oleh sistem, tanpa mesin web.
 mod app;
 mod ask;
+mod begin;
 mod board;
 mod cells;
 mod connect;
@@ -9,7 +10,10 @@ mod data;
 mod deck;
 mod display;
 mod drill;
+mod easel;
 mod edit;
+mod export;
+mod facts;
 mod files;
 mod filter;
 mod find;
@@ -25,13 +29,17 @@ mod hunt;
 mod kinds;
 mod kpi;
 mod look;
+mod maker;
 mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
 mod over;
+mod pane;
+mod picks;
 mod plot;
 mod query;
 mod recipe;
+mod reel;
 mod route;
 mod rows;
 mod rules;
@@ -39,6 +47,7 @@ mod saves;
 mod settings;
 mod shot;
 mod sketch;
+mod slides;
 mod soft;
 mod source;
 mod sql;
@@ -61,6 +70,8 @@ use nsh_platform_windows as platform;
 const SANS: &[u8] = include_bytes!("../assets/hanken-grotesk-latin.woff2");
 
 const MONO: &[u8] = include_bytes!("../assets/geist-mono-latin.woff2");
+/// Huruf judul slide, satu untuk tiap template.
+const HEADS: [&[u8]; 5] = [include_bytes!("../assets/familjen-grotesk-latin.woff2"), include_bytes!("../assets/young-serif-latin.woff2"), include_bytes!("../assets/archivo-black-latin.woff2"), include_bytes!("../assets/sora-latin.woff2"), include_bytes!("../assets/newsreader-latin.woff2")];
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Perintah dari mesin untuk jendela yang sedang terbuka.
@@ -84,8 +95,8 @@ pub use frame::start;
 pub fn page() -> nsh_core::element::Root {
     let mut can = nsh_core::access::Capabilities::all();
     // Pesan ke halamannya harus disebut satu per satu.
-    can.host = ["at", "turn", "busy", "stay", "again", "reload"].map(String::from).into();
-    nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO).capabilities(can)
+    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full"].map(String::from).into();
+    HEADS.iter().fold(nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f)).capabilities(can)
 }
 #[cfg(target_arch = "wasm32")]
 pub use data::connect;
@@ -95,6 +106,6 @@ pub use data::connect;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(port: u16, dir: Option<std::path::PathBuf>) -> Result<(), String> {
     data::connect(port);
-    let root = platform::Root::of::<app::App>().font(SANS).font(MONO);
+    let root = HEADS.iter().fold(platform::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f));
     frame::run(root, platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() })
 }

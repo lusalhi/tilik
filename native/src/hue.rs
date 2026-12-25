@@ -240,6 +240,21 @@ impl Over {
     }
 }
 
+/// Rona 0 sampai 360, lalu kepekatan dan terangnya 0 sampai 1.
+pub fn from_hsv(h: f64, s: f64, v: f64) -> Rgb {
+    let f = |n: f64| {
+        let k = (n + h / 60.0).rem_euclid(6.0);
+        ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+    };
+    [f(5.0), f(3.0), f(1.0)]
+}
+pub fn to_hsv(c: Rgb) -> (f64, f64, f64) {
+    let [r, g, b] = c.map(|v| v as f64 / 255.0);
+    let (top, low) = (r.max(g).max(b), r.min(g).min(b));
+    let d = top - low;
+    let h = if d == 0.0 { 0.0 } else if top == r { ((g - b) / d).rem_euclid(6.0) } else if top == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    (h * 60.0, if top == 0.0 { 0.0 } else { d / top }, top)
+}
 /// Bagian warna yang sedang dipilih: warna tunggal, atau salah satu ujung gradasi.
 pub fn ends(c: &str) -> (&str, Option<&str>) {
     c.split_once('>').map_or((c, None), |(a, b)| (a, Some(b)))
@@ -285,6 +300,15 @@ mod tests {
 
     fn nila() -> Theme {
         crate::kinds::theme("nila").unwrap()
+    }
+
+    #[test]
+    fn any_color_survives_the_picker() {
+        for c in [[0, 0, 0], [255; 3], [67, 85, 201], [203, 70, 33], [10, 200, 120], [250, 10, 200]] {
+            let (h, s, v) = to_hsv(c);
+            assert_eq!(from_hsv(h, s, v), c);
+        }
+        assert_eq!(from_hsv(120.0, 1.0, 1.0), [0, 255, 0]);
     }
 
     #[test]

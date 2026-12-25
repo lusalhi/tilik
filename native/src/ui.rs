@@ -259,6 +259,10 @@ fn spread(tip: &Tip) -> (f64, f64) {
     };
     ((long + 28.0).min(320.0).ceil(), 20.0 + title + ROW * tip.rows.len() as f64 + foot)
 }
+/// Satu lapis bayangan: turunnya, kaburnya, melebarnya, dan warnanya.
+pub fn shadow(y: f32, blur: f32, spread: f32, c: u32) -> BoxShadow {
+    BoxShadow { offset_x: px(0.0), offset_y: px(y), blur: px(blur), spread: px(spread), color: rgba(c).into(), inset: false }
+}
 /// Bayangan untuk yang melayang di atas halaman.
 pub fn float() -> Vec<BoxShadow> {
     let one = |y: f32, blur: f32, light: f32, night: f32| BoxShadow { offset_x: px(0.0), offset_y: px(y), blur: px(blur), spread: px(0.0), color: if dark() { Rgba { r: 0.0, g: 0.0, b: 0.0, a: night } } else { Rgba { a: light, ..rgb(0x17191c) } }.into(), inset: false };

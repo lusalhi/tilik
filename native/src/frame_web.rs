@@ -124,6 +124,10 @@ pub fn zoom(by: i32) {
 pub fn close() {
     tell(json!({ "do": "close" }));
 }
+/// Penuhi layar, atau kembali seperti semula.
+pub fn fill(on: bool) {
+    if framed() { tell(json!({ "do": "full", "on": on })) } else { host_post("full", json!(on)) }
+}
 
 /// Sambungkan alamat, riwayat, dan tombol tutup ke halamannya.
 pub fn obey(sh: Shell, _: WindowRef) {

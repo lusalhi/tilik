@@ -14,6 +14,7 @@ pub fn sign(x: &Item) -> &'static str {
     match (x.kind.as_str(), x.shape.as_deref().unwrap_or("table")) {
         ("folder", _) => "folder",
         ("board", _) => "board",
+        ("deck", _) => "layers",
         (_, "box") => "spread",
         (_, "share") => "stacked",
         (_, s) => ["table", "number", "trend", "gauge", "line", "area", "bar", "combo", "row", "pie", "waterfall", "scatter", "funnel", "flow", "heat", "pivot"].into_iter().find(|k| *k == s).unwrap_or("table"),
@@ -22,6 +23,7 @@ pub fn sign(x: &Item) -> &'static str {
 pub fn kind(x: &Item) -> &'static str {
     match x.kind.as_str() {
         "board" => "Dashboard",
+        "deck" => "Slides",
         "folder" => "Folder",
         _ => "Question",
     }
@@ -73,14 +75,14 @@ pub fn home(sh: Shell) -> View {
         let x = x.clone();
         move || sh.open(&x)
     };
-    let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
+    let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("layers", "Make slides", "For PowerPoint or PDF, with your latest numbers.", "/slides/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
     view().flex_1().child(scroll().flex_1().child(dynamic(move || {
         let w = (window().width.0 as f64 - 48.0).min(1032.0);
         // Kolomnya sebanyak yang muat, paling sempit 250.
         let cols = ((w + GAP) / (250.0 + GAP)).floor().max(1.0);
         let each = ((w - GAP * (cols - 1.0)) / cols).floor();
-        let four = if w >= 700.0 { 4.0 } else { 2.0 };
-        let start = ((w - 12.0 * (four - 1.0)) / four).floor();
+        let five = if w >= 900.0 { 5.0 } else if w >= 600.0 { 3.0 } else { 2.0 };
+        let start = ((w - 12.0 * (five - 1.0)) / five).floor();
         let lib = sh.library.get().unwrap_or_default();
         let making = sh.boot.with(|b| b.preparing);
         let live: Vec<&Item> = lib.iter().filter(|x| x.trashed_at.is_none()).collect();
@@ -100,6 +102,7 @@ pub fn home(sh: Shell) -> View {
                     "/upload" => crate::upload::pick(sh),
                     "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),
+                    "/slides/new" => sh.go(Page::NewSlides(None)),
                     _ => sh.go(Page::NewBoard),
                 })
                     .child(icon(mark, 20.0).text_color(INK2).mb(p(9.0)))
