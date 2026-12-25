@@ -9,7 +9,7 @@ use crate::query::past::Versus;
 use crate::query::sql::{Dialect, Sql, WeekStart};
 use crate::query::{Ask, Filter, native};
 use crate::store::Store;
-use crate::types::{OutCol, Res};
+use crate::types::{Fail, OutCol, Res};
 use chrono::{NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,27 @@ pub struct Extra {
     pub unit: Option<String>,
 }
 
+/// Garis target yang angkanya diambil dari pertanyaan lain. Tanpa `col`, yang dipakai angka pertamanya.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Goal {
+    pub card: i64,
+    #[serde(default)]
+    pub col: Option<String>,
+}
+
+/// Angka untuk garis target, atau alasan kenapa tidak ada.
+#[derive(Debug, Default, Serialize)]
+pub struct Target {
+    pub name: String,
+    pub value: Option<Value>,
+    pub col: Option<String>,
+    /// Kolom angka yang bisa dipilih: nama dan tulisannya.
+    pub cols: Vec<(String, String)>,
+    /// Barisnya lebih dari satu. Yang dipakai baris pertama.
+    pub many: bool,
+    pub error: Option<String>,
+}
+
 pub struct Ready {
     pub engine: Arc<Engine>,
     pub dialect: Dialect,
@@ -99,6 +120,8 @@ pub struct Answer {
     /// Salinan dari database lain yang ikut dibaca, beserta umurnya.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Target>,
 }
 
 /// Bagian dari penanda hasil yang tersimpan. Bertambah hanya kalau hasil lama gagal dihapus.
@@ -192,7 +215,33 @@ impl App {
         let job = self.job(&r);
         let copies = self.copies_read(ask, &job.sql).await;
         let rows = collect(r.engine.clone(), job).await?;
-        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus, copies })
+        Ok(Answer { rows, limit: r.cap, ms: t.elapsed().as_millis() as u64, versus: r.versus, copies, goal: None })
+    }
+
+    /// Angka untuk garis target. Kegagalannya jadi keterangan, supaya grafiknya sendiri tetap tampil.
+    pub async fn target(&self, g: &Goal) -> Target {
+        let mut t = Target::default();
+        if let Err(e) = self.aim(g, &mut t).await {
+            t.error = Some(e.message);
+        }
+        t
+    }
+    async fn aim(&self, g: &Goal, t: &mut Target) -> Res<()> {
+        let c = self.store.card(g.card).map_err(|e| if e.status == 404 { Fail::new("This question was deleted.") } else { e })?;
+        t.name = c.name;
+        let r = self.prepare(&c.ask, &Extra::default(), Some(1))?;
+        let got = collect(r.engine.clone(), self.job(&r)).await?;
+        let fit = |c: &OutCol| c.ty.is_number() && !matches!(c.role.as_str(), "before" | "change") && !matches!(c.semantic.as_deref(), Some("pk" | "fk" | "latitude" | "longitude"));
+        t.many = got.truncated || got.rows.len() > 1;
+        t.cols = got.cols.iter().filter(|c| fit(c)).map(|c| (c.name.clone(), c.label.clone())).collect();
+        let at = match &g.col {
+            Some(n) => got.cols.iter().position(|c| c.name == *n && c.ty.is_number()).ok_or_else(|| Fail::new("The chosen column is no longer in this question."))?,
+            None => got.cols.iter().position(|c| fit(c) && c.role == "metric").or_else(|| got.cols.iter().position(fit)).ok_or_else(|| Fail::new("This question has no number to use."))?,
+        };
+        t.col = Some(got.cols[at].name.clone());
+        let v = got.rows.first().ok_or_else(|| Fail::new("This question has no rows right now."))?[at].clone();
+        t.value = Some(v).filter(|v| !v.is_null());
+        if t.value.is_none() { Err(Fail::new("The number in this question is empty right now.")) } else { Ok(()) }
     }
 
     /// true kalau hasil kartu dashboard boleh disimpan. Bisa dimatikan di Pengaturan.
@@ -363,6 +412,40 @@ mod tests {
             assert_eq!(app.forget_results(Some(1)).await, done);
             assert_eq!(app.key(&ask, &Extra::default()) == old, done);
         }
+    }
+
+    #[tokio::test]
+    async fn a_goal_reads_one_number_from_another_question() {
+        let at = std::env::temp_dir().join(format!("tilik-goal-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let path = at.join("data.duckdb");
+        duckdb::Connection::open(&path).unwrap().execute_batch("CREATE TABLE t (id INTEGER, goal DOUBLE)").unwrap();
+        let app = App::new(Store::memory().unwrap(), Last::none(), at.clone());
+        let spec = ConnSpec { path: Some(path.to_string_lossy().into_owned()), ..Default::default() };
+        let db = app.store.add_source("Uji", Dialect::Duckdb, &spec, "user").unwrap();
+        let save = |sql: &str| {
+            let ask = serde_json::from_value(json!({ "native": { "db": db, "sql": sql } })).unwrap();
+            app.store.save_card(&crate::store::Card { id: 0, name: "Target".into(), description: None, folder_id: None, ask, viz: json!({}), cols: vec![], created_at: String::new(), updated_at: String::new(), trashed_at: None }).unwrap()
+        };
+        let ask = async |card: i64, col: Option<&str>| app.target(&Goal { card, col: col.map(String::from) }).await;
+        let id = save("SELECT 'Mei' AS bulan, 40 AS target, 9.5 AS lain UNION ALL SELECT 'Juni', 60, 1 ORDER BY target");
+        let t = ask(id, None).await;
+        assert_eq!((t.name.as_str(), t.value, t.many, t.error), ("Target", Some(json!(40)), true, None));
+        assert_eq!((t.col.as_deref(), t.cols.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()), (Some("target"), vec!["target", "lain"]));
+        let t = ask(id, Some("lain")).await;
+        assert_eq!((t.value, t.error), (Some(json!(9.5)), None));
+        // Yang tidak ada angkanya menyebut alasannya.
+        for (card, col, why) in [
+            (id, Some("dulu"), "The chosen column is no longer in this question."),
+            (save("SELECT 'a' AS nama"), None, "This question has no number to use."),
+            (save("SELECT goal FROM t"), None, "This question has no rows right now."),
+            (save("SELECT CAST(NULL AS INTEGER) AS n"), None, "The number in this question is empty right now."),
+            (999, None, "This question was deleted."),
+        ] {
+            let t = ask(card, col).await;
+            assert_eq!((t.value, t.error.as_deref()), (None, Some(why)));
+        }
+        let _ = std::fs::remove_dir_all(&at);
     }
 
     #[tokio::test]

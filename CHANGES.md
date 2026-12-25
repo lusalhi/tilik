@@ -7,6 +7,10 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 **Pivot tables**
 - Build a pivot table by dragging: open **Pivot table** next to **Steps**, then drag columns into **Rows**, **Columns**, **Values** or **Filters**. Drag them again to move them, or back to the list to take them out.
 - A pivot table can now have several groups across the top, and several values next to each other.
+- Groups inside groups get their own total, like "Cash total" under its channels. Turn it off with **Total for each group** in **Display**.
+
+**Goal lines**
+- A goal line can now take its number from another question: choose **Use a number from a question** in **Display**. The line moves when that number changes, also on dashboards.
 
 ## 0.6.0
 

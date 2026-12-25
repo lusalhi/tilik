@@ -117,7 +117,7 @@ Tilik remembers where a file came from. When the file changes, **Update from fil
 
 ### And the rest
 
-- **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time.
+- **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, typed or taken from another question, and a trend line when they run over time.
 - **Compare with the past:** put a result next to the previous period, the step before (such as the previous month), or the same time last year, with the change in percent. A period that is still running is compared up to the same point.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, split into tabs, filter every card at once, let one filter narrow the choices of another, refresh on a timer, and show full screen.

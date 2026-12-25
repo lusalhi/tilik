@@ -3,7 +3,7 @@ use crate::app::{Page, Shell, slim};
 use crate::shot;
 use crate::tile::{Hover, Seen, plotted, save};
 use crate::copies::own;
-use crate::data::{Card, Cited, Col, Fail, Res, Schema, Wire, get, post, put, run_on};
+use crate::data::{Card, Cited, Col, Fail, Res, Schema, Target, Wire, get, post, put, run_on};
 use crate::display::display;
 use crate::drill::{pin, pinned, same_ref, ways};
 use crate::files::used_copies;
@@ -12,7 +12,7 @@ use crate::folder::sheet;
 use crate::format::{Fmt, count, num, number, show, when as clock};
 use crate::hunt::{columns, link, top};
 use crate::look::*;
-use crate::model::{Chart, chart, forget, is_kpi};
+use crate::model::{Chart, aimed, chart, forget, is_kpi, wanted};
 use crate::over::{Go, Row, away, item, risky};
 use crate::pivot::{kept, pivot_panel};
 use crate::plot::Dot;
@@ -74,6 +74,9 @@ pub struct Desk {
     ran: Signal<Value>,
     /// Yang sedang tergambar.
     shown: Signal<Option<Rc<Chart>>>,
+    /// Pertanyaan yang diminta jadi garis target, dan jawaban terakhirnya.
+    want: Memo<Option<Value>>,
+    pub target: Signal<Option<(Value, Rc<Target>)>>,
     fail: Signal<Option<Fail>>,
     pub busy: Signal<bool>,
     turn: Signal<u32>,
@@ -145,7 +148,7 @@ impl Desk {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let d = Desk {
             sh, ask, viz, vars, hand, pen: component_ref(), used: signal(Rc::default()), book, groups, card, old, changed,
-            past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
+            past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), want: computed(move || viz.with(wanted)), target: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
             wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), side: signal(SIDE.get() && !untracked(slim)), cross: signal(CROSS.get()), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
         };
         spawn(sh.read_copies());
@@ -197,6 +200,12 @@ impl Desk {
         });
         // Sinyalnya sudah tidak ada saat halamannya dibersihkan, jadi sambungannya dipegang langsung.
         cleanup(move || wire.borrow().cut());
+        effect(move || {
+            let want = d.want.get();
+            if want.is_some() && d.target.with_untracked(|t| t.as_ref().map(|t| &t.0) != want.as_ref()) {
+                d.aim();
+            }
+        });
         // Gambarnya baru diganti kalau hasilnya memang milik pertanyaan yang sekarang, supaya bentuk lama tidak berkedip.
         effect(move || {
             let (res, viz, peek) = (d.res.get(), viz.get(), d.peek.get());
@@ -206,6 +215,7 @@ impl Desk {
                 return if hand.get_untracked() { d.shown.set(None) };
             };
             let viz = if peek { json!({ "type": "table", "formats": viz["formats"], "widths": viz["widths"], "rules": viz["rules"] }) } else { viz };
+            let viz = d.target.with(|t| aimed(&viz, t.as_ref().filter(|t| d.want.with(|w| w.as_ref() == Some(&t.0))).map(|t| &*t.1)));
             // Lebar kolom sudah berubah di layar saat digeser.
             let bare = |v: &Value| {
                 let mut v = v.clone();
@@ -477,6 +487,10 @@ impl Desk {
         let (d, a, vars, n) = (*self, self.ask.with_untracked(tidy), self.vars.get_untracked(), self.turn.get_untracked() + 1);
         self.wire.with_untracked(|w| w.borrow().cut());
         let wire = Wire::default();
+        // Pertanyaan yang sama dijalankan lagi untuk mengambil angka terbaru, jadi targetnya ikut dibaca lagi.
+        if self.ran.with_untracked(|r| *r == a) {
+            self.aim();
+        }
         batch(|| {
             d.turn.set(n);
             d.wire.with_untracked(|w| *w.borrow_mut() = wire.clone());
@@ -504,6 +518,16 @@ impl Desk {
                     }
                 }
             });
+        });
+    }
+    /// Baca angka untuk garis target dari pertanyaannya.
+    fn aim(&self) {
+        let (d, Some(want)) = (*self, self.want.get_untracked()) else { return };
+        self.work(async move {
+            let got = post::<Target>("/api/goal", want.clone()).await.unwrap_or_else(|e| Target { error: Some(e.message), ..Target::default() });
+            if d.want.with_untracked(|w| w.as_ref() == Some(&want)) {
+                d.target.set(Some((want, Rc::new(got))));
+            }
         });
     }
     pub fn stop(&self) {

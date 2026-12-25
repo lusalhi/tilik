@@ -1,8 +1,8 @@
 //! Dari hasil kueri menjadi sumbu, deret, dan kalimat utama.
-use crate::data::{Card, Col, Res, Versus};
+use crate::data::{Card, Col, Res, Target, Versus};
 use crate::format::{Fmt, MONTHS, between, brief, date, iso, next_bucket, num, number, pieces, prefs, running, show, show_n, stamp};
 use crate::look::COLORS;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -764,8 +764,26 @@ impl Chart {
     }
 }
 
+/// Pertanyaan yang angkanya jadi garis target, dan kolomnya.
+pub fn wanted(viz: &Value) -> Option<Value> {
+    let (g, plot) = (&viz["goal"], viz["type"].as_str().is_none_or(|t| ["line", "area", "bar", "combo"].contains(&t)));
+    (plot && g["card"].is_i64()).then(|| json!({ "card": g["card"], "col": g["col"] }))
+}
+/// Garis target dari pertanyaan lain ditulis sebagai angka biasa. Selama angkanya belum ada, garisnya tidak digambar.
+pub fn aimed(viz: &Value, t: Option<&Target>) -> Value {
+    let mut v = viz.clone();
+    if v["goal"]["card"].is_i64() {
+        let name = v["goal"]["label"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        match t.filter(|t| !t.value.is_null()) {
+            Some(t) => v["goal"] = json!({ "value": t.value, "label": name.unwrap_or_else(|| t.name.clone()) }),
+            None => crate::query::unset(&mut v, "goal"),
+        }
+    }
+    v
+}
+
 pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
-    let (viz, ask, cols) = (&card.viz, &card.ask, &res.cols);
+    let (viz, ask, cols) = (&aimed(&card.viz, res.goal.as_ref()), &card.ask, &res.cols);
     let kind = shape_of(&res, viz);
     let get = |k: &str| viz.get(k);
     let text = |k: &str| get(k).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -865,7 +883,6 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn res(v: Value) -> Rc<Res> {
         Rc::new(serde_json::from_value(v).unwrap())
@@ -876,6 +893,24 @@ mod tests {
     }
     fn card(viz: Value) -> Card {
         Card { viz, ask: json!({ "query": { "aggs": [{ "fn": "sum" }] } }), ..Card::default() }
+    }
+
+    #[test]
+    fn a_goal_from_another_question_waits_for_its_number() {
+        let v = json!({ "type": "bar", "goal": { "card": 7, "col": "n" } });
+        assert_eq!(wanted(&v), Some(json!({ "card": 7, "col": "n" })));
+        assert_eq!(wanted(&json!({ "goal": { "value": 5 } })), None);
+        assert_eq!(wanted(&json!({ "type": "table", "goal": { "card": 7 } })), None);
+        let t = |value: Value| Target { name: "Target 2026".into(), value, ..Target::default() };
+        assert_eq!(aimed(&v, None), json!({ "type": "bar" }));
+        assert_eq!(aimed(&v, Some(&t(Value::Null))), json!({ "type": "bar" }));
+        let mut res = (*monthly(3)).clone();
+        res.goal = Some(t(json!("12.5")));
+        let goal = |v: Value| chart(Rc::new(res.clone()), &card(v), "sasaran").opts.goal;
+        assert_eq!(goal(v), Some((12.5, "Target 2026".into())));
+        assert_eq!(goal(json!({ "type": "bar", "goal": { "card": 7, "label": "Batas" } })), Some((12.5, "Batas".into())));
+        // Target yang diketik tidak berubah.
+        assert_eq!(goal(json!({ "type": "bar", "goal": { "value": 3 } })), Some((3.0, String::new())));
     }
 
     #[test]

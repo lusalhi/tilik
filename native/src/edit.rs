@@ -114,16 +114,21 @@ pub fn toolbar(b: Bench) -> View {
 }
 /// Pertanyaan tersimpan yang bisa ditaruh di dashboard.
 fn cards(b: Bench) -> View {
-    let lib = b.sh.library.get_untracked().unwrap_or_default();
+    saved(b.sh, None, Some(tap("plus", "Create a new question", None, move || b.sh.go(Page::query(Value::Null, Value::Null)))), move |id| add_card(b, id))
+}
+/// Pilih satu pertanyaan tersimpan. but: yang tidak ikut ditawarkan.
+pub fn saved(sh: Shell, but: Option<i64>, foot: Option<View>, go: impl Fn(i64) + Clone + 'static) -> View {
+    let lib = sh.library.get_untracked().unwrap_or_default();
     let folder = |id: Option<i64>| lib.iter().find(|x| x.kind == "folder" && Some(x.id) == id).map_or(String::new(), |f| f.name.clone());
-    let items = lib.iter().filter(|x| x.kind == "card" && x.trashed_at.is_none()).map(|x| {
-        let id = x.id;
+    let items = lib.iter().filter(|x| x.kind == "card" && x.trashed_at.is_none() && Some(x.id) != but).map(|x| {
+        let (id, go) = (x.id, go.clone());
         Entry { sub: folder(x.folder_id), ..Entry::new(sign(x), x.name.clone(), move || {
-            b.sh.shut();
-            add_card(b, id);
+            sh.shut();
+            go(id);
         }) }
-    }).collect();
-    hunt(vec![Section { title: String::new(), sub: String::new(), items }], "Search saved questions", "No saved questions yet.", 340.0, Some(tap("plus", "Create a new question", None, move || b.sh.go(Page::query(Value::Null, Value::Null)))))
+    }).collect::<Vec<_>>();
+    let none = if items.is_empty() { "No saved questions yet." } else { "No matching questions." };
+    hunt(vec![Section { title: String::new(), sub: String::new(), items }], "Search saved questions", none, 340.0, foot)
 }
 
 // Tab
