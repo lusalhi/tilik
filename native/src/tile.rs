@@ -291,7 +291,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
             }
             let tight = tiny || kpi && size.with(|s| s.0 <= 380.0);
             about(line.child(name.cursor_pointer().soft().hover(|s| s.text_color(LINK)).on_press(open)))
-                .when_some(to, |v, to| v.child(view().text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
+                .when_some(to, |v, to| v.child(view().soft().opacity(move || if seen() { 1.0f32 } else { 0.0 }).text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
                 .child(view().flex_grow(1.0)).children(aged(tight).or_else(|| card_age(sh, &state.with(|s| s.chart.as_ref().map(|c| c.res.copies.clone()))?, tight)))
                 .child(view().element_ref(&spot).soft().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).focus_within(|s| s.w(p(28.0)).opacity(1.0)).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
         }

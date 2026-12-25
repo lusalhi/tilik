@@ -9,6 +9,7 @@ use crate::plot::{Dot, mood_colors};
 use crate::rules;
 use crate::shot::Shot;
 use crate::sketch::{Side, Sketch};
+use crate::soft::*;
 use crate::ui::*;
 use nsh_base::text_view::PartStyle;
 use nsh_base::{DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement, DataTableEvent, DataTableHeaderCell, DataTablePress, DataTableRows, DataTableStyles, data_table};
@@ -37,7 +38,7 @@ fn styles(size: f64, line: f64) -> DataTableStyles {
     let mut s = DataTableStyles::default();
     s.header = part(|s| s.bg(TILE).border_b(p(1.0)).border_color(LINE));
     s.header_cell = part(|s| s.px(p(0.0)).py(p(0.0)));
-    s.row = part(|s| s.border_b(p(1.0)).border_color(LINE2));
+    s.row = part(|s| s.group().border_b(p(1.0)).border_color(LINE2));
     s.row_hover = part(|s| s.bg(fade(WASH, 0.6, 0.6)));
     s.cell = part(|s| s.px(p(12.0)).py(p(0.0)).font_weight(FontWeight(450)).text_size(p(size)).line_height(p(line)).text_color(INK).font_family(SANS).tabular_nums());
     s
@@ -295,7 +296,8 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
         c.key = "lead".into();
         c.resizable = Some(false);
         c.cell_class = Some("p-0".into());
-        c.render_cell = Some(Renderer::new(move |_: &DataTableCell| row().size_full().justify_center().text_color(INK3).cursor_pointer().hover(|s| s.text_color(LINK)).accessible(true).label("Open row").child(icon("expand", 13.0))));
+        // Tombolnya baru terlihat di baris yang ditunjuk.
+        c.render_cell = Some(Renderer::new(move |_: &DataTableCell| row().size_full().justify_center().text_color(INK3).cursor_pointer().soft().opacity(0.0).group_hover(|s| s.opacity(1.0)).hover(|s| s.text_color(LINK)).accessible(true).label("Open row").child(icon("expand", 13.0))));
         cols.insert(0, c);
     }
     let data = {
