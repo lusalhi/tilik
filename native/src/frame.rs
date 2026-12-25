@@ -69,6 +69,7 @@ pub const OWN: bool = true;
 pub fn turn(_: isize) {}
 /// Jendela ini ikut tertutup bersama mesinnya, jadi tidak perlu penutup.
 pub fn quit() {}
+pub fn updating() {}
 pub fn veil(_: crate::app::Shell) -> AnyElement {
     dynamic(|| None::<View>)
 }

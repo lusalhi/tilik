@@ -96,6 +96,8 @@ pub struct Shell {
     pub renewed: Signal<Rc<Renewed>>,
     pub renewing: Signal<bool>,
     pub boot: Signal<Rc<Boot>>,
+    /// Pembaruan Tilik sendiri.
+    pub news: Signal<Rc<crate::update::News>>,
     pub hint: Signal<Option<Hint>>,
     pub full: Signal<bool>,
     pub over: Signal<Option<Menu>>,
@@ -339,6 +341,7 @@ fn bar(sh: Shell) -> View {
         .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
             .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say(if apple() { "\u{2318}K" } else { "Ctrl K" }, 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
+        .child(crate::update::badge(sh))
         .child(button(Kind::Main, "plus", "New").on_press(move |e: &PressEvent| fresh(e)))
         .child(tool("Settings", 34.0, icon("settings", 16.0)).on_press(move || sh.go(Page::Settings)))
 }
@@ -396,9 +399,10 @@ fn page(sh: Shell) -> impl IntoElement {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal_with((vec![step(Page::Home, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![step(Page::Home, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     sh.start();
     sh.watch_files();
+    sh.watch_updates();
     app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true)
         // Selama ada yang belum disimpan, tombol tutup bertanya dulu. Selain itu jendelanya langsung tertutup, walaupun sedang sibuk.
         .attributes(move || {

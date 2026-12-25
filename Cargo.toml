@@ -32,6 +32,7 @@ open = "5"
 oracledb = "=26.0.0-beta.7"
 postgres-protocol = "0.6"
 rusqlite = { version = "0.44", features = ["bundled", "functions", "hooks", "column_decltype"] }
+ring = "0.17"
 rust-embed = "8"
 rust_xlsxwriter = { version = "0.107", features = ["constant_memory", "chrono"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -41,11 +42,14 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync",
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"
 tokio-stream = "0.1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "win-system-proxy"] }
 webpki-roots = "1"
 
 # Jendela Linux memakai pustaka sistem yang dicari saat berjalan.
 [target.'cfg(target_os = "linux")'.dependencies]
+flate2 = "1"
 libloading = "0.9"
+tar = { version = "0.4", default-features = false }
 tilik-native = { path = "native", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -58,6 +62,7 @@ tilik-native = { path = "native" }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 # Jendela pilih berkas. Versinya sama dengan yang sudah dipakai nsh.
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
 oracledb = { path = "vendor/oracledb" }

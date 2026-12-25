@@ -10,11 +10,11 @@ use crate::ui::*;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 
-fn part(name: &'static str, rows: Vec<View>) -> View {
+pub fn part(name: &'static str, rows: Vec<View>) -> View {
     view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).px(p(18.0)).pt(p(16.0)).pb(p(6.0)).mb(p(14.0)).child(head2(name))
         .children(rows.into_iter().enumerate().map(|(i, r)| r.when(i > 0, |r| r.border_t(p(1.0)).border_t_color(LINE2))))
 }
-fn line_of(name: &'static str, note: impl IntoReactive<SharedString>, side: impl IntoElement) -> View {
+pub fn line_of(name: &'static str, note: impl IntoReactive<SharedString>, side: impl IntoElement) -> View {
     row().justify_between().gap(p(22.0)).py(p(13.0)).child(view().flex_1().min_w(p(0.0)).child(say(name, 650, 14.0, 21.0)).child(say(note, 450, 13.0, 19.5).text_color(INK2))).child(view().flex_none().child(side))
 }
 /// Contoh nilai uang dengan mata uang yang sedang dipakai.
@@ -85,7 +85,7 @@ pub fn settings(sh: Shell) -> View {
             sh.toast("Path copied.", false, None);
         }));
     let app = part("App", vec![store, line_of("Quit Tilik", if framed() { "Same as closing the window." } else { "Closing the browser tab does not stop Tilik." }, button(Kind::Soft, "power", "Quit").on_press(quit))]).child(licenses);
-    view().flex_1().child(scroll().flex_1().child(view().w(move || p((window().width.0 as f64 - 48.0).min(672.0))).self_center().pt(p(28.0)).pb(p(80.0)).child(title("Settings", "", Vec::new())).child(display).child(time).child(queries).child(app)))
+    view().flex_1().child(scroll().flex_1().child(view().w(move || p((window().width.0 as f64 - 48.0).min(672.0))).self_center().pt(p(28.0)).pb(p(80.0)).child(title("Settings", "", Vec::new())).child(display).child(time).child(queries).child(crate::update::updates(sh)).child(app)))
 }
 
 #[cfg(test)]

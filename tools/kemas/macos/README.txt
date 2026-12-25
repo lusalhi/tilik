@@ -18,6 +18,10 @@ If Tilik says the web engine is too old
 Stop
   Close the window, or press Cmd+Q.
 
+Updates
+  Tilik tells you when there is a new version, and you install it yourself.
+  Choose GitHub, a folder, or off in Settings > Updates.
+
 Your data
   Stored in ~/Library/Application Support/Tilik. To make a backup, close
   Tilik first, then copy that folder.

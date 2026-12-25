@@ -1,0 +1,609 @@
+//! Memperbarui Tilik sendiri, dari GitHub atau dari folder yang dipilih pengguna.
+//!
+//! Versi baru disiapkan di folder data selagi Tilik dipakai, lalu dipasang saat Tilik dinyalakan lagi, sebelum datanya dibuka.
+//! Yang lama menunggu yang baru benar-benar menyala. Kalau gagal, program dan data yang lama dikembalikan.
+use crate::app::App;
+use crate::desk;
+use crate::types::{Fail, Res};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+pub const NOW: &str = env!("CARGO_PKG_VERSION");
+const REPO: &str = "lusalhi/tilik";
+/// Ujung nama paket untuk sistem ini, sama dengan yang dibuat tools/kemas/kemas.py.
+const PACK: &str = if cfg!(windows) { "-Windows.zip" } else if cfg!(target_os = "macos") { "-Mac.zip" } else { "-Linux.tar.gz" };
+/// Di macOS, dan di jenis komputer yang tidak punya paket, Tilik hanya memberi tahu.
+const ABLE: bool = cfg!(all(any(windows, target_os = "linux"), target_arch = "x86_64"));
+/// Versi pengembangan tidak mengganti dirinya sendiri tanpa diminta.
+pub const DEFAULT: &str = if cfg!(debug_assertions) { "off" } else { "github" };
+const DAY: i64 = 86_400;
+const MOST: u64 = 500 << 20;
+/// Salinan data sebelum versi baru membukanya.
+const KEPT: &str = "tilik-before-update.db";
+
+pub type Version = (u32, u32, u32);
+
+/// Hanya versi biasa seperti 1.2.3, dengan atau tanpa v di depan.
+fn version(s: &str) -> Option<Version> {
+    let mut n = s.strip_prefix('v').unwrap_or(s).split('.').map(|x| x.parse().ok().filter(|_| x.bytes().all(|b| b.is_ascii_digit())));
+    let v = (n.next()??, n.next()??, n.next()??);
+    n.next().is_none().then_some(v)
+}
+fn text(v: Version) -> String {
+    format!("{}.{}.{}", v.0, v.1, v.2)
+}
+fn mine() -> Version {
+    version(NOW).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Checking,
+    Getting { version: String, percent: u64 },
+    /// Sudah disiapkan, tinggal dinyalakan ulang.
+    Ready { version: String },
+    /// Ada, tapi harus dipasang sendiri.
+    Found { version: String },
+    Failed { message: String },
+}
+
+#[derive(Default)]
+pub struct Update {
+    phase: Mutex<Phase>,
+    turn: tokio::sync::Mutex<()>,
+    /// Setelah berhenti, Tilik dinyalakan lagi.
+    pub again: AtomicBool,
+}
+impl Update {
+    pub fn phase(&self) -> Phase {
+        self.phase.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn set(&self, p: Phase) {
+        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+}
+
+/// Tempat paketnya: alamat dan sidik jarinya di GitHub, atau berkas di folder yang dipilih.
+#[derive(Debug, PartialEq)]
+enum At {
+    Web { url: String, sha: String, size: u64 },
+    File(PathBuf),
+}
+
+// Mencari
+
+/// Rilis terbaru yang punya paket untuk sistem ini. Alamatnya disusun sendiri, tidak diambil dari jawabannya.
+fn from_releases(all: &Value, site: &str) -> Option<(Version, At)> {
+    all.as_array()?.iter().filter(|r| r["draft"] != true).filter_map(|r| {
+        let tag = r["tag_name"].as_str()?;
+        let v = version(tag)?;
+        let name = format!("Tilik-{}{PACK}", text(v));
+        let a = r["assets"].as_array()?.iter().find(|a| a["name"] == name.as_str() && a["state"] != "starter")?;
+        let sha = a["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
+        Some((v, At::Web { url: format!("{site}/{REPO}/releases/download/{tag}/{name}"), sha, size: a["size"].as_u64()? }))
+    }).max_by_key(|x| x.0)
+}
+
+/// Paket terbaru di folder itu. Namanya harus sama dengan yang diunduh dari halaman rilis.
+fn from_folder(dir: &Path) -> Res<Option<(Version, At)>> {
+    let all = fs::read_dir(dir).map_err(|e| Fail::with("The update folder can't be read.", e))?;
+    Ok(all.flatten().filter_map(|f| {
+        let name = f.file_name();
+        let v = version(name.to_str()?.strip_prefix("Tilik-")?.strip_suffix(PACK)?)?;
+        Some((v, At::File(f.path())))
+    }).max_by_key(|x| x.0))
+}
+
+struct Hub {
+    api: String,
+    site: String,
+    web: ureq::Agent,
+}
+impl Hub {
+    fn new(api: &str, site: &str) -> Hub {
+        let web = ureq::Agent::config_builder().https_only(api.starts_with("https:")).user_agent("Tilik").timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(3600))).build().into();
+        Hub { api: api.into(), site: site.into(), web }
+    }
+    fn newest(&self) -> Res<Option<(Version, At)>> {
+        let no = |e: ureq::Error| Fail::with("GitHub could not be reached.", e);
+        let body = self.web.get(format!("{}/repos/{REPO}/releases?per_page=30", self.api)).header("Accept", "application/vnd.github+json").call().map_err(no)?.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(no)?;
+        Ok(from_releases(&serde_json::from_slice(&body)?, &self.site))
+    }
+}
+
+// Menyiapkan
+
+fn room(dir: &Path) -> PathBuf {
+    dir.join("update")
+}
+fn stage(dir: &Path, v: Version) -> PathBuf {
+    room(dir).join(format!("tilik-{}{}", text(v), std::env::consts::EXE_SUFFIX))
+}
+/// Versi yang sudah disiapkan dan lebih baru dari yang ini.
+fn staged(dir: &Path) -> Option<(Version, PathBuf)> {
+    let all = fs::read_dir(room(dir)).ok()?.flatten().filter_map(|f| {
+        let name = f.file_name();
+        let v = version(name.to_str()?.strip_prefix("tilik-")?.strip_suffix(std::env::consts::EXE_SUFFIX)?)?;
+        Some((v, f.path()))
+    });
+    all.filter(|(v, _)| *v > mine()).max_by_key(|x| x.0)
+}
+/// Buang yang sudah disiapkan, kecuali `but`.
+fn clear(dir: &Path, but: Option<&Path>) {
+    for f in fs::read_dir(room(dir)).into_iter().flatten().flatten() {
+        let name = f.file_name();
+        if (name == "part" || name.to_string_lossy().starts_with("tilik-")) && Some(f.path().as_path()) != but {
+            let _ = fs::remove_file(f.path());
+        }
+    }
+}
+/// Versi yang pernah gagal menyala di komputer ini.
+fn failed(dir: &Path) -> Option<Version> {
+    version(fs::read_to_string(room(dir).join("failed")).ok()?.trim())
+}
+
+/// Salin sambil menghitung sidik jarinya. `tell` menerima persen yang sudah selesai.
+fn copy(from: &mut dyn Read, to: &Path, size: u64, tell: &dyn Fn(u64)) -> Res<String> {
+    let (mut out, mut sum, mut buf) = (File::create(to)?, ring::digest::Context::new(&ring::digest::SHA256), vec![0; 256 << 10]);
+    let (mut done, mut last) = (0u64, 0);
+    loop {
+        let n = from.read(&mut buf).map_err(|e| Fail::with("The update could not be downloaded completely.", e))?;
+        if n == 0 {
+            break;
+        }
+        done += n as u64;
+        if done > MOST {
+            return Err(Fail::new("The update is much larger than expected, so it was not used."));
+        }
+        sum.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        let now = (done * 100 / size.max(1)).min(100);
+        if now != std::mem::replace(&mut last, now) {
+            tell(now);
+        }
+    }
+    out.sync_all()?;
+    Ok(sum.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Ambil programnya saja dari dalam paket.
+#[cfg(windows)]
+fn unpack(pack: &Path, to: &Path) -> anyhow::Result<()> {
+    let mut z = zip::ZipArchive::new(File::open(pack)?)?;
+    let mut f = z.by_name("Tilik/Tilik.exe")?;
+    std::io::copy(&mut Read::by_ref(&mut f).take(MOST), &mut File::create(to)?)?;
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+fn unpack(pack: &Path, to: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for f in tar::Archive::new(flate2::read::GzDecoder::new(File::open(pack)?)).entries()? {
+        let mut f = f?;
+        if f.path()?.as_ref() == Path::new("Tilik/tilik") && f.header().entry_type().is_file() {
+            std::io::copy(&mut Read::by_ref(&mut f).take(MOST), &mut File::create(to)?)?;
+            return Ok(fs::set_permissions(to, fs::Permissions::from_mode(0o755))?);
+        }
+    }
+    anyhow::bail!("the program is missing from the package")
+}
+#[cfg(not(any(windows, target_os = "linux")))]
+fn unpack(_: &Path, _: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("not available on this system")
+}
+
+fn hidden(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(c, 0x0800_0000);
+    c
+}
+/// Jalankan programnya sebentar. Yang rusak, atau yang bukan untuk komputer ini, ketahuan di sini.
+fn proven(exe: &Path, v: Version) -> anyhow::Result<()> {
+    let mut c = hidden(Command::new(exe).arg("--version")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let end = Instant::now() + Duration::from_secs(60);
+    while c.try_wait()?.is_none() {
+        if Instant::now() > end {
+            let _ = c.kill();
+            anyhow::bail!("it did not answer");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut said = String::new();
+    c.stdout.take().map(|o| o.take(1000).read_to_string(&mut said)).transpose()?;
+    anyhow::ensure!(said.trim() == format!("tilik {}", text(v)), "it says it is \"{}\"", said.trim());
+    Ok(())
+}
+
+/// Program yang sedang berjalan. Dicatat sekali, karena di Linux alamatnya berubah setelah berkasnya diganti.
+fn exe() -> Res<&'static Path> {
+    static AT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    AT.get_or_init(|| std::env::current_exe().ok()).as_deref().ok_or_else(|| Fail::new("Tilik's own location could not be found."))
+}
+/// Folder programnya boleh ditulisi, jadi Tilik bisa mengganti dirinya sendiri.
+fn replaceable() -> bool {
+    let test = || Some(exe().ok()?.parent()?.join(format!(".tilik-{}", std::process::id())));
+    ABLE && test().is_some_and(|f| File::create(&f).is_ok() && fs::remove_file(&f).is_ok())
+}
+
+/// Unduh atau salin paketnya, periksa, lalu simpan programnya sampai Tilik dinyalakan lagi.
+fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64)) -> Res<()> {
+    let (part, to) = (room(dir).join("part"), stage(dir, v));
+    // Nama sementaranya tetap berakhiran .exe, karena di Windows programnya dijalankan dulu untuk diperiksa.
+    let raw = room(dir).join(format!("tilik-new{}", std::env::consts::EXE_SUFFIX));
+    fs::create_dir_all(room(dir))?;
+    let made = (|| {
+        match at {
+            At::Web { url, sha, size } => {
+                let mut r = web.get(url).call().map_err(|e| Fail::with("The update could not be downloaded.", e))?;
+                if copy(&mut r.body_mut().as_reader(), &part, *size, tell)? != *sha {
+                    return Err(Fail::new("The downloaded update is damaged, so it was not used."));
+                }
+            }
+            At::File(p) => {
+                let mut f = File::open(p).map_err(|e| Fail::with("The package in the update folder can't be read.", e))?;
+                let size = f.metadata()?.len();
+                copy(&mut f, &part, size, tell)?;
+            }
+        }
+        unpack(&part, &raw).map_err(|e| Fail::with("The update package is damaged or not complete yet.", e))?;
+        proven(&raw, v).map_err(|e| Fail::with("The new version can't run on this computer, so it was not used.", e))?;
+        Ok(stubborn(|| fs::rename(&raw, &to))?)
+    })();
+    clear(dir, made.is_ok().then_some(to.as_path()));
+    made
+}
+
+// Memeriksa
+
+pub fn source(a: &App) -> String {
+    a.store.setting("update").unwrap_or_else(|| DEFAULT.into())
+}
+pub fn state(a: &App) -> Value {
+    let mut v = json!(a.update.phase());
+    let at = a.store.setting("update_checked").and_then(|s| s.parse().ok()).and_then(|s| chrono::DateTime::from_timestamp(s, 0));
+    v["source"] = json!(source(a));
+    v["folder"] = json!(a.store.setting("update_folder"));
+    v["checked"] = json!(at.map(|t| t.with_timezone(&a.tz()).format("%Y-%m-%dT%H:%M:%S").to_string()));
+    v["back"] = json!(failed(&a.dir).filter(|v| *v > mine()).map(text));
+    v
+}
+
+fn look(a: &App, from: &str) -> Res<Phase> {
+    let hub = Hub::new("https://api.github.com", "https://github.com");
+    let got = match from {
+        "folder" => from_folder(Path::new(&a.store.setting("update_folder").ok_or_else(|| Fail::new("Choose the update folder first."))?))?,
+        _ => hub.newest()?,
+    };
+    let Some((v, at)) = got.filter(|(v, _)| *v > mine() && Some(*v) != failed(&a.dir)) else {
+        clear(&a.dir, None);
+        return Ok(Phase::Idle);
+    };
+    let version = text(v);
+    if !replaceable() {
+        return Ok(Phase::Found { version });
+    }
+    if !stage(&a.dir, v).is_file() {
+        let tell = |percent| a.update.set(Phase::Getting { version: version.clone(), percent });
+        tell(0);
+        prepare(&a.dir, v, &at, &hub.web, &tell)?;
+    }
+    Ok(Phase::Ready { version })
+}
+
+/// Diminta pengguna, jadi versi yang pernah gagal boleh dicoba lagi. Keadaannya langsung berubah, supaya halamannya tahu harus menunggu.
+pub fn begin(a: &Arc<App>) {
+    let _ = fs::remove_file(room(&a.dir).join("failed"));
+    let was = a.update.phase();
+    a.update.set(Phase::Checking);
+    tokio::spawn(check(a.clone(), was));
+}
+
+async fn check(a: Arc<App>, was: Phase) {
+    let _turn = a.update.turn.lock().await;
+    let from = source(&a);
+    if from == "off" {
+        clear(&a.dir, None);
+        return a.update.set(Phase::Idle);
+    }
+    let me = a.clone();
+    let got = tokio::task::spawn_blocking(move || look(&me, &from)).await.unwrap_or_else(|e| Err(Fail::with("The update check stopped unexpectedly.", e)));
+    a.update.set(match got {
+        Ok(p) => {
+            let _ = a.store.set_setting("update_checked", &chrono::Utc::now().timestamp().to_string());
+            let found = if let Phase::Found { version } = &p { version } else { "" };
+            let _ = a.store.set_setting("update_found", found);
+            p
+        }
+        // Yang sudah siap tetap bisa dipasang walaupun sedang tidak ada internet.
+        Err(_) if matches!(was, Phase::Ready { .. }) && staged(&a.dir).is_some() => was,
+        Err(e) => Phase::Failed { message: e.to_string() },
+    });
+}
+
+/// GitHub ditanya paling sering sekali sehari. Folder diperiksa setiap jam.
+pub async fn watch(a: Arc<App>) {
+    if let Some(v) = a.store.setting("update_found").filter(|v| version(v).is_some_and(|v| v > mine())) {
+        a.update.set(Phase::Found { version: v });
+    }
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    loop {
+        let from = source(&a);
+        let ago = chrono::Utc::now().timestamp() - a.store.setting("update_checked").and_then(|s| s.parse().ok()).unwrap_or(0);
+        if from == "folder" || from == "github" && !(0..DAY).contains(&ago) {
+            check(a.clone(), a.update.phase()).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+}
+
+/// Tunjukkan versi yang harus dipasang sendiri: halaman rilisnya, atau berkasnya di folder.
+pub fn show(a: &App) -> Res<()> {
+    let Phase::Found { version } = a.update.phase() else { return Err(Fail::not_found("The update")) };
+    if source(a) == "folder" {
+        return desk::reveal(&PathBuf::from(a.store.setting("update_folder").unwrap_or_default()).join(format!("Tilik-{version}{PACK}")));
+    }
+    Ok(open::that_detached(format!("https://github.com/{REPO}/releases/tag/v{version}"))?)
+}
+
+// Memasang
+
+/// Nyalakan Tilik lagi dengan pilihan yang sama. Yang baru menunggu sampai yang ini selesai.
+pub fn again(port: u16) {
+    desk::pass_focus();
+    if let Err(e) = exe().and_then(|x| Ok(Command::new(x).args(options()).arg("--again").arg(port.to_string()).spawn()?)) {
+        eprintln!("  Tilik could not start again: {e}");
+    }
+}
+/// Pilihan yang dipakai saat Tilik dinyalakan, tanpa yang dipakai Tilik sendiri untuk pembaruan.
+fn options() -> Vec<OsString> {
+    let (mut out, mut all) = (Vec::new(), std::env::args_os().skip(1));
+    while let Some(x) = all.next() {
+        match x.to_str() {
+            Some("--again") => drop(all.next()),
+            Some("--updated") => {}
+            _ => out.push(x),
+        }
+    }
+    out
+}
+
+/// Antivirus sering memegang berkas yang baru dibuat atau baru dipakai untuk sebentar.
+fn stubborn<T>(go: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..40 {
+        if let Ok(x) = go() {
+            return Ok(x);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    go()
+}
+fn beside(exe: &Path, end: &str) -> PathBuf {
+    let mut p = exe.as_os_str().to_owned();
+    p.push(end);
+    p.into()
+}
+/// Tukar programnya. Yang sedang berjalan tidak bisa ditimpa di Windows, tapi bisa diganti namanya.
+fn swap(exe: &Path, new: &Path) -> std::io::Result<()> {
+    let (old, tmp) = (beside(exe, ".old"), beside(exe, ".new"));
+    let _ = fs::remove_file(&old);
+    fs::copy(new, &tmp)?;
+    let out = stubborn(|| fs::rename(exe, &old)).and_then(|()| stubborn(|| fs::rename(&tmp, exe)).inspect_err(|_| drop(stubborn(|| fs::rename(&old, exe)))));
+    out.inspect_err(|_| drop(fs::remove_file(&tmp)))
+}
+fn swap_back(exe: &Path) -> std::io::Result<()> {
+    let (old, bad) = (beside(exe, ".old"), beside(exe, ".new"));
+    stubborn(|| fs::rename(exe, &bad))?;
+    stubborn(|| fs::rename(&old, exe)).inspect_err(|_| drop(fs::rename(&bad, exe)))?;
+    let _ = stubborn(|| fs::remove_file(&bad));
+    Ok(())
+}
+
+fn keep(dir: &Path) -> Res<()> {
+    let db = dir.join("tilik.db");
+    if db.is_file() {
+        // Yang masih di catatan WAL dipindahkan dulu, supaya satu berkas itu lengkap.
+        let c = rusqlite::Connection::open(&db)?;
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        drop(c);
+        fs::copy(&db, dir.join(KEPT))?;
+    }
+    Ok(())
+}
+fn bring_back(dir: &Path) -> std::io::Result<()> {
+    if dir.join(KEPT).is_file() {
+        for end in ["-wal", "-shm"] {
+            let _ = fs::remove_file(dir.join(format!("tilik.db{end}")));
+        }
+        stubborn(|| fs::copy(dir.join(KEPT), dir.join("tilik.db")))?;
+    }
+    Ok(())
+}
+
+/// Versi baru dianggap menyala kalau sudah membuka datanya dan menulis portnya.
+fn alive(c: &mut Child, port_file: &Path) -> bool {
+    let end = Instant::now() + Duration::from_secs(180);
+    loop {
+        if port_file.is_file() {
+            return true;
+        }
+        match c.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            // Masih bekerja, misalnya menyesuaikan data yang besar. Dibiarkan, karena menghentikannya bisa merusak datanya.
+            _ if Instant::now() > end => return true,
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Pasang versi yang sudah disiapkan, lalu nyalakan. Dipanggil sebelum datanya dibuka, dengan kuncinya masih dipegang.
+/// Ok: tidak ada yang dipasang, jadi Tilik yang ini jalan terus. Err: sudah digantikan, dan ini kode keluarnya.
+pub fn install(dir: &Path, held: File, lock: impl Fn() -> Option<File>) -> Result<File, i32> {
+    let (Ok(exe), Some((v, new))) = (exe(), staged(dir)) else { return Ok(held) };
+    if !ABLE || failed(dir) == Some(v) {
+        return Ok(held);
+    }
+    let port_file = dir.join("tilik.port");
+    let _ = fs::remove_file(&port_file);
+    let give_up = |why: &dyn std::fmt::Display| {
+        eprintln!("  Tilik {} could not be installed, so {NOW} is still used: {why}", text(v));
+        let _ = fs::write(room(dir).join("failed"), text(v));
+        clear(dir, None);
+    };
+    if let Err(e) = keep(dir).and_then(|()| Ok(swap(exe, &new)?)) {
+        give_up(&e);
+        return Ok(held);
+    }
+    println!("  Updating Tilik {NOW} to {}", text(v));
+    // Sejak di sini datanya milik versi baru.
+    drop(held);
+    desk::pass_focus();
+    let child = Command::new(exe).args(std::env::args_os().skip(1)).arg("--updated").spawn();
+    let why = match child {
+        Ok(mut c) => {
+            if alive(&mut c, &port_file) {
+                // Dari terminal, perintahnya baru selesai kalau Tilik ditutup. Di Windows terminalnya memang tidak pernah menunggu.
+                return Err(if cfg!(windows) { 0 } else { c.wait().ok().and_then(|s| s.code()).unwrap_or(1) });
+            }
+            "it stopped before it was ready".to_string()
+        }
+        Err(e) => e.to_string(),
+    };
+    let held = (0..50).find_map(|i| {
+        std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 100 }));
+        lock()
+    });
+    // Sudah ada Tilik lain yang memakai datanya, jadi jangan disentuh.
+    let Some(held) = held else { return Err(0) };
+    if let Err(e) = bring_back(dir) {
+        eprintln!("  The data from before the update could not be put back: {e}");
+    }
+    if let Err(e) = swap_back(exe) {
+        eprintln!("  The previous program could not be put back: {e}");
+    }
+    give_up(&why);
+    Ok(held)
+}
+
+/// Buang sisa pembaruan setelah versi yang baru menyala. Yang lama mungkin masih berhenti, jadi ditunggu.
+pub fn tidy(dir: &Path) {
+    if staged(dir).is_none() {
+        clear(dir, None);
+    }
+    if failed(dir).is_some_and(|v| v <= mine()) {
+        let _ = fs::remove_file(room(dir).join("failed"));
+    }
+    if let Ok(x) = exe().map(|x| beside(x, ".old"))
+        && x.exists()
+    {
+        std::thread::spawn(move || stubborn(|| fs::remove_file(&x)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("tilik-update-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(room(&d)).unwrap();
+        d
+    }
+    fn release(tag: &str, sha: &str) -> Value {
+        json!({ "tag_name": tag, "draft": false, "prerelease": true, "assets": [{ "name": format!("Tilik-{}{PACK}", &tag[1..]), "size": 4, "digest": format!("sha256:{sha}") }] })
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert!(version("v0.10.0") > version("0.9.12"));
+        for odd in ["", "1.2", "1.2.3.4", "1.2.3-beta", "1.2.+3", "x1.2.3"] {
+            assert_eq!(version(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn the_newest_release_with_a_package_is_used() {
+        let mut draft = release("v9.0.0", "aa");
+        draft["draft"] = json!(true);
+        let mut bare = release("v8.0.0", "aa");
+        bare["assets"] = json!([]);
+        let mut unsure = release("v7.0.0", "aa");
+        unsure["assets"][0]["digest"] = Value::Null;
+        let all = json!([draft, bare, unsure, release("v0.9.0", "BB"), release("v0.10.0", "CC"), release("v1.0.0-beta", "dd")]);
+        let (v, at) = from_releases(&all, "https://github.com").unwrap();
+        assert_eq!(v, (0, 10, 0));
+        assert_eq!(at, At::Web { url: format!("https://github.com/{REPO}/releases/download/v0.10.0/Tilik-0.10.0{PACK}"), sha: "cc".into(), size: 4 });
+    }
+
+    #[test]
+    fn the_newest_package_in_a_folder_is_used() {
+        let d = dir("folder");
+        for n in ["0.9.0", "0.10.0", "0.11.0-beta"] {
+            fs::write(d.join(format!("Tilik-{n}{PACK}")), "x").unwrap();
+        }
+        fs::write(d.join("Tilik-9.0.0-Other.zip"), "x").unwrap();
+        assert_eq!(from_folder(&d).unwrap().unwrap().0, (0, 10, 0));
+        assert!(from_folder(&d.join("gone")).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_download_is_refused() {
+        let d = dir("damaged");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", l.local_addr().unwrap());
+        let list = json!([release("v99.0.0", &"0".repeat(64))]).to_string();
+        std::thread::spawn(move || {
+            for body in [list.as_str(), "oops"] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut b = [0];
+                    s.read_exact(&mut b).unwrap();
+                    head.push(b[0]);
+                }
+                write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        let mut hub = Hub::new(&site, &site);
+        hub.web = ureq::Agent::config_builder().proxy(None).build().into();
+        let (v, at) = hub.newest().unwrap().unwrap();
+        let e = prepare(&d, v, &at, &hub.web, &|_| ()).unwrap_err();
+        assert!(e.message.contains("damaged"), "{e}");
+        assert_eq!(fs::read_dir(room(&d)).unwrap().count(), 0, "nothing may be left behind");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_update_can_be_undone() {
+        let d = dir("undo");
+        let (exe, new) = (d.join("tilik"), d.join("new"));
+        fs::write(&exe, "old").unwrap();
+        fs::write(&new, "new").unwrap();
+        fs::write(d.join("tilik.db"), "").unwrap();
+        let c = rusqlite::Connection::open(d.join("tilik.db")).unwrap();
+        c.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1);").unwrap();
+        drop(c);
+        keep(&d).unwrap();
+        swap(&exe, &new).unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "new");
+        rusqlite::Connection::open(d.join("tilik.db")).unwrap().execute_batch("DELETE FROM t").unwrap();
+        bring_back(&d).unwrap();
+        swap_back(&exe).unwrap();
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+        assert!(!beside(&exe, ".old").exists() && !beside(&exe, ".new").exists());
+        let n: i64 = rusqlite::Connection::open(d.join("tilik.db")).unwrap().query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        fs::remove_dir_all(&d).unwrap();
+    }
+}

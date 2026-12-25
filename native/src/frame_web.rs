@@ -32,11 +32,13 @@ pub fn turn(by: isize) {
 enum Gone {
     No,
     Lost,
+    /// Sedang dinyalakan ulang dengan versi baru.
+    Updating,
     Quit,
 }
 thread_local! { static GONE: Cell<Option<Signal<Gone>>> = const { Cell::new(None) }; }
 fn mark(to: Gone) {
-    if let Some(g) = GONE.get().filter(|g| !matches!((g.get_untracked(), to), (Gone::Quit, _)) && g.get_untracked() != to) {
+    if let Some(g) = GONE.get().filter(|g| !matches!((g.get_untracked(), to), (Gone::Quit, _) | (Gone::Updating, Gone::Lost)) && g.get_untracked() != to) {
         g.set(to);
     }
 }
@@ -46,22 +48,32 @@ pub fn lost(on: bool) {
 pub fn quit() {
     mark(Gone::Quit);
 }
+pub fn updating() {
+    mark(Gone::Updating);
+}
 /// Menutupi halaman selama mesinnya tidak ada, lalu hilang sendiri begitu menyala lagi.
 pub fn veil(sh: Shell) -> AnyElement {
     let gone = signal(Gone::No);
     GONE.set(Some(gone));
-    effect(move || if gone.get() == Gone::Lost {
+    effect(move || if matches!(gone.get(), Gone::Lost | Gone::Updating) {
         set_interval(Duration::from_millis(2500), || {
             spawn(async { _ = crate::data::get::<Value>("/api/boot").await });
         });
     });
     let was = Cell::new(false);
     effect(move || {
-        let now = gone.get() == Gone::Lost;
+        let now = matches!(gone.get(), Gone::Lost | Gone::Updating);
         // Yang gagal dibaca selama mesinnya mati dibaca lagi.
         if was.replace(now) && !now {
             untracked(|| {
                 sh.toast.set(None);
+                // Mesinnya sudah berganti versi, jadi halamannya juga harus yang baru.
+                spawn(async move {
+                    let new = crate::data::get::<crate::data::Boot>("/api/boot").await.is_ok_and(|b| b.version != sh.boot.with_untracked(|b| b.version.clone()));
+                    if new && !untracked(|| sh.unsaved()) {
+                        host_post("reload", Value::Null);
+                    }
+                });
                 sh.load_library();
                 spawn(sh.watch_sources());
             });
@@ -71,6 +83,7 @@ pub fn veil(sh: Shell) -> AnyElement {
         let (title, note) = match gone.get() {
             Gone::No => return None,
             Gone::Lost => ("Tilik stopped", "Open Tilik again and this page will reconnect by itself. Your unsaved work is still here."),
+            Gone::Updating => ("Updating Tilik", "This page comes back by itself. If it takes longer than a minute, open Tilik again."),
             Gone::Quit => ("Tilik is closed", "You can close this tab. Double-click Tilik to open it again."),
         };
         Some(view().absolute().left(p(0.0)).right(p(0.0)).top(p(0.0)).bottom(p(0.0)).items_center().justify_center().bg(PAGE).text_color(INK2).on_press(|| ()).child(empty("power", title, note)))

@@ -31,7 +31,7 @@ Most analytics tools are servers. Someone has to host them, create accounts and 
 Tilik is a single program that opens in its own window. There is no server to set up, no account, and no Java, Node or Docker to install. Your data stays where it is.
 
 > [!NOTE]
-> Tilik is at version 0.5 and still young, so back up your data folder before you update. It is developed and tested on Linux. The Windows and macOS packages have not been tested on real machines yet, and reports from people who try them are very welcome.
+> Tilik is at version 0.5 and still young, so back up your data folder now and then. It is developed and tested on Linux. The Windows and macOS packages have not been tested on real machines yet, and reports from people who try them are very welcome.
 
 ## Install
 
@@ -44,6 +44,20 @@ Download the file for your system from the [Releases page](https://github.com/lu
 | Linux, 64-bit x86 | `Linux.tar.gz` | Run `./tilik`, or `./install.sh` to add it to your applications menu |
 
 The programs are not signed yet, so Windows and macOS warn you the first time. On Windows, choose **More info**, then **Run anyway**. On macOS, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+### Updates
+
+On Windows and Linux, Tilik updates itself. It gets a new version in the background, then shows **Restart to update**. If you don't press it, the new version is installed the next time you open Tilik. On macOS, Tilik tells you when there is a new version, and you install it yourself.
+
+Choose where updates come from in **Settings > Updates**:
+
+- **GitHub** asks this repository's Releases page once a day.
+- **Folder** looks in a folder on your computer or network, for computers without internet access. Put the package from the Releases page there without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.
+- **Off** never looks.
+
+Each update downloads the whole package, about 30 MB. Before a new version opens your data, Tilik copies `tilik.db`, which holds your questions, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
+
+Tilik can't replace itself in a folder it may not write to, such as `Program Files`. It then only tells you about the new version. Versions up to 0.5.0 can't update themselves, so download the next one by hand.
 
 <details>
 <summary>What the window needs</summary>
@@ -134,6 +148,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 ## Privacy and security
 
 - **Local only.** Tilik listens on `127.0.0.1`, so other computers cannot reach it. It also refuses requests that do not come from its own page.
+- **One request to the internet.** Tilik asks GitHub for new versions once a day, and downloads them from there. Nothing about you or your data is sent. Turn it off in **Settings > Updates**.
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
 - **No login.** Anyone who can use your computer account can open Tilik.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.

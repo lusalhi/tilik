@@ -17,6 +17,11 @@ If the window does not open
 Stop
   Close the window.
 
+Updates
+  Tilik gets new versions by itself and shows "Restart to update".
+  Choose GitHub, a folder, or off in Settings > Updates. Keep Tilik.exe in
+  a folder you can write to, not in Program Files.
+
 Your data
   Stored in %LOCALAPPDATA%\Tilik\data. To make a backup, close Tilik first,
   then copy that folder.

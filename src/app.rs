@@ -61,6 +61,7 @@ pub struct App {
     /// Tabel yang asalnya sedang dibaca ulang.
     pub watch: Watch,
     pub quit: Notify,
+    pub update: crate::update::Update,
     /// true selama data contoh sedang dibuat, supaya halaman depan tidak mengira datanya kosong.
     pub preparing: AtomicBool,
     /// Jendela Tilik sendiri, kalau sedang terbuka.
@@ -105,7 +106,7 @@ const ROUND: &str = "results_round";
 
 impl App {
     pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
-        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {

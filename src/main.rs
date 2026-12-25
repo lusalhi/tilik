@@ -18,6 +18,7 @@ mod starter;
 mod store;
 mod sync;
 mod types;
+mod update;
 mod window;
 
 use crate::types::{Fail, Res};
@@ -46,6 +47,10 @@ struct Args {
     view: View,
     sample: bool,
     detach: bool,
+    /// Tilik yang memintanya menyala lagi masih berhenti. Isinya port yang tadi dipakai.
+    again: Option<u16>,
+    /// Baru dipasang, dan versi lamanya menunggu di belakang untuk mengambil alih kalau gagal.
+    updated: bool,
 }
 
 const HELP: &str = "Tilik, a data analytics app that runs on your own computer.
@@ -64,7 +69,7 @@ Double-click to open it, or from a terminal:
 ";
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::Window, sample: true, detach: false };
+    let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::Window, sample: true, detach: false, again: None, updated: false };
     let mut behind = false;
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -79,6 +84,8 @@ fn args() -> Result<Args, String> {
             "--detach" => a.detach = true,
             // Dipakai Tilik sendiri untuk anak proses yang dilepas.
             "--behind" => behind = true,
+            "--again" => a.again = it.next().and_then(|p| p.parse().ok()),
+            "--updated" => a.updated = true,
             "--version" | "-V" => {
                 println!("tilik {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -116,11 +123,12 @@ fn show(url: &str) {
     }
 }
 
-async fn listen(want: Option<u16>) -> Res<TcpListener> {
+async fn listen(want: Option<u16>, before: Option<u16>) -> Res<TcpListener> {
     if let Some(p) = want {
         return TcpListener::bind(("127.0.0.1", p)).await.map_err(|e| Fail::with(format!("Port {p} can't be used."), e));
     }
-    for p in PORT..PORT + 20 {
+    // Port yang tadi dipakai didahulukan, supaya halaman yang masih terbuka di browser tersambung lagi.
+    for p in before.into_iter().chain(PORT..PORT + 20) {
         if let Ok(l) = TcpListener::bind(("127.0.0.1", p)).await {
             return Ok(l);
         }
@@ -174,7 +182,15 @@ fn wake(dir: &Path, view: View) {
 fn start(a: Args) -> Res<()> {
     let dir = data_dir(a.dir)?;
     let port_file = dir.join("tilik.port");
-    let Some(held) = lock(&dir)? else {
+    let mut held = lock(&dir)?;
+    for _ in 0..if a.again.is_some() { 200 } else { 0 } {
+        if held.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        held = lock(&dir)?;
+    }
+    let Some(mut held) = held else {
         wake(&dir, a.view);
         return Ok(());
     };
@@ -182,11 +198,17 @@ fn start(a: Args) -> Res<()> {
         drop(held);
         return desk::detach(&dir);
     }
+    if !a.updated {
+        held = match update::install(&dir, held, || lock(&dir).ok().flatten()) {
+            Ok(held) => held,
+            Err(code) => std::process::exit(code),
+        };
+    }
     let _ = std::fs::remove_file(&port_file);
     let app = Arc::new(app::App::new(store::Store::open(&dir.join("tilik.db"))?, last::Last::new(dir.join("results.db")), dir.clone()));
     app.settle()?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    let l = rt.block_on(listen(a.port))?;
+    let l = rt.block_on(listen(a.port, a.again))?;
     let port = l.local_addr()?.port();
     std::fs::write(&port_file, port.to_string())?;
     let url = format!("http://localhost:{port}");
@@ -209,6 +231,8 @@ fn start(a: Args) -> Res<()> {
     for s in app.store.sources()?.iter().filter(|s| s.kind != "sample" && s.status == "new") {
         app.sync_later(s.id);
     }
+    update::tidy(&dir);
+    rt.spawn(update::watch(app.clone()));
     let tidy = app.clone();
     rt.spawn(async move { tidy.tidy_copies().await });
     let server = rt.spawn(serve(l, app.clone(), port));
@@ -228,6 +252,8 @@ fn start(a: Args) -> Res<()> {
                 }
             }
         }
+        // Halaman yang tadi masih terbuka, dan memuat ulang dirinya sendiri.
+        View::Browser if a.again.is_some() => {}
         View::Browser => show(&url),
         View::Nothing => {}
     }
@@ -249,6 +275,9 @@ async fn serve(l: TcpListener, app: Arc<app::App>, port: u16) -> Res<()> {
             _ = stop.quit.notified() => tokio::time::sleep(Duration::from_millis(200)).await,
         }
         println!("  Tilik has stopped.");
+        if stop.update.again.load(Ordering::Relaxed) {
+            update::again(port);
+        }
         stop.window.send(window::Cmd::Exit);
         // Jangan menunggu halaman yang masih memegang sambungan.
         let port_file = stop.dir.join("tilik.port");
@@ -267,10 +296,13 @@ fn main() {
     // Driver databasenya membawa pustaka enkripsi yang berbeda, jadi yang dipakai harus ditentukan sekali di sini.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let out = args().map_err(Fail::new).and_then(start);
+    let out = args().map_err(Fail::new);
+    let quiet = out.as_ref().is_ok_and(|a| a.updated);
+    let out = out.and_then(start);
     if let Err(e) = out {
         eprintln!("\n  Tilik can't start: {e}\n");
-        if cfg!(windows) || !std::io::stderr().is_terminal() {
+        // Kalau baru dipasang, versi lamanya yang mengambil alih.
+        if !quiet && (cfg!(windows) || !std::io::stderr().is_terminal()) {
             desk::tell("Tilik can't start", &e.to_string());
         }
         std::process::exit(1);
