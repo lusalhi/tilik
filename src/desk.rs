@@ -135,22 +135,6 @@ pub fn pass_focus() {
     }
 }
 
-/// Taruh WebView2Loader.dll resmi dari Microsoft di folder data lalu muat dari sana.
-/// Dengan begitu Tilik tetap satu berkas, dan tetap bisa jalan kalau pemuatnya gagal.
-#[cfg(windows)]
-pub fn load_webview2(dir: &Path) -> Result<(), String> {
-    use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
-    const LOADER: &[u8] = include_bytes!("../vendor/webview2-loader/WebView2Loader.dll");
-    let dir = dir.join("webview");
-    let path = dir.join("WebView2Loader.dll");
-    if std::fs::read(&path).ok().as_deref() != Some(LOADER) {
-        std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, LOADER)).map_err(|e| e.to_string())?;
-    }
-    let p: Vec<u16> = { use std::os::windows::ffi::OsStrExt; path.as_os_str().encode_wide().chain([0]).collect() };
-    // SAFETY: alamat lengkap yang diakhiri nol, dan isinya baru saja dicocokkan dengan salinan di dalam program.
-    if unsafe { LoadLibraryW(p.as_ptr()) }.is_null() { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

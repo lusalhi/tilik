@@ -1,4 +1,4 @@
-//! Jendela Windows (WebView2) dan macOS (WKWebView) lewat tao dan wry.
+//! Jendela macOS (WKWebView) lewat tao dan wry.
 use super::{CLOSING, Cmd, MIN, Plan, Shape, outside};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,13 +28,6 @@ fn window(el: &EventLoop<Cmd>, plan: &Plan, shape: &Shape) -> Result<Window, Str
         }
     }
     b = b.with_inner_size(LogicalSize::new(w, h)).with_maximized(shape.maximized);
-    #[cfg(windows)]
-    {
-        use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
-        // Ikon kecil di bilah judul, ikon besar di bilah tugas dan Alt+Tab.
-        let icon = |px: u32| tao::window::Icon::from_resource(1, Some(tao::dpi::PhysicalSize::new(px, px))).ok();
-        b = b.with_window_icon(icon(32)).with_taskbar_icon(icon(256).or_else(|| icon(48)));
-    }
     b.build(el).map_err(|e| e.to_string())
 }
 
@@ -72,14 +65,11 @@ fn webview(win: &Rc<Window>, ctx: &mut WebContext, plan: Rc<Plan>) -> Result<Web
 }
 
 pub fn run(plan: Plan) -> Result<(), String> {
-    #[cfg(windows)]
-    crate::desk::load_webview2(&plan.dir)?;
     let mut el: EventLoop<Cmd> = EventLoopBuilder::with_user_event().build();
     let (mut shape, plan) = (Shape::load(&plan.dir), Rc::new(plan));
     let win = Rc::new(window(&el, &plan, &shape)?);
     let proxy = el.create_proxy();
     let remote = plan.remote.clone();
-    #[cfg(target_os = "macos")]
     let _menu = menu::install(remote.clone());
     remote.link(Some(Box::new(move |c| {
         let _ = proxy.send_event(c);
@@ -87,7 +77,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
     let mut ctx = WebContext::new(Some(plan.dir.join("webview")));
     let made = Arc::new(AtomicBool::new(false));
     std::thread::spawn({
-        let (made, url) = (made.clone(), plan.url.clone());
+        let (made, url) = (made.clone(), plan.url());
         move || {
             std::thread::sleep(Duration::from_secs(20));
             // Mesin webnya macet saat dibuka. Lebih baik tampil di browser daripada tidak muncul apa-apa.
@@ -156,7 +146,6 @@ pub fn run(plan: Plan) -> Result<(), String> {
 }
 
 /// Bilah menu macOS. Tanpa menu Edit, tombol salin dan tempel tidak bekerja di dalam halaman.
-#[cfg(target_os = "macos")]
 mod menu {
     use super::Cmd;
     use crate::window::{Remote, Step};

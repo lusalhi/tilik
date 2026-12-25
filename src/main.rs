@@ -34,6 +34,7 @@ const PORT: u16 = 7373;
 /// Cara Tilik ditampilkan.
 #[derive(Clone, Copy, PartialEq)]
 enum View {
+    /// Tilik punya jendelanya sendiri, jadi menutupnya berarti menutup Tilik.
     Window,
     Browser,
     Nothing,
@@ -71,6 +72,8 @@ fn args() -> Result<Args, String> {
             "--port" => a.port = Some(it.next().and_then(|p| p.parse().ok()).ok_or("--port needs a number from 1 to 65535")?),
             "--data-dir" => a.dir = Some(it.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
             "--browser" => a.view = View::Browser,
+            // Dulu memilih jendela yang sekarang sudah jadi bawaan.
+            "--native" => {}
             "--no-browser" => a.view = View::Nothing,
             "--no-sample" => a.sample = false,
             "--detach" => a.detach = true,
@@ -217,16 +220,11 @@ fn start(a: Args) -> Res<()> {
                 Some("light") => Some(false),
                 _ => None,
             };
-            match window::run(window::Plan { url: url.clone(), dir: dir.clone(), dark, remote: app.window.clone() }) {
+            match window::run(window::Plan { port, dir: dir.clone(), dark, remote: app.window.clone() }) {
                 Ok(()) => app.quit.notify_one(),
                 Err(e) => {
                     eprintln!("  Tilik's window can't be opened here ({e}), so it opens in your browser. To stop: Settings > Quit Tilik.");
                     show(&url);
-                    // Cukup dijelaskan sekali, bukan tiap kali Tilik dibuka.
-                    if cfg!(windows) && app.store.setting("told_no_window").is_none() {
-                        let _ = app.store.set_setting("told_no_window", "1");
-                        desk::tell("Tilik", "Tilik's own window needs Microsoft Edge WebView2, which was not found or could not start on this computer.\n\nTilik opened in your browser instead, and everything works there too. To stop it, go to Settings > Quit Tilik.\n\nTo get the window, install the WebView2 Runtime from Microsoft and open Tilik again.");
-                    }
                 }
             }
         }

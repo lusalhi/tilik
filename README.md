@@ -50,15 +50,16 @@ The programs are not signed yet, so Windows and macOS warn you the first time. O
 
 <br>
 
-Tilik uses the web engine your system already has.
+On Windows, nothing. Tilik draws its own window with [nsh](https://github.com/longbridge/nsh), which keeps it light.
+
+On macOS and Linux, Tilik uses the web engine your system already has.
 
 | System | Engine |
 | --- | --- |
-| Windows | WebView2, part of Windows 11 and up-to-date Windows 10 |
 | macOS | The system web engine, from Safari 16.2 or newer |
 | Linux | WebKitGTK 4.1, for example `libwebkit2gtk-4.1-0` on Ubuntu and Debian |
 
-If the engine is missing, Tilik opens in your browser instead, and everything works there too.
+If the engine is missing, Tilik opens in your browser instead, and everything works there too. You can also choose the browser yourself, on any system, with `--browser`.
 
 </details>
 
@@ -175,12 +176,16 @@ cd tilik
 cargo run --release
 ```
 
-Leave out `--release` while you work on the interface. Tilik then reads `web/` straight from the folder, so a reload shows your changes. Node is only needed to update the bundled web libraries.
+There are two interfaces. The Windows window is in `native/`. The one in `web/` is used on macOS and Linux, and in the browser on every system.
+
+- **Working on `web/`:** leave out `--release`. Tilik then reads `web/` straight from the folder, so a reload shows your changes. Node is only needed to update the bundled web libraries.
+- **Working on `native/` from Linux:** add `--features nsh` to open the Windows interface there. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
 
 Run the tests with:
 
 ```bash
 cargo test
+cargo test --manifest-path native/Cargo.toml
 ```
 
 ### How it is organized
@@ -190,9 +195,10 @@ cargo test
 | `src/` | The engine: web API (axum), import, export and storage |
 | `src/query/` | Turns questions and formulas into SQL |
 | `src/drivers/` | PostgreSQL, MySQL, Oracle, SQLite and DuckDB connections |
-| `src/window/` | The app window for Linux, Windows and macOS |
-| `web/` | The interface: Preact and htm as plain ES modules, with no build step |
-| `vendor/` | WebView2 bindings and loader for Windows, and the Oracle driver with support for 11g added |
+| `src/window/` | Opens the app window on Windows, macOS and Linux |
+| `native/` | The interface in the Windows window, in Rust with nsh |
+| `web/` | The interface on macOS and Linux and in the browser: Preact and htm as plain ES modules, with no build step |
+| `vendor/` | The Oracle driver with support for 11g added |
 | `tools/` | Packaging, icons, bundling of web libraries, and a check that Tilik starts |
 | `docs/` | Images for this page |
 

@@ -22,7 +22,7 @@ for t in TARGET:
 teks, kurang = {}, []
 for i in sorted(pakai, key=lambda i: paket[i]["name"]):
     p = paket[i]
-    if p["name"] == "tilik":
+    if p["name"] in ("tilik", "tilik-native"):
         continue
     d = os.path.dirname(p["manifest_path"])
     f = sorted({x for pola in ("LICEN[SC]E*", "COPYING*", "NOTICE*", "license*", "COPYRIGHT*") for x in glob.glob(os.path.join(d, pola)) if os.path.isfile(x)})
@@ -40,6 +40,5 @@ with open(os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt"), "w", encoding="utf-8")
         o.write("\n" + "=" * 78 + "\n" + "".join(f"{x}\n" for x in sorted(set(n))) + "-" * 78 + "\n\n" + s + "\n")
     # DuckDB membawa pustaka lain di dalam kodenya. Kalau DuckDB dinaikkan, berkas ini ikut diperbarui.
     o.write("\n" + "=" * 78 + "\nInside DuckDB\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/duckdb-licenses.txt"), encoding="utf-8").read())
-    o.write("\n" + "=" * 78 + "\nWebView2Loader.dll 1.0.3800.47 (Windows only)\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/webview2-loader/LICENSE.txt"), encoding="utf-8").read())
     o.write("\n" + "=" * 78 + "\nWeb interface libraries, fonts, and icons\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "web/vendor/LICENSES.txt"), encoding="utf-8").read())
 print(len(pakai) - 1, "pustaka,", len(teks), "teks lisensi,", len(kurang), "tanpa berkas")

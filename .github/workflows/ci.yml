@@ -62,6 +62,11 @@ jobs:
       - name: Run the tests
         run: cargo test --locked
 
+      # Antarmuka di jendela Windows.
+      - name: Run the tests of the Windows window
+        if: runner.os == 'Windows'
+        run: cargo test --locked --lib --manifest-path native/Cargo.toml --target-dir target
+
       - name: Build Tilik
         run: cargo build --locked
 
@@ -132,21 +137,21 @@ jobs:
       - name: Start Tilik and use it
         run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe
 
-      # Supaya isi jendelanya bisa dibaca dari luar. Di sini WebView2 mengabaikan variabel lingkungannya.
-      - name: Open WebView2 to the check
-        shell: pwsh
-        run: |
-          $k = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          New-Item -Path $k -Force | Out-Null
-          New-ItemProperty -Path $k -Name 'Tilik.exe' -Value '--remote-debugging-port=9333' | Out-Null
-
       - name: Open Tilik's window
-        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --devtools 9333 --foto jendela.png
+        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --foto jendela.png
+
+      # Memorinya juga dicatat saat grafiknya tampil, bukan hanya di halaman depan.
+      - name: Open a dashboard, copy it as an image and zoom in
+        if: ${{ !cancelled() }}
+        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --papan --foto dashboard.png --salin salinan.png
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
           name: Window on Windows
-          path: jendela.png
+          path: |
+            jendela.png
+            dashboard*.png
+            salinan.png
           if-no-files-found: ignore
           retention-days: 14

@@ -3,6 +3,10 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/tilik.ico");
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(web_window)");
+    if target != "windows" && std::env::var_os("CARGO_FEATURE_NSH").is_none() {
+        println!("cargo:rustc-cfg=web_window");
+    }
     if target == "macos" && !cfg!(target_os = "macos") {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/tools/kemas/macos/kerangka";
         println!("cargo:rerun-if-changed={dir}");

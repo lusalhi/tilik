@@ -1,0 +1,20 @@
+[package]
+name = "tilik-native"
+version = "0.5.0"
+edition = "2024"
+description = "Tilik's window drawn by the system itself, without a web engine."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+nsh-core = "=0.11.0"
+nsh-base = { version = "=0.11.0", default-features = false, features = ["editor"] }
+chrono-tz = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["svg"] }
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["svg"] }

@@ -1,0 +1,105 @@
+//! Beranda.
+use crate::app::{Page, Shell};
+use crate::data::{Item, Schema, Source, get};
+use crate::format::{ago, count};
+use crate::look::*;
+use crate::ui::*;
+use nsh_core::prelude::*;
+use std::rc::Rc;
+
+const GAP: f64 = 10.0;
+
+pub fn sign(x: &Item) -> &'static str {
+    match (x.kind.as_str(), x.shape.as_deref().unwrap_or("table")) {
+        ("folder", _) => "folder",
+        ("board", _) => "board",
+        (_, "box") => "spread",
+        (_, "share") => "stacked",
+        (_, s) => ["table", "number", "trend", "gauge", "line", "area", "bar", "combo", "row", "pie", "waterfall", "scatter", "funnel", "flow", "heat", "pivot"].into_iter().find(|k| *k == s).unwrap_or("table"),
+    }
+}
+pub fn kind(x: &Item) -> &'static str {
+    match x.kind.as_str() {
+        "board" => "Dashboard",
+        "folder" => "Folder",
+        _ => "Question",
+    }
+}
+
+/// Satu pilihan: ikon, nama, dan keterangannya.
+fn pick(w: f64, mark: &str, idea: bool, name: &str, note: String, go: impl Fn() + 'static) -> View {
+    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
+        .child(row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(if idea { WARN_WASH } else { NOOK }).text_color(if idea { WARN } else { INK2 }).child(icon(mark, 18.0)))
+        .child(view().flex_1().child(say(name.to_string(), 650, 14.0, 21.0).truncate()).child(say(note, 450, 12.0, 18.0).text_color(INK2).truncate()))
+}
+fn section(title: &'static str, note: &'static str, list: Vec<View>) -> View {
+    view().mt(p(30.0)).child(say(title, 700, 16.0, 21.6))
+        .when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(4.0))))
+        .child(view().flex_row().flex_wrap().gap(p(GAP)).mt(p(10.0)).children(list))
+}
+
+/// Tabel yang pantas dibuatkan ringkasan: id, nama, dan keterangannya.
+async fn suggested() -> Vec<(i64, String, String)> {
+    let mut all = get::<Vec<Source>>("/api/sources").await.unwrap_or_default();
+    // Yang milik pengguna didahulukan daripada data contoh.
+    all.sort_by_key(|s| s.kind == "sample");
+    let mut out = Vec::new();
+    for s in all.iter().filter(|s| s.status == "ready") {
+        let tables = get::<Schema>(format!("/api/sources/{}/schema", s.id)).await.unwrap_or_default().tables;
+        for t in s.suggested.iter().take(4).filter_map(|id| tables.iter().find(|t| t.id == *id)) {
+            out.push((t.id, t.label.clone(), t.row_count.map(|n| count(n, "row") + " \u{b7} ").unwrap_or_default() + &s.name));
+        }
+    }
+    out.truncate(6);
+    out
+}
+
+pub fn home(sh: Shell) -> View {
+    let ideas = signal(Rc::new(Vec::<(i64, String, String)>::new()));
+    sh.load_library();
+    // Dibaca lagi setiap kali daftar isinya berubah, misalnya setelah data contohnya selesai dibuat.
+    effect(move || {
+        sh.library.with(|_| ());
+        spawn(async move { ideas.set(Rc::new(suggested().await)) });
+    });
+    let open = move |x: &Item| {
+        let x = x.clone();
+        move || sh.open(&x)
+    };
+    let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/data")];
+    view().flex_1().child(scroll().flex_1().child(dynamic(move || {
+        let w = (window().width.0 as f64 - 48.0).min(1032.0);
+        // Kolomnya sebanyak yang muat, paling sempit 250.
+        let cols = ((w + GAP) / (250.0 + GAP)).floor().max(1.0);
+        let each = ((w - GAP * (cols - 1.0)) / cols).floor();
+        let four = if w >= 700.0 { 4.0 } else { 2.0 };
+        let start = ((w - 12.0 * (four - 1.0)) / four).floor();
+        let lib = sh.library.get().unwrap_or_default();
+        let live: Vec<&Item> = lib.iter().filter(|x| x.trashed_at.is_none()).collect();
+        let stars = live.iter().filter(|x| x.starred).map(|x| pick(each, sign(x), false, &x.name, kind(x).into(), open(x))).collect::<Vec<_>>();
+        let mut seen: Vec<&&Item> = live.iter().filter(|x| x.seen_at.is_some() && x.kind != "folder").collect();
+        seen.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
+        let seen = seen.into_iter().take(8).map(|x| pick(each, sign(x), false, &x.name, format!("{} \u{b7} {}", kind(x), ago(x.seen_at.as_deref().unwrap_or_default())), open(x))).collect::<Vec<_>>();
+        let tables = ideas.get();
+        let tables = tables.iter().map(|(id, name, note)| {
+            let id = *id;
+            pick(each, "sparkles", true, name, note.clone(), move || sh.go(Page::Summary(id)))
+        }).collect::<Vec<_>>();
+        view().w(p(w)).self_center().pt(p(28.0)).pb(p(80.0))
+            .child(say("What do you want to look at?", 700, 27.0, 33.75).letter_spacing(p(-0.54)).mt(p(10.0)).mb(p(18.0)))
+            .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
+                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
+                    "/data" => sh.go(Page::Data),
+                    "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
+                    "/sql" => sh.go(Page::sql(None)),
+                    _ => sh.go(Page::NewBoard),
+                })
+                    .child(icon(mark, 20.0).text_color(INK2).mb(p(9.0)))
+                    .child(say(name, 650, 14.5, 21.75))
+                    .child(say(note, 450, 13.0, 18.2).text_color(INK2))
+            })))
+            .when(!stars.is_empty(), |v| v.child(section("Starred", "", stars)))
+            .when(!tables.is_empty(), |v| v.child(section("Automatic summaries", "One click makes a dashboard with an overview of the table.", tables)))
+            .when(!seen.is_empty(), |v| v.child(section("Recently opened", "", seen)))
+    })))
+}

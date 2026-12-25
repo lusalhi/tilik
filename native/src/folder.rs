@@ -1,0 +1,315 @@
+//! Koleksi: isi satu folder, dan tempat sampahnya.
+use crate::app::{Page, Shell};
+use crate::data::{Item, del, post, put};
+use crate::format::{ago, count};
+use crate::home::{kind, sign};
+use crate::look::*;
+use crate::over::{Go, Row, away, item, risky, select};
+use crate::ui::*;
+use nsh_core::prelude::*;
+use serde_json::{Value, json};
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+/// Banding nama tanpa membedakan huruf besar, dan angka di dalamnya sebagai angka: "Tabel 2" sebelum "Tabel 10".
+fn natural(a: &str, b: &str) -> Ordering {
+    let cut = |s: &str| {
+        let mut out: Vec<(Option<u64>, String)> = Vec::new();
+        for c in s.to_lowercase().chars() {
+            let digit = c.is_ascii_digit();
+            match out.last_mut() {
+                Some((n, t)) if n.is_some() == digit => t.push(c),
+                _ => out.push((digit.then_some(0), c.to_string())),
+            }
+        }
+        out.into_iter().map(|(n, t)| (n.map(|_| t.parse().unwrap_or(u64::MAX)), t)).collect::<Vec<_>>()
+    };
+    for (x, y) in cut(a).iter().zip(cut(b).iter()) {
+        let o = match (x.0, y.0) {
+            (Some(m), Some(n)) => m.cmp(&n),
+            _ => x.1.cmp(&y.1),
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    a.chars().count().cmp(&b.chars().count())
+}
+/// Isi satu folder. Kalau ada yang dicari, seluruh koleksi ikut dilihat.
+fn within(lib: &[Item], id: Option<i64>, q: &str) -> Vec<Item> {
+    let q = q.trim().to_lowercase();
+    let mut out: Vec<Item> = lib.iter().filter(|x| x.trashed_at.is_none() && if q.is_empty() { x.folder_id == id } else { format!("{} {}", x.name, x.description.as_deref().unwrap_or_default()).to_lowercase().contains(&q) }).cloned().collect();
+    let rank = |x: &Item| ["folder", "board"].iter().position(|k| *k == x.kind).unwrap_or(2);
+    out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| natural(&a.name, &b.name)));
+    out
+}
+/// Folder dari yang paling luar sampai yang sedang dibuka.
+fn path(lib: &[Item], id: Option<i64>) -> Vec<Item> {
+    let find = |id: Option<i64>| lib.iter().find(|x| x.kind == "folder" && Some(x.id) == id);
+    let mut out: Vec<Item> = std::iter::successors(find(id), |f| find(f.folder_id)).take(20).cloned().collect();
+    out.reverse();
+    out
+}
+/// Semua folder sebagai pilihan bertingkat. Folder tidak bisa dipindah ke dalam dirinya sendiri.
+pub fn places(lib: &[Item], skip: Option<i64>) -> Vec<(Option<i64>, String)> {
+    fn walk(lib: &[Item], up: Option<i64>, skip: Option<i64>, deep: usize, out: &mut Vec<(Option<i64>, String)>) {
+        for f in lib.iter().filter(|x| x.kind == "folder" && x.trashed_at.is_none() && x.folder_id == up && Some(x.id) != skip) {
+            out.push((Some(f.id), "\u{2003}".repeat(deep) + &f.name));
+            if deep < 12 {
+                walk(lib, Some(f.id), skip, deep + 1, out);
+            }
+        }
+    }
+    let mut out = vec![(None, "Collection (top level)".to_string())];
+    walk(lib, None, skip, 1, &mut out);
+    out
+}
+
+impl Shell {
+    /// Ubah catatan satu isi koleksi, lalu baca lagi daftarnya.
+    pub fn tag(&self, x: &Item, patch: Value, then: impl Fn() + 'static) {
+        let (me, path) = (*self, format!("/api/library/{}/{}", x.kind, x.id));
+        spawn(async move {
+            match put(path, patch).await {
+                Ok(_) => {
+                    me.load_library();
+                    then();
+                }
+                Err(e) => me.failed(&e),
+            }
+        });
+    }
+    pub fn trash(&self, x: &Item, then: impl Fn() + 'static) {
+        let (me, x2) = (*self, x.clone());
+        self.tag(x, json!({ "trashed": true }), move || {
+            let back = x2.clone();
+            me.toast(format!("\"{}\" moved to trash.", x2.name), false, Some(("Undo", Rc::new(move || me.tag(&back, json!({ "trashed": false }), || ())))));
+            then();
+        });
+    }
+    pub fn move_to(&self, x: &Item) {
+        let (me, x) = (*self, x.clone());
+        self.dialog(format!("Move \"{}\"", x.name), 400.0, move || {
+            let to = signal(x.folder_id);
+            let all = untracked(|| me.library.get()).unwrap_or_default();
+            let (x, shut) = (x.clone(), move || me.dialog.set(None));
+            let skip = (x.kind == "folder").then_some(x.id);
+            let go: Go = Rc::new(move || {
+                let to = untracked(|| to.get());
+                me.tag(&x, json!({ "folder_id": to }), move || me.toast("Moved.", false, None));
+            });
+            (field("In folder", select(me, "In folder", move || to.get(), places(&all, skip), move |v| to.set(v))), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Main, "", "Move").on_press(move || {
+                away(&go);
+                shut();
+            })])
+        });
+    }
+    /// Folder baru di dalam `up`, atau ganti nama folder yang ada.
+    fn name_folder(&self, old: Option<Item>, up: Option<i64>) {
+        let me = *self;
+        self.dialog(if old.is_some() { "Rename folder" } else { "New folder" }, 400.0, move || {
+            let (old, shut) = (old.clone(), move || me.dialog.set(None));
+            let name = signal(old.as_ref().map_or(String::new(), |f| f.name.clone()));
+            let save: Go = Rc::new(move || {
+                let t = untracked(|| name.get()).trim().to_string();
+                if t.is_empty() {
+                    return;
+                }
+                let old = old.clone();
+                spawn(async move {
+                    let done = match old {
+                        Some(f) => put(format!("/api/folders/{}", f.id), json!({ "name": t, "parent_id": f.folder_id })).await,
+                        None => post("/api/folders", json!({ "name": t, "parent_id": up })).await,
+                    };
+                    match done {
+                        Ok(_) => {
+                            me.load_library();
+                            shut();
+                        }
+                        Err(e) => me.failed(&e),
+                    }
+                });
+            });
+            let (enter, press) = (save.clone(), save);
+            let blank = move || name.with(|n| n.trim().is_empty());
+            (field("Name", typed(name, "", true, move || away(&enter))), vec![button(Kind::Bare, "", "Cancel").on_press(shut), button(Kind::Main, "", "Save").opacity(move || if blank() { 0.5f32 } else { 1.0 }).on_press(move || away(&press))])
+        });
+    }
+    fn acts(&self, x: &Item, gone: impl Fn() + Clone + 'static) -> Vec<Row> {
+        let me = *self;
+        let with = |f: fn(&Shell, &Item)| {
+            let x = x.clone();
+            move || f(&me, &x)
+        };
+        let mut out = vec![item("star", if x.starred { "Remove star" } else { "Star" }, with(|s, x| s.tag(x, json!({ "starred": !x.starred }), || ())))];
+        if x.kind == "folder" {
+            out.push(item("pencil", "Rename", with(|s, x| s.name_folder(Some(x.clone()), None))));
+        }
+        out.push(item("folder", "Move", with(|s, x| s.move_to(x))));
+        out.push(Row::Line);
+        let x = x.clone();
+        out.push(risky("trash", "Move to trash", move || me.trash(&x, gone.clone())));
+        out
+    }
+    pub fn open(&self, x: &Item) {
+        match x.kind.as_str() {
+            "board" => self.go(Page::Board(x.id, Rc::default())),
+            "folder" => self.go(Page::Folder(Some(x.id))),
+            _ => self.go(Page::card(x.id)),
+        }
+    }
+}
+
+/// Lebar isi halaman yang tidak memenuhi jendela.
+pub fn broad() -> f64 {
+    (window().width.0 as f64 - 48.0).min(1032.0)
+}
+pub fn sheet() -> View {
+    view().w(move || p(broad())).self_center().pt(p(28.0)).pb(p(80.0))
+}
+pub fn title(name: &str, note: impl Into<String>, tools: Vec<View>) -> View {
+    let note = note.into();
+    view().flex_row().items_start().gap(p(8.0)).mb(p(20.0))
+        .child(view().flex_1().child(say(name.to_string(), 700, 23.0, 28.75).letter_spacing(p(-0.46))).when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(3.0)).max_w(p(560.0)))))
+        .children(tools)
+}
+/// Jalan kembali ke folder di atasnya.
+pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
+    let mut out = row().gap(p(5.0)).mb(p(7.0)).text_color(INK3);
+    for (i, (name, to)) in ups.into_iter().enumerate() {
+        out = out.when(i > 0, |v| v.child(icon("chevRight", 13.0))).child(say(name.clone(), 600, 13.0, 19.5).hover(|s| s.text_color(LINK)).cursor_pointer().accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || sh.go(to.clone())));
+    }
+    out
+}
+fn badge(x: &Item) -> View {
+    row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(NOOK).text_color(INK2).child(icon(sign(x), 17.0))
+}
+/// Daftar berbingkai. Garis pemisahnya milik baris di bawahnya, seperti di web.
+pub fn list(rows: Vec<View>) -> View {
+    let n = rows.len();
+    view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).children(rows.into_iter().enumerate().map(move |(i, r)| {
+        let (top, end) = (if i == 0 { 11.0 } else { 0.0 }, if i + 1 == n { 11.0 } else { 0.0 });
+        r.min_h(p(if i == 0 { 50.0 } else { 51.0 })).pl(p(16.0)).pr(p(12.0)).gap(p(10.0)).rounded_t(p(top)).rounded_b(p(end)).when(i > 0, |r| r.border_t(p(1.0)).border_t_color(LINE2)).hover(|s| s.bg(fade(WASH, 0.55, 0.55)))
+    }))
+}
+
+pub fn folder(sh: Shell, id: Option<i64>) -> View {
+    let q = signal(String::new());
+    sh.load_library();
+    let bare = |sign: &str, name: &'static str| button(Kind::Bare, sign, name);
+    let head = dynamic(move || {
+        let lib = sh.library.get()?;
+        let ups = path(&lib, id);
+        let me = ups.last().cloned();
+        let mut tools = Vec::new();
+        if id.is_none() {
+            tools.push(bare("trash", "Trash").on_press(move || sh.go(Page::Trash)));
+        }
+        tools.push(button(Kind::Soft, "folderPlus", "New folder").on_press(move || sh.name_folder(None, id)));
+        if let Some(x) = me.clone() {
+            tools.push(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| {
+                let up = x.folder_id;
+                sh.menu_under(e, 34.0, 34.0, true, sh.acts(&x, move || sh.go(Page::Folder(up))));
+            }));
+        }
+        let note = if id.is_none() { "All saved questions and dashboards." } else { "" };
+        Some(view().when(id.is_some(), |v| v.child(crumbs(sh, std::iter::once(("Collection".to_string(), Page::Folder(None))).chain(ups[..ups.len().saturating_sub(1)].iter().map(|f| (f.name.clone(), Page::Folder(Some(f.id))))).collect()))).child(title(me.as_ref().map_or("Collection", |x| &x.name), note, tools)))
+    });
+    let find = row().h(p(40.0)).px(p(13.0)).gap(p(9.0)).mb(p(12.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3)
+        .child(icon("search", 16.0)).child(line(q, "Search the whole collection", false));
+    let rows = dynamic(move || {
+        let Some(lib) = sh.library.get() else { return loading() };
+        let look = q.with(|q| !q.trim().is_empty());
+        let all = q.with(|q| within(&lib, id, q));
+        if all.is_empty() {
+            return match look {
+                true => empty("search", "No matches", ""),
+                false => empty("folder", "Nothing here yet", "Questions and dashboards you save here will appear in this list.").child(button(Kind::Main, "", "Create a question").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
+            };
+        }
+        list(all.into_iter().map(|x| {
+            let over = signal(false);
+            let side = if x.kind == "folder" { count(lib.iter().filter(|y| y.trashed_at.is_none() && y.folder_id == Some(x.id)).count() as i64, "item") } else { ago(x.updated_at.as_deref().unwrap_or_default()) };
+            let (go, menu) = (x.clone(), x.clone());
+            row()
+                .child(row().flex_1().min_w(p(0.0)).gap(p(12.0)).py(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(x.name.clone())
+                    .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.open(&go))
+                    .child(badge(&x))
+                    .child(view().flex_1().min_w(p(0.0)).child(say(x.name.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).truncate())
+                        .when_some(x.description.clone().filter(|d| !d.is_empty()), |v, d| v.child(say(d, 450, 12.5, 18.75).text_color(INK2).truncate()))))
+                .when(x.starred, |v| v.child(icon_full("star", 14.0).text_color(KUNYIT)))
+                .child(say(side, 450, 13.0, 19.5).text_color(INK2).whitespace_nowrap().flex_none())
+                .child(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, sh.acts(&menu, || ()))))
+        }).collect())
+    });
+    let lost = move || id.is_some() && sh.library.with(|l| l.as_ref().is_some_and(|l| path(l, id).last().is_none_or(|f| f.trashed_at.is_some())));
+    view().flex_1().child(dynamic(move || lost().then(|| empty("folder", "This folder doesn't exist", "").child(button(Kind::Soft, "", "Open Collection").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))))))
+        .child(scroll().flex_1().child(sheet().child(head).child(find).child(rows)))
+}
+
+pub fn trash(sh: Shell) -> View {
+    sh.load_library();
+    let purge = move |all: Vec<Item>| {
+        let title = if all.len() > 1 { "Empty the trash?".to_string() } else { format!("Delete \"{}\" forever?", all[0].name) };
+        sh.confirm(title, "Deleted items can't be restored.", "Delete forever", move || {
+            let all = all.clone();
+            spawn(async move {
+                for x in all {
+                    if let Err(e) = del(format!("/api/library/{}/{}", x.kind, x.id)).await {
+                        sh.failed(&e);
+                        break;
+                    }
+                }
+                sh.load_library();
+            });
+        });
+    };
+    view().flex_1().child(scroll().flex_1().child(sheet().child(dynamic(move || {
+        let Some(lib) = sh.library.get() else { return loading() };
+        let mut all: Vec<Item> = lib.iter().filter(|x| x.trashed_at.is_some()).cloned().collect();
+        all.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));
+        let every = all.clone();
+        let tools = if all.is_empty() { Vec::new() } else { vec![button(Kind::Danger, "trash", "Empty trash").on_press(move || purge(every.clone()))] };
+        let body = if all.is_empty() {
+            empty("trash", "The trash is empty", "")
+        } else {
+            list(all.into_iter().map(|x| {
+                let (back, gone) = (x.clone(), x.clone());
+                row().child(badge(&x))
+                    .child(view().flex_1().min_w(p(0.0)).py(p(5.0)).child(say(x.name.clone(), 650, 14.0, 21.0).truncate()).child(say(format!("{}, trashed {}", kind(&x), ago(x.trashed_at.as_deref().unwrap_or_default())), 450, 12.5, 18.75).text_color(INK2).truncate()))
+                    .child(small("restore", "Restore").on_press(move || {
+                        let name = back.name.clone();
+                        sh.tag(&back, json!({ "trashed": false }), move || sh.toast(format!("\"{name}\" restored."), false, None));
+                    }))
+                    .child(tool("Delete forever", 28.0, icon("trash", 14.0)).on_press(move || purge(vec![gone.clone()])))
+            }).collect())
+        };
+        view().child(crumbs(sh, vec![("Collection".into(), Page::Folder(None))])).child(title("Trash", "You can restore items at any time until they are deleted forever.", tools)).child(body)
+    }))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn it(kind: &str, id: i64, name: &str, up: Option<i64>) -> Item {
+        Item { kind: kind.into(), id, name: name.into(), folder_id: up, ..Default::default() }
+    }
+
+    #[test]
+    fn folders_come_first_and_numbers_sort_as_numbers() {
+        let lib = [it("card", 1, "Tabel 10", None), it("card", 2, "tabel 2", None), it("board", 3, "Zeta", None), it("folder", 4, "Yudi", None), it("card", 5, "Dalam", Some(4))];
+        let names = |id, q: &str| within(&lib, id, q).into_iter().map(|x| x.name).collect::<Vec<_>>();
+        assert_eq!(names(None, ""), ["Yudi", "Zeta", "tabel 2", "Tabel 10"]);
+        assert_eq!(names(Some(4), ""), ["Dalam"]);
+        assert_eq!(names(None, "DAL"), ["Dalam"]);
+    }
+
+    #[test]
+    fn a_folder_cannot_move_into_itself() {
+        let lib = [it("folder", 1, "A", None), it("folder", 2, "B", Some(1)), it("folder", 3, "C", None)];
+        assert_eq!(places(&lib, Some(1)), [(None, "Collection (top level)".to_string()), (Some(3), "\u{2003}C".to_string())]);
+        assert_eq!(path(&lib, Some(2)).iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
+        assert!(path(&lib, None).is_empty());
+    }
+}

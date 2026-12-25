@@ -8,11 +8,11 @@ If Windows says "Windows protected your PC"
   Click "More info", then "Run anyway". Windows shows this because Tilik
   does not have a paid digital signature.
 
-If Tilik opens in your browser instead of its own window
-  The window uses Microsoft Edge WebView2, which comes with Windows 11 and
-  with up-to-date Windows 10. If it is missing, install the "Evergreen"
-  WebView2 Runtime from Microsoft, then open Tilik again.
-  Everything also works in the browser.
+If the window does not open
+  Use Tilik in your browser instead. Open Command Prompt in this folder
+  and run:
+    Tilik.exe --browser
+  To stop it there: Settings > Quit Tilik.
 
 Stop
   Close the window.
