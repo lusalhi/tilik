@@ -267,7 +267,7 @@ fn zone(d: Desk, (z, sign, title, hold): (Zone, &'static str, &'static str, &'st
             .when(z != Zone::Filters, |v| v.can_drop(accept(d, z)).on_drag_over(move |e: &DragEvent| mark.set(Some((z, side(e))))).on_drag_leave(move |_: &DragEvent| mark.set(None)).on_drop(move |e: &DragEvent| land(e, side(e)))
                 .child(line(k, false)).when(k + 1 == n, |v| v.child(line(n, true))))
     });
-    view().px(p(12.0)).pt(p(8.0)).pb(p(11.0)).border_b(p(1.0)).border_b_color(LINE2).soft().bg(move || if over() { fade(INK, 0.05, 0.05) } else { fade(INK, 0.0, 0.0) }).accessible(true).label(title)
+    view().px(p(12.0)).pt(p(8.0)).pb(p(11.0)).border_b(p(1.0)).border_b_color(LINE2).soft().bg(move || if over() { fade(INK, 0.05, 0.03) } else { fade(INK, 0.0, 0.0) }).accessible(true).label(title)
         .can_drop(accept(d, z)).on_drag_over(move |_: &DragEvent| mark.set(Some((z, n)))).on_drag_leave(move |_: &DragEvent| mark.set(None)).on_drop(move |e: &DragEvent| last(e, n))
         .child(row().gap(p(7.0)).mb(p(5.0)).text_color(INK2).child(icon(sign, 14.0)).child(say(title, 650, 13.0, 19.5).text_color(INK).flex_1()).child(more))
         .child(if n == 0 {
@@ -321,7 +321,7 @@ fn fields(d: Desk) -> View {
             Line::Item(e) => source(d, e.icon, e.name, e.hint.parse::<usize>().ok().and_then(|i| refs.get(i)).map(|c| (*c).clone()), used),
         }))
     });
-    view().flex_1().min_h(p(120.0)).soft().bg(move || if over.get() { fade(INK, 0.05, 0.05) } else { fade(INK, 0.0, 0.0) })
+    view().flex_1().min_h(p(120.0)).soft().bg(move || if over.get() { fade(INK, 0.05, 0.03) } else { fade(INK, 0.0, 0.0) })
         .can_drop(CanDrop::new(|v: &DragValue| matches!(v.downcast_ref::<Load>(), Some(Load::Piece(..)))))
         .on_drag_enter(move |_: &DragEvent| over.set(true)).on_drag_leave(move |_: &DragEvent| over.set(false))
         .on_drop(move |e: &DragEvent| {
