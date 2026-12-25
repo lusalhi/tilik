@@ -13,6 +13,8 @@ import { SaveDialog, MoveDialog, SqlDialog, HistoryDialog, OldVersion, trashItem
 import { columnsOf, refLabel, sameRef, meet, askUrl, pack, pin, tidy, BUCKETS } from "./model.js";
 import { Grid, settle, room, split, join, nextTab } from "./layout.js";
 import { JumpDialog, goalOf, jumpUrl } from "./jump.js";
+import { useRenewed } from "./copies.js";
+import { CardAge, ageMenu } from "./files.js";
 import { go, rewrite, unsaved } from "./router.js";
 
 let serial = 0;
@@ -514,6 +516,8 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
     return () => stop.abort();
   }, [key, tick, turn]);
   const title = t.opts.title || card.name;
+  // Salinan yang dibaca kartu ini baru diperbarui, jadi hasilnya dihitung lagi.
+  useRenewed(r.res?.copies, () => { kept.delete(t.k); setTurn((n) => n + 1); });
   useEffect(() => live.set(t.k, card.trashed ? null : { title, box, busy: r.busy, has: !!r.res, at: r.at, error: r.error }), [title, r]);
   useEffect(() => () => live.set(t.k, null), []);
   const now = useMemo(() => tidy(merged(card.ask, x)), [key]);
@@ -529,7 +533,8 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
   // Kartu angka menaruh ikon dan garis kecilnya sejajar dengan judul, jadi kepalanya digambar bersama isinya.
   const kpi = !card.trashed && r.res && isKpi(shapeOf(r.res, card.viz)) && (r.res.rows.length > 0);
   // Yang sedang diperbarui cukup disebut di kepala dashboard. Yang gagal ditandai juga di kartunya.
-  const aged = r.res && r.at && r.error && html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="aged" width=${300} align="end" label=${`Could not update. These results are from ${ago(r.at)}.`} panel=${(close) => html`<div class="form"><p><b>These results are from ${when(r.at)}.</b> Tilik could not update them.</p><${Problem} error=${r.error} retry=${() => { close(); setTurn(turn + 1); }} /></div>`}><${Icon} n="alert" size=${14} /><span>${ago(r.at)}</span><//></span>`;
+  const aged = r.res && r.at && r.error && html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="aged" width=${300} align="end" label=${`Could not update. These results are from ${ago(r.at)}.`} panel=${(close) => html`<div class="form"><p><b>These results are from ${when(r.at)}.</b> Tilik could not update them.</p><${Problem} error=${r.error} retry=${() => { close(); setTurn(turn + 1); }} /></div>`}><${Icon} n="alert" size=${14} /><span>${ago(r.at)}</span><//></span>`
+    || r.res?.copies && html`<${CardAge} used=${r.res.copies} />`;
   const bar = (icon, side) => html`<header ...${edit ? { onPointerDown: grab.onPointerDown } : {}}>
       ${icon}${edit ? html`<span class="tile-t" title=${title}>${title}</span>` : html`<a class="tile-t" href=${href} title=${title}>${title}</a>`}
       ${card.description && html`<span class="tip-i" title=${card.description}><${Icon} n="info" size=${14} /></span>`}
@@ -538,7 +543,7 @@ function CardTile({ t, S, params, values, edit, tick, grab, tools, setValue, onC
       <span class="grow"></span>${aged}${!edit && side}
       ${edit ? html`<span onPointerDown=${(e) => e.stopPropagation()}><${Drop} class="btn bare small square" align="end" width=${280} label="Title and click" panel=${(close) => html`<${TileTitle} t=${t} onSave=${(v) => { onChange((o) => ({ ...o, opts: { ...o.opts, title: v || undefined } })); close(); }} />
           <div class="tile-link"><span class="field-label">When clicked</span><button type="button" class="menu-item" onClick=${() => { close(); setLink(true); }}><${Icon} n=${t.opts.jump ? "board" : "list"} /><span class="grow">${!t.opts.jump ? "Show a menu" : goal ? `Open \u201c${goal.name}\u201d` : "Linked dashboard is gone"}</span><${Icon} n="chevRight" size=${14} /></button></div>`}><${Icon} n="pencil" size=${14} /><//>${tools}</span>`
-        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[leap && kpi && { label: `Open \u201c${goal.name}\u201d`, icon: "board", on: () => leap({}) }, { label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
+        : html`<span class="tile-more"><${Menu} class="btn bare small square" items=${[...ageMenu(r.res?.copies), leap && kpi && { label: `Open \u201c${goal.name}\u201d`, icon: "board", on: () => leap({}) }, { label: insight || !card.id ? "Open as question" : "Open question", icon: "expand", on: () => go(href) }, card.ask.query && { label: "View SQL", icon: "sql", on: () => post("/api/sql", { ask: now }).then((s) => setSql(s.sql), failed) }, r.res && { label: "Copy as image", icon: "image", on: () => copyImage({ from: box.current, title, note: picked(box.current.closest("main"), [...x.missed, ...params.filter((p) => p.type === "unit" && !x.unit).map((p) => p.name)]) }) }, "-", { title: "Download all rows" }, ...["xlsx", "csv"].map((f) => ({ label: f === "xlsx" ? "Excel (.xlsx)" : "CSV", icon: "download", on: () => download({ ...body, format: f, name: title }).catch(failed) }))]} /></span>`}
     </header>`;
   return html`<div class=${cls("tile-in", kpi && "has-kpi", r.busy ? "is-busy" : r.error && "is-bad")}>${!kpi && bar()}
     <div class=${cls("tile-b", r.busy && r.res && !r.at && "stale", leap && kpi && "leaps")} ref=${box} ...${leap && kpi ? { title: `Open \u201c${goal.name}\u201d`, onClick: (e) => !e.target.closest("a,button") && leap({}) } : {}}>

@@ -4,6 +4,7 @@ import { boot, loadBoot, offline, sources, loadSources, library, loadLibrary, sc
 import { Icon, Menu, Confirms, Toasts, Dialog, SearchList, Problem, Loading, Empty } from "./ui.js";
 import { useWhere, go } from "./router.js";
 import { HomePage, FolderPage, TrashPage, itemUrl, itemIcon } from "./home.js";
+import { Asking, upInto } from "./files.js";
 import { DataPage, SourcePage, TablePage, Upload } from "./data.js";
 import { AskPage } from "./ask.js";
 import { BoardPage, NewBoard, InsightPage } from "./board.js";
@@ -63,7 +64,7 @@ const TooOld = () => html`<main class="page"><h1>This computer's web engine is t
   ${inWindow && html`<p><button type="button" class="btn main" onClick=${openInBrowser}>Open in browser</button></p>`}</main>`;
 
 function App() {
-  const b = boot.use(), w = useWhere();
+  const b = boot.use(), w = useWhere(), into = upInto.use();
   const [bad, setBad] = useState(null), [find, setFind] = useState(false), [dlg, setDlg] = useState(null);
   useEffect(() => { loadBoot().catch(setBad); loadLibrary().catch(() => {}); }, []);
   useKey((e) => (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k", () => setFind(true));
@@ -87,7 +88,7 @@ function App() {
   return html`<${Bar} at=${hit?.tab} find=${() => setFind(true)} open=${setDlg} />
     ${hit ? hit.f(hit.m, w) : html`<main class="page"><${Empty} icon="search" title="This page doesn't exist" action=${html`<a class="btn main" href="/">Go to home</a>`} /></main>`}
     ${find && html`<${Finder} onClose=${() => setFind(false)} />`}${dlg === "folder" && html`<${FolderDialog} onClose=${() => setDlg(null)} />`}${dlg === "upload" && html`<${Upload} onClose=${() => setDlg(null)} />`}
-    <${Confirms} /><${Toasts} /><${Offline} />`;
+    ${into && html`<${Upload} into=${into} onClose=${() => upInto.set(null)} />`}<${Asking} /><${Confirms} /><${Toasts} /><${Offline} />`;
 }
 
 // Tunggu huruf termuat dulu, karena lebar kolom dan label grafik dihitung dari ukuran hurufnya.

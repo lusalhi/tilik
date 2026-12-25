@@ -35,6 +35,8 @@ pub enum Kind {
     NumberDot,
     /// 1,234.5
     NumberComma,
+    /// Angka yang cara menulisnya berbeda di tiap berkas. Hanya untuk isi folder.
+    NumberEach,
     Date,
     /// Hari dulu: 31/12/2024
     DateDmy,
@@ -56,7 +58,7 @@ pub struct ColPlan {
     pub note: Option<&'static str>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ColPick {
     pub name: String,
     pub kind: Kind,
@@ -175,6 +177,22 @@ fn read_excel(bytes: Vec<u8>) -> Res<Vec<Sheet>> {
         out.push(Sheet { name, head, rows });
     }
     if out.is_empty() { Err(Fail::new("None of the sheets contain data.")) } else { Ok(out) }
+}
+
+/// Paling besar segini satu berkas, karena isinya dibaca ke memori.
+pub const LIMIT: u64 = 300 << 20;
+
+/// Baca berkas langsung dari tempatnya di komputer ini.
+pub fn read_path(path: &Path) -> Res<Vec<Sheet>> {
+    let bad = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => Fail::new("This file is no longer there."),
+        std::io::ErrorKind::PermissionDenied => Fail::with("This file can't be opened. Another program may be using it, or you may not have access to it.", e),
+        _ => Fail::with("This file can't be opened.", e),
+    };
+    if std::fs::metadata(path).map_err(bad)?.len() > LIMIT {
+        return Err(Fail::new("This file is larger than 300 MB, which is too big to read."));
+    }
+    read(std::fs::read(path).map_err(bad)?, &path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 pub fn read(bytes: Vec<u8>, file: &str) -> Res<Vec<Sheet>> {
@@ -342,6 +360,7 @@ fn truth(s: &str) -> Option<bool> {
 }
 
 fn convert(c: &Cell, k: Kind) -> Option<Cell> {
+    let k = if k == Kind::NumberEach { Kind::Number } else { k };
     match (c, k) {
         (Cell::Empty, _) => Some(Cell::Empty),
         (c, Kind::Text) => Some(Cell::Text(show(c))),
@@ -355,45 +374,157 @@ fn convert(c: &Cell, k: Kind) -> Option<Cell> {
     }
 }
 
+/// Semua cara membaca isi kolom selain sebagai teks.
+const READ: [Kind; 7] = [Kind::Number, Kind::NumberDot, Kind::NumberComma, Kind::Date, Kind::DateDmy, Kind::DateMdy, Kind::Bool];
+
+impl Kind {
+    /// Cara baca yang menghasilkan jenis isi yang sama, misalnya sesama angka.
+    fn family(self) -> Kind {
+        match self {
+            Kind::NumberDot | Kind::NumberComma | Kind::NumberEach => Kind::Number,
+            Kind::DateDmy | Kind::DateMdy => Kind::Date,
+            k => k,
+        }
+    }
+}
+
+/// Catatan isi satu kolom. Bisa digabung, supaya kolom yang tersebar di banyak berkas tetap dinilai sebagai satu kolom.
+#[derive(Clone, Debug)]
+pub struct Tally {
+    fits: Vec<Kind>,
+    any: bool,
+    dot: bool,
+    comma: bool,
+    /// Setiap titik atau koma di kolom ini berada di tempat pemisah ribuan.
+    dots: bool,
+    commas: bool,
+    /// Titik berarti ribuan di satu berkas, dan desimal di berkas lain.
+    clash: bool,
+    samples: Vec<String>,
+    blanks: usize,
+}
+
+impl Tally {
+    pub fn of<'a>(cells: impl Iterator<Item = &'a Cell>) -> Tally {
+        let (mut vals, mut blanks) = (vec![], 0);
+        for c in cells {
+            if *c == Cell::Empty { blanks += 1 } else { vals.push(c) }
+        }
+        let texts = || vals.iter().filter_map(|c| if let Cell::Text(t) = c { Some(t.as_str()) } else { None });
+        let has = |c: char| texts().any(|t| t.contains(c));
+        let grouped = |sep: char| texts().filter(|t| t.contains(sep)).all(|t| bare(t).is_some_and(|(_, b)| b.split(sep).skip(1).all(|p| p.len() == 3 || p.contains([',', '.']))));
+        Tally {
+            fits: READ.into_iter().filter(|k| vals.iter().all(|c| convert(c, *k).is_some())).collect(),
+            any: !vals.is_empty(),
+            dot: has('.'),
+            comma: has(','),
+            dots: grouped('.'),
+            commas: grouped(','),
+            clash: false,
+            samples: vals.iter().take(3).map(|c| show(c)).collect(),
+            blanks,
+        }
+    }
+
+    /// Cara baca yang paling cocok menurut catatan ini sendiri. None kalau tidak ada isinya.
+    fn lean(&self) -> Option<Kind> {
+        self.any.then(|| self.clone().plan("").kind)
+    }
+
+    /// Gabungkan catatan kolom yang sama dari berkas lain.
+    pub fn add(&mut self, o: Tally) {
+        let (a, b) = (self.lean(), o.lean());
+        let marked = (self.dot || self.comma) && (o.dot || o.comma);
+        self.fits.retain(|k| o.fits.contains(k));
+        if let (Some(a), Some(b)) = (a, b)
+            && a.family() == b.family()
+            && matches!(a.family(), Kind::Number | Kind::Date)
+        {
+            self.clash |= o.clash || (marked && a.family() == Kind::Number && (a == Kind::NumberDot) != (b == Kind::NumberDot));
+            // Setiap berkasnya bisa dibaca, hanya cara menulisnya yang berbeda. Penyesuaiannya dilakukan per berkas.
+            if self.fits.is_empty() {
+                self.fits.push(if a.family() == Kind::Number { Kind::NumberEach } else { Kind::DateDmy });
+            }
+        }
+        self.any |= o.any;
+        self.dot |= o.dot;
+        self.comma |= o.comma;
+        self.dots &= o.dots;
+        self.commas &= o.commas;
+        self.blanks += o.blanks;
+        self.samples.extend(o.samples);
+        self.samples.truncate(3);
+    }
+
+    pub fn plan(self, name: &str) -> ColPlan {
+        let mut options = if self.any { self.fits } else { vec![] };
+        // "15.000" bisa berarti lima belas ribu atau 15 koma nol.
+        let mut note = None;
+        let kind = if self.dot && self.dots && options.contains(&Kind::NumberDot) {
+            if options.contains(&Kind::Number) {
+                note = Some("Dots are read as thousands separators.");
+            }
+            Kind::NumberDot
+        } else if self.comma && self.commas && options.contains(&Kind::NumberComma) {
+            if options.contains(&Kind::NumberDot) {
+                note = Some("Commas are read as thousands separators.");
+            }
+            Kind::NumberComma
+        } else {
+            options.first().copied().unwrap_or(Kind::Text)
+        };
+        if self.clash {
+            note = Some(if kind == Kind::NumberEach { "Files write numbers differently, so each file is read in its own way." } else { "Some files use dots or commas differently. Check these numbers." });
+            if !options.contains(&Kind::NumberEach) {
+                options.push(Kind::NumberEach);
+            }
+        }
+        if kind == Kind::DateDmy && options.contains(&Kind::DateMdy) {
+            note = Some("Dates are read day first, then month.");
+        }
+        // Tanpa titik atau koma, ketiga cara baca angka sama saja.
+        if !self.dot && !self.comma && options.contains(&Kind::Number) {
+            options.retain(|k| !matches!(k, Kind::NumberDot | Kind::NumberComma));
+        }
+        if options.contains(&Kind::Date) {
+            options.retain(|k| !matches!(k, Kind::DateDmy | Kind::DateMdy));
+        }
+        options.extend([Kind::Text, Kind::Skip]);
+        ColPlan { name: name.into(), kind, options, samples: self.samples, blanks: self.blanks, note }
+    }
+}
+
+pub fn tally(s: &Sheet) -> Vec<Tally> {
+    (0..s.head.len()).map(|i| Tally::of(s.rows.iter().map(|r| &r[i]))).collect()
+}
+
 pub fn plan(s: &Sheet) -> Vec<ColPlan> {
-    (0..s.head.len())
-        .map(|i| {
-            let vals: Vec<&Cell> = s.rows.iter().map(|r| &r[i]).filter(|c| **c != Cell::Empty).collect();
-            let fits = |k: Kind| !vals.is_empty() && vals.iter().all(|c| convert(c, k).is_some());
-            let mut options: Vec<Kind> =
-                [Kind::Number, Kind::NumberDot, Kind::NumberComma, Kind::Date, Kind::DateDmy, Kind::DateMdy, Kind::Bool].into_iter().filter(|k| fits(*k)).collect();
-            let texts = || vals.iter().filter_map(|c| if let Cell::Text(t) = c { Some(t.as_str()) } else { None });
-            let has = |c: char| texts().any(|t| t.contains(c));
-            // "15.000" bisa berarti lima belas ribu atau 15 koma nol.
-            let grouped = |k: Kind, sep: char| options.contains(&k) && texts().filter(|t| t.contains(sep)).all(|t| bare(t).is_some_and(|(_, b)| b.split(sep).skip(1).all(|p| p.len() == 3 || p.contains([',', '.']))));
-            let mut note = None;
-            let kind = if has('.') && grouped(Kind::NumberDot, '.') {
-                if options.contains(&Kind::Number) {
-                    note = Some("Dots are read as thousands separators.");
-                }
-                Kind::NumberDot
-            } else if has(',') && grouped(Kind::NumberComma, ',') {
-                if options.contains(&Kind::NumberDot) {
-                    note = Some("Commas are read as thousands separators.");
-                }
-                Kind::NumberComma
-            } else {
-                options.first().copied().unwrap_or(Kind::Text)
-            };
-            if kind == Kind::DateDmy && options.contains(&Kind::DateMdy) {
-                note = Some("Dates are read day first, then month.");
-            }
-            // Tanpa titik atau koma, ketiga cara baca angka sama saja.
-            if !has('.') && !has(',') && options.contains(&Kind::Number) {
-                options.retain(|k| !matches!(k, Kind::NumberDot | Kind::NumberComma));
-            }
-            if options.contains(&Kind::Date) {
-                options.retain(|k| !matches!(k, Kind::DateDmy | Kind::DateMdy));
-            }
-            options.extend([Kind::Text, Kind::Skip]);
-            ColPlan { name: s.head[i].clone(), kind, options, samples: vals.iter().take(3).map(|c| show(c)).collect(), blanks: s.rows.len() - vals.len(), note }
-        })
-        .collect()
+    tally(s).into_iter().zip(&s.head).map(|(t, h)| t.plan(h)).collect()
+}
+
+/// Isi yang tidak bisa dibaca dengan cara yang diminta: berapa banyak, dan satu contohnya.
+pub type Misfit = Option<(usize, String)>;
+
+/// Cara membaca kolom yang sudah pernah diatur. Kalau penulisannya berubah tapi jenisnya tetap, misalnya dari 1.234,5
+/// menjadi 1,234.5, cara bacanya ikut disesuaikan.
+pub fn settle(s: &Sheet, i: usize, want: Kind) -> (Kind, Misfit) {
+    let vals = || s.rows.iter().map(|r| &r[i]);
+    if want == Kind::NumberEach
+        && let now = Tally::of(vals()).plan("").kind
+        && now.family() == Kind::Number
+    {
+        return (now, None);
+    }
+    let bad = || vals().filter(|c| convert(c, want).is_none());
+    let Some(first) = (if want == Kind::Skip { None } else { bad().next() }) else { return (want, None) };
+    let now = Tally::of(vals()).plan("").kind;
+    if now.family() == want.family() { (now, None) } else { (want, Some((bad().count(), show(first)))) }
+}
+
+/// Nama kolom tabelnya, tanpa yang dilewati. Nama yang kembar diberi nomor.
+pub fn names(picks: &[ColPick]) -> Vec<Option<String>> {
+    let mut used = HashSet::new();
+    picks.iter().map(|p| (p.kind != Kind::Skip).then(|| crate::query::compile::unique(&mut used, &p.name))).collect()
 }
 
 pub fn slug(name: &str) -> String {
@@ -507,8 +638,13 @@ pub struct Job<'a> {
 }
 
 /// Simpan lembar-lembar satu berkas. Semua atau tidak sama sekali, supaya aman diulang kalau ada yang gagal.
-pub fn store(path: &Path, jobs: &[Job]) -> Res<Vec<String>> {
-    duck::write(path, |c| jobs.iter().map(|j| store_one(c, j)).collect())
+/// `note` dipanggil dengan nama-nama tabelnya sebelum disahkan.
+pub fn store(path: &Path, jobs: &[Job], note: impl FnOnce(&[String]) -> Res<()>) -> Res<Vec<String>> {
+    duck::write(path, |c| {
+        let names = jobs.iter().map(|j| store_one(c, j)).collect::<Res<Vec<_>>>()?;
+        note(&names)?;
+        Ok(names)
+    })
 }
 
 fn store_one(c: &Connection, job: &Job) -> Res<String> {
@@ -521,11 +657,7 @@ fn store_one(c: &Connection, job: &Job) -> Res<String> {
     if cols.is_empty() {
         return Err(Fail::new("Pick at least one column."));
     }
-    let mut used = HashSet::new();
-    let names: Vec<String> = cols.iter().map(|i| crate::query::compile::unique(&mut used, &picks[*i].name)).collect();
-    let cell = |r: &[Cell], i: usize| convert(&r[i], picks[i].kind).unwrap_or(Cell::Empty);
-    // Mulai dari tipe yang dipilih, lalu diperlebar kalau isinya butuh, misalnya bilangan bulat jadi pecahan.
-    let form = |i: usize, start: Form| s.rows.iter().fold(start, |f, r| f.fit(std::iter::once(&cell(r, i))));
+    let names: Vec<String> = names(picks).into_iter().flatten().collect();
     let exists = |n: &str| c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE lower(table_name) = lower(?)", [n], |r| r.get::<_, bool>(0));
     let mut name = if mode == Mode::New { slug(want) } else { want.to_string() };
     if mode == Mode::New {
@@ -542,20 +674,9 @@ fn store_one(c: &Connection, job: &Job) -> Res<String> {
         if mode == Mode::Replace {
             c.execute_batch(&format!("DROP TABLE {}", quote(&name)))?;
         }
-        let forms: Vec<Form> = cols
-            .iter()
-            .map(|i| {
-                let start = match picks[*i].kind {
-                    Kind::Text | Kind::Skip => Form::Text,
-                    Kind::Bool => Form::Bool,
-                    Kind::Number | Kind::NumberDot | Kind::NumberComma => Form::Int,
-                    Kind::Date | Kind::DateDmy | Kind::DateMdy => Form::Date,
-                };
-                form(*i, start)
-            })
-            .collect();
+        let forms: Vec<Form> = cols.iter().map(|i| form(s, picks, *i, start(picks[*i].kind))).collect();
         create(c, &name, &names.into_iter().zip(forms.iter().copied()).collect::<Vec<_>>())?;
-        fill(c, &name, &forms, s.rows.iter().map(|r| cols.iter().map(|i| cell(r, *i)).collect()))?;
+        fill(c, &name, &forms, s.rows.iter().map(|r| cols.iter().map(|i| cell(r, picks, *i)).collect()))?;
         return Ok(name);
     }
     let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
@@ -569,21 +690,77 @@ fn store_one(c: &Connection, job: &Job) -> Res<String> {
     for (h, ty) in &have {
         let old = Form::parse(ty);
         let i = names.iter().position(|n| n.eq_ignore_ascii_case(h)).map(|k| cols[k]);
-        let new = i.map_or(old, |i| form(i, old));
-        if new != old {
-            let q = quote(h);
-            let kept = match (old, new) {
-                (Form::Num, Form::Text) => format!("regexp_replace(CAST({q} AS VARCHAR), '\\.0$', '')"),
-                (Form::Bool, Form::Text) => format!("CASE WHEN {q} THEN 'yes' WHEN NOT {q} THEN 'no' END"),
-                _ => format!("CAST({q} AS {})", new.sql()),
-            };
-            c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {q} TYPE {} USING {kept}", quote(&name), new.sql()))?;
-        }
+        let new = i.map_or(old, |i| form(s, picks, i, old));
+        widen(c, &name, h, old, new)?;
         forms.push(new);
         from.push(i);
     }
-    fill(c, &name, &forms, s.rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, i))).collect()))?;
+    fill(c, &name, &forms, s.rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, picks, i))).collect()))?;
     Ok(name)
+}
+
+fn cell(r: &[Cell], picks: &[ColPick], i: usize) -> Cell {
+    convert(&r[i], picks[i].kind).unwrap_or(Cell::Empty)
+}
+
+fn start(k: Kind) -> Form {
+    match k {
+        Kind::Text | Kind::Skip => Form::Text,
+        Kind::Bool => Form::Bool,
+        Kind::Number | Kind::NumberDot | Kind::NumberComma | Kind::NumberEach => Form::Int,
+        Kind::Date | Kind::DateDmy | Kind::DateMdy => Form::Date,
+    }
+}
+
+/// Mulai dari tipe yang ada, lalu diperlebar kalau isinya butuh, misalnya bilangan bulat jadi pecahan.
+fn form(s: &Sheet, picks: &[ColPick], i: usize, start: Form) -> Form {
+    s.rows.iter().fold(start, |f, r| f.fit(std::iter::once(&cell(r, picks, i))))
+}
+
+fn widen(c: &Connection, table: &str, col: &str, old: Form, new: Form) -> Res<()> {
+    if new == old {
+        return Ok(());
+    }
+    let q = quote(col);
+    let kept = match (old, new) {
+        (Form::Num, Form::Text) => format!("regexp_replace(CAST({q} AS VARCHAR), '\\.0$', '')"),
+        (Form::Bool, Form::Text) => format!("CASE WHEN {q} THEN 'yes' WHEN NOT {q} THEN 'no' END"),
+        _ => format!("CAST({q} AS {})", new.sql()),
+    };
+    Ok(c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {q} TYPE {} USING {kept}", quote(table), new.sql()))?)
+}
+
+/// Tabel baru yang diisi lembar demi lembar. Semua lembarnya harus punya susunan kolom yang sama.
+/// Tipe kolomnya diingat di sini, karena menanyakannya ke database untuk setiap berkas jauh lebih lama daripada mengisinya.
+pub struct Pile<'a> {
+    c: &'a Connection,
+    name: &'a str,
+    cols: Vec<(String, Form)>,
+}
+
+impl<'a> Pile<'a> {
+    pub fn new(c: &'a Connection, name: &'a str) -> Pile<'a> {
+        Pile { c, name, cols: vec![] }
+    }
+
+    pub fn add(&mut self, s: &Sheet, picks: &[ColPick]) -> Res<()> {
+        let at: Vec<usize> = (0..picks.len()).filter(|i| picks[*i].kind != Kind::Skip).collect();
+        if at.is_empty() {
+            return Err(Fail::new("Pick at least one column."));
+        }
+        if self.cols.is_empty() {
+            self.cols = names(picks).into_iter().flatten().zip(at.iter().map(|i| form(s, picks, *i, start(picks[*i].kind)))).collect();
+            create(self.c, self.name, &self.cols)?;
+        } else {
+            for (i, (col, old)) in at.iter().zip(&mut self.cols) {
+                let new = form(s, picks, *i, *old);
+                widen(self.c, self.name, col, *old, new)?;
+                *old = new;
+            }
+        }
+        let forms: Vec<Form> = self.cols.iter().map(|c| c.1).collect();
+        fill(self.c, self.name, &forms, s.rows.iter().map(|r| at.iter().map(|i| cell(r, picks, *i)).collect()))
+    }
 }
 
 pub fn drop_table(path: &Path, name: &str) -> Res<()> {
@@ -640,7 +817,7 @@ mod tests {
     }
 
     fn store(path: &Path, s: &Sheet, cols: &[ColPick], want: &str, mode: Mode) -> Res<String> {
-        super::store(path, &[Job { sheet: s, cols, want: want.into(), mode }]).map(|mut n| n.remove(0))
+        super::store(path, &[Job { sheet: s, cols, want: want.into(), mode }], |_| Ok(())).map(|mut n| n.remove(0))
     }
 
     #[test]
@@ -653,7 +830,7 @@ mod tests {
             (s, p.iter().map(|c| ColPick { name: c.name.clone(), kind: c.kind }).collect::<Vec<_>>())
         };
         let (whole, part, text) = (file("n\n1\n2\n"), file("n\n2.5\n"), file("n\nabc\n"));
-        let save = |jobs: &[(&(Sheet, Vec<ColPick>), &str, Mode)]| super::store(&db, &jobs.iter().map(|(f, want, mode)| Job { sheet: &f.0, cols: &f.1, want: want.to_string(), mode: *mode }).collect::<Vec<_>>());
+        let save = |jobs: &[(&(Sheet, Vec<ColPick>), &str, Mode)]| super::store(&db, &jobs.iter().map(|(f, want, mode)| Job { sheet: &f.0, cols: &f.1, want: want.to_string(), mode: *mode }).collect::<Vec<_>>(), |_| Ok(()));
         let all = |t: &str| duck::read(&db, |c| Ok(c.query_row(&format!("SELECT string_agg(CAST(n AS VARCHAR), ' ' ORDER BY CAST(n AS VARCHAR)) FROM {t}"), [], |r| r.get::<_, String>(0))?)).unwrap();
 
         // Lembar kedua gagal, jadi yang pertama juga batal dan bisa diulang tanpa isi atau nama yang dobel.

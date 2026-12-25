@@ -80,10 +80,26 @@ Pick a table, then filter, summarize and group it. Join tables, add formula colu
 
 The editor completes table and column names. Write `{{name}}` to add an input anyone can change, and wrap a part in `[[ ]]` to make it optional.
 
+Build on a question you already saved: pick it from the Questions tab, or type `{{#` and its name. It works like a table, follows the latest version of that question, and can be joined with other tables and questions of the same database. For questions from another database, see below. In the Windows window, the Questions tab and the suggestions are not there yet, but a reference you type yourself, such as `{{#12}}`, works.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-dark.png">
   <img src="docs/images/sql-light.png" alt="The SQL editor with two variables and a table of results">
 </picture>
+
+### Combine a database with your own files
+
+Tick **Keep a copy on this computer** when you save a question, and its result also becomes a table next to your uploaded files. You can then join rows from Oracle, PostgreSQL, MySQL, SQLite or DuckDB with an Excel sheet, or with each other, with or without SQL.
+
+You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it. If an update fails, the older copy stays in use. Nothing is ever written to the original database. The Windows window does not have these buttons yet. Until then, open Tilik with `--browser` to make and update copies.
+
+### Keep files up to date
+
+Tilik remembers where a file came from. When the file changes, **Update from file** reads it again with the same sheet, column names and types, and your questions keep working. If a column is gone or no longer looks the same, Tilik tells you before it replaces anything.
+
+**Import from folder** combines the files that share the same columns into one table, and adds a column with the file name. Extra columns in some of the files are ignored. Add next month's file to the folder, update, and its rows are included. When several files share another layout, you can save those as a second table. Anything else is left out and listed with the reason.
+
+**Update all** on the "My files" page updates every file and folder whose location Tilik knows, and every copy. It names the tables that still need you to choose a file. Your own files are only ever read. This is not in the Windows window yet either, so use `--browser` for it.
 
 ### And the rest
 
@@ -109,10 +125,11 @@ The editor completes table and column names. Write `{{name}}` to add an input an
 | Oracle Database | Version 11.2 or newer, tested with 11.2, 18c and 26ai. You don't need to install Oracle Client. Columns that hold object types are listed but not shown |
 | SQLite | Any database file on your computer |
 | DuckDB | Any database file up to DuckDB 2.0. Queries can only read the file itself, so views that load other files don't work |
-| CSV, TSV and text files | Up to 300 MB per upload |
-| Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per upload |
+| CSV, TSV and text files | Up to 300 MB per file |
+| Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file |
+| Folders of these files | Up to 2,000 files at a time, with or without subfolders |
 
-Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder.
+Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. To remember a file's location, choose it with the **Choose file** button. A file that you drag in doesn't say where it is, so Tilik asks once, the first time you update it. On Linux, the window for choosing files needs `zenity` or `kdialog`. Copies of questions are kept there too, up to 5 million rows each.
 
 ## Privacy and security
 
@@ -120,6 +137,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
 - **No login.** Anyone who can use your computer account can open Tilik.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.
+- **Copies are kept on this computer.** Tilik copies a question only when you ask for it. The copy stays in `my-files.duckdb`, which is not encrypted, until you delete it, permanently delete the question, or remove its data source.
 - **Passwords are not encrypted.** Database passwords are saved as plain text in the data folder. Protect that folder like any other secret.
 
 Your questions, dashboards and uploads are stored here. To make a backup, close Tilik and copy the folder.

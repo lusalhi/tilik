@@ -213,6 +213,21 @@ pub fn compile(q: &Query, ctx: &Ctx, cap: Option<u64>, depth: u8) -> Res<Compile
     b.build(cap)
 }
 
+/// SQL dan kolom sebuah pertanyaan tersimpan, untuk dipakai sebagai sumber data.
+/// Kolom pertanyaan SQL adalah yang tercatat saat terakhir disimpan, jadi bisa saja belum ada.
+pub fn saved(c: &CardDef, ctx: &Ctx, depth: u8) -> Res<(Sql, Vec<OutCol>)> {
+    if depth > MAX_NESTING {
+        return Err(Fail::new("These questions refer to each other too deeply."));
+    }
+    Ok(match &c.ask {
+        Ask::Query(q) => {
+            let x = compile(q, ctx, None, depth)?;
+            (x.sql, x.cols)
+        }
+        Ask::Native(n) => (native::expand(n, &HashMap::new(), ctx, depth)?, c.cols.clone()),
+    })
+}
+
 fn relation(s: &Source, ctx: &Ctx, db: i64, depth: u8, used: &mut HashSet<String>, alias: Option<&str>) -> Res<(Rel, String)> {
     match s {
         Source::Table(id) => {
@@ -228,18 +243,10 @@ fn relation(s: &Source, ctx: &Ctx, db: i64, depth: u8, used: &mut HashSet<String
             if c.ask.db() != db {
                 return Err(Fail::new("The source question uses another database."));
             }
-            let (sql, cols) = match &c.ask {
-                Ask::Query(inner) => {
-                    let x = compile(inner, ctx, None, depth + 1)?;
-                    (x.sql, x.cols)
-                }
-                Ask::Native(n) => {
-                    if c.cols.is_empty() {
-                        return Err(Fail::new(format!("Run and save \"{}\" first so its columns are known.", c.name)));
-                    }
-                    (native::expand(n, &HashMap::new(), ctx)?, c.cols.clone())
-                }
-            };
+            let (sql, cols) = saved(&c, ctx, depth + 1)?;
+            if cols.is_empty() {
+                return Err(Fail::new(format!("Run and save \"{}\" first so its columns are known.", c.name)));
+            }
             let a = unique_in(ctx.d, used, alias.unwrap_or(&c.name));
             Ok((Rel::Sub { sql, cols }, a))
         }

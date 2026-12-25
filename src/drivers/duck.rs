@@ -92,6 +92,11 @@ fn cannot_open(path: &Path, m: String) -> Fail {
 
 /// Buka berkasnya. Berkas lain, internet, dan ekstensi tambahan ditutup untuk semua kueri.
 fn open(path: &Path, write: bool) -> Res<Opened> {
+    open_as(path, write, false)
+}
+
+/// `reach` membolehkan berkas lain ikut dibuka. Hanya untuk SQL yang seluruhnya ditulis Tilik sendiri.
+fn open_as(path: &Path, write: bool, reach: bool) -> Res<Opened> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     // Hasil sementara ditaruh di folder sistem, bukan di sebelah berkas pengguna.
     let temp = Temp(std::env::temp_dir().join(format!("tilik-duckdb-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))));
@@ -100,7 +105,7 @@ fn open(path: &Path, write: bool) -> Res<Opened> {
         ("access_mode", if write { "READ_WRITE" } else { "READ_ONLY" }),
         // Harus sebelum akses luar ditutup, karena setelah itu foldernya tidak bisa diganti lagi.
         ("temp_directory", &temp.0.to_string_lossy()),
-        ("enable_external_access", "false"),
+        ("enable_external_access", if reach { "true" } else { "false" }),
         ("autoinstall_known_extensions", "false"),
         ("autoload_known_extensions", "false"),
     ];
@@ -155,8 +160,34 @@ pub fn read<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
     with(path, |_, c| f(c))
 }
 
+/// Isi berkas sementara milik Tilik yang belum dilihat siapa pun, jadi tidak perlu menunggu giliran.
+pub fn build<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
+    let o = open(path, true)?;
+    let c = o.conn.lock().unwrap_or_else(|e| e.into_inner());
+    f(&c)
+}
+
 /// Ubah berkas milik Tilik. Semua perubahan jadi, atau tidak sama sekali.
 pub fn write<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
+    change(path, &[], f)
+}
+
+/// Sama seperti `write`, dengan isi berkas `part` terbaca sebagai database bernama `part`.
+/// `f` hanya boleh menjalankan SQL buatan Tilik sendiri, karena berkas lain sedang bisa dibuka.
+pub fn write_from<T>(path: &Path, part: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
+    change(path, &[part], f)
+}
+
+/// Sama seperti `write_from`, dengan beberapa berkas sekaligus. Yang pertama bernama `part`, berikutnya `part1`, `part2`, dan seterusnya.
+pub fn write_from_all<T>(path: &Path, parts: &[&Path], f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
+    change(path, parts, f)
+}
+
+pub fn part_name(i: usize) -> String {
+    if i == 0 { "part".into() } else { format!("part{i}") }
+}
+
+fn change<T>(path: &Path, parts: &[&Path], f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
     let g = gate(path);
     let end = Instant::now() + Duration::from_secs(30);
     let _turn = loop {
@@ -167,8 +198,11 @@ pub fn write<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    let o = open(path, true)?;
+    let o = open_as(path, true, !parts.is_empty())?;
     let c = o.conn.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, p) in parts.iter().enumerate() {
+        c.execute_batch(&format!("ATTACH '{}' AS {} (READ_ONLY)", p.to_string_lossy().replace('\'', "''"), part_name(i)))?;
+    }
     c.execute_batch("BEGIN TRANSACTION")?;
     match f(&c) {
         Ok(v) => {
@@ -180,6 +214,36 @@ pub fn write<T>(path: &Path, f: impl FnOnce(&Connection) -> Res<T>) -> Res<T> {
             Err(e)
         }
     }
+}
+
+/// Nama tabel yang dibaca sebuah kueri, menurut DuckDB sendiri. Kosong kalau kuerinya tidak bisa dibaca.
+pub fn tables(path: &Path, sql: &str) -> Vec<String> {
+    let Ok(text) = CString::new(sql.trim_end_matches(|x: char| x.is_whitespace() || x == ';')) else { return vec![] };
+    let names = with(path, |o, _| {
+        let mut raw = RawConn(std::ptr::null_mut());
+        let mut out = vec![];
+        // SAFETY: semua penunjuk berasal dari DuckDB, dipakai selama `raw` masih hidup, lalu dilepas sekali.
+        unsafe {
+            if ffi::duckdb_connect(o.db.0, &mut raw.0) != ffi::DuckDBSuccess {
+                return Ok(out);
+            }
+            let mut list = ffi::duckdb_get_table_names(raw.0, text.as_ptr(), false);
+            if !list.is_null() {
+                for i in 0..ffi::duckdb_get_list_size(list) {
+                    let mut item = ffi::duckdb_get_list_child(list, i);
+                    let name = ffi::duckdb_get_varchar(item);
+                    if !name.is_null() {
+                        out.push(CStr::from_ptr(name).to_string_lossy().into_owned());
+                        ffi::duckdb_free(name.cast());
+                    }
+                    ffi::duckdb_destroy_value(&mut item);
+                }
+                ffi::duckdb_destroy_value(&mut list);
+            }
+        }
+        Ok(out)
+    });
+    names.unwrap_or_default()
 }
 
 /// Jenis kolom dari tulisan tipenya, misalnya `DECIMAL(12,2)` atau `VARCHAR[]`.
