@@ -92,7 +92,8 @@ def coba(nama, lama, versi, baru, program, induk):
             minta(port, "/api/update", {"do": "restart"})
             assert p.wait(30) == 0
         if nama != "rusak":
-            tunggu("berganti versi", lambda: siap()["version"] == baru)
+            # Nomor di /api/boot tidak dipakai, karena di versi rilis kompilernya menyimpannya dengan cara yang tidak ikut terganti.
+            tunggu("berganti versi", lambda: f"Tilik {baru} is running" in (d / "keluaran.txt").read_text(errors="replace") and siap())
             assert exe.read_bytes() == program, "programnya belum terganti"
         else:
             s = tunggu("kembali ke versi lama", lambda: siap()["version"] == versi and minta(port, "/api/update"))
@@ -107,7 +108,7 @@ def coba(nama, lama, versi, baru, program, induk):
         return f"{nama}: {versi} ke {baru} beres"
     except Exception as e:
         catatan.flush()
-        raise SystemExit(f"GAGAL {nama}: {e!r}\n--- keluaran Tilik ---\n{(d / 'keluaran.txt').read_text(errors='replace')}")
+        raise AssertionError(f"GAGAL {nama}: {e!r}\n--- keluaran Tilik ---\n{(d / 'keluaran.txt').read_text(errors='replace')}")
     finally:
         try:
             minta(port, "/api/quit", {})
@@ -131,8 +132,10 @@ def main():
         for dari, ke in RUSAK.items():
             rusak = ganti(rusak, dari, ke)
         with ThreadPoolExecutor() as e:
-            for pesan in [e.submit(coba, n, isi, versi, baru, x, t) for n, x in (("restart", program), ("dibuka lagi", program), ("rusak", rusak))]:
-                print(pesan.result())
+            semua = [e.submit(coba, n, isi, versi, baru, x, t) for n, x in (("restart", program), ("dibuka lagi", program), ("rusak", rusak))]
+        for x in semua:
+            print(x.exception() or x.result())
+        sys.exit(any(x.exception() for x in semua))
 
 
 if __name__ == "__main__":
