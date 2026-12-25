@@ -24,8 +24,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub const LINE_BOX: AdaptiveColor = AdaptiveColor::rgb(0xcfd5da, 0x3a4147);
-const RAIL: f64 = 196.0;
 const SMALL: f64 = 146.0;
+/// Lebar daftarnya di luar gambar slidenya.
+const EDGES: f64 = 50.0;
 
 /// Isi halaman yang dibaca dari mesin: berkasnya, kartunya, dan semua template buatan sendiri.
 type Read = (File, Vec<Card>, Vec<Template>);
@@ -76,6 +77,7 @@ pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>,
     sh.guard.set(Some(Rc::new(move || s.changed.get() && !s.looking())));
     cleanup(move || sh.full.set(false));
     keys(s);
+    let tight = computed(crate::app::slim);
     view().flex_1().min_h(p(0.0))
         .child(head(s))
         .child(dynamic(move || {
@@ -83,7 +85,10 @@ pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>,
             Some(view().px(p(18.0)).py(p(8.0)).flex_none().border_b(p(1.0)).border_b_color(LINE).child(old_bar(&o.at, "", move || s.leave_old())))
         }))
         .child(view().flex_row().flex_1().min_h(p(0.0))
-            .child(rail(s))
+            .child(dynamic(move || {
+                let w = if tight.get() { SMALL * 0.6 } else { SMALL };
+                untracked(|| rail(s, w.round()))
+            }))
             .child(view().flex_1().min_w(p(0.0)).child(easel(s)).child(foot(s)))
             .child(pane(s)))
         .child(when(move || s.playing.get(), move || play(s)))
@@ -230,10 +235,10 @@ pub fn small_slide(s: Show, slide: Memo<Option<Rc<Slide>>>, w: f64) -> View {
 }
 /// Slide yang sedang dipindahkan di daftarnya: pengenalnya, dan akan ditaruh sebelum urutan keberapa.
 type Carry = Option<(String, usize)>;
-fn rail(s: Show) -> View {
+fn rail(s: Show, small: f64) -> View {
     let ids = computed(move || s.now.with(|f| f.deck.slides.iter().map(|x| x.id.clone()).collect::<Vec<_>>()));
     let carry: Signal<Carry> = signal(None);
-    let step = if s.tpl { (SMALL * H / W).round() + 32.0 } else { (SMALL * H / W).round() + 10.0 };
+    let step = if s.tpl { (small * H / W).round() + 32.0 } else { (small * H / W).round() + 10.0 };
     let list = element_ref();
     let (tall, down) = (signal(0.0f64), signal(0.0f64));
     // Slide yang terbuka selalu kelihatan di daftarnya.
@@ -285,17 +290,17 @@ fn rail(s: Show) -> View {
             .child(line(0)).child(line(1))
             .child(say(move || SharedString::from((n.get() + 1).to_string()), 600, 12.0, 16.0).w(p(14.0)).text_right().text_color(INK2))
             .child(view().gap(p(4.0))
-                .child(view().rounded(p(6.0)).overflow_hidden().child(small_slide(s, slide, SMALL))
+                .child(view().rounded(p(6.0)).overflow_hidden().child(small_slide(s, slide, small))
                     .child(view().absolute().inset(p(0.0)).rounded(p(6.0)).border(move || p(if on.get() { 2.5 } else { 1.0 })).border_color(move || if on.get() { NILA } else { LINE_BOX }).pointer_events(PointerEvents::None)))
-                .when(s.tpl, |v| v.child(say(move || SharedString::from(slide.with(|x| x.as_ref().map_or(String::new(), |x| crate::maker::name_of(s, &x.kind)))), 600, 12.5, 18.0).w(p(SMALL)).truncate())))
+                .when(s.tpl, |v| v.child(say(move || SharedString::from(slide.with(|x| x.as_ref().map_or(String::new(), |x| crate::maker::name_of(s, &x.kind)))), 600, 12.5, 18.0).w(p(small)).truncate())))
     };
-    view().w(p(RAIL)).flex_none().border_r(p(1.0)).border_r_color(LINE).pt(p(8.0)).pb(p(12.0)).pl(p(10.0)).pr(p(8.0))
+    view().w(p(small + EDGES)).flex_none().border_r(p(1.0)).border_r_color(LINE).pt(p(8.0)).pb(p(12.0)).pl(p(10.0)).pr(p(8.0))
         .when(s.tpl, |v| v.child(say("Kinds of slide", 600, 12.5, 19.0).text_color(INK2).pl(p(22.0)).pt(p(6.0))))
         .child(scroll().element_ref(&list).flex_1().on_scroll(move |e: &ScrollEvent| down.set(e.offset.y.0 as f64)).on_layout(move |b: &Bounds<Points>| tall.set(b.size.height.0 as f64))
             .child(view().pt(p(7.0)).child(each(ids, |id| id.clone(), move |id, n| one(id.get_untracked(), n)))))
         .child({
             let me = element_ref();
-            row().element_ref(&me).ml(p(22.0)).mt(p(8.0)).w(p(SMALL)).h(p(32.0)).flex_none().gap(p(7.0)).justify_center().rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(if s.tpl { "New kind of slide" } else { "New slide" })
+            row().element_ref(&me).ml(p(22.0)).mt(p(8.0)).w(p(small)).h(p(32.0)).flex_none().gap(p(7.0)).justify_center().rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(if s.tpl { "New kind of slide" } else { "New slide" })
                 .child(icon("plus", 14.0)).child(say(if s.tpl { "Kind" } else { "Slide" }, 600, 13.5, 20.0))
                 .on_press(move || if s.tpl { crate::maker::new_kind(s) } else { picks::kinds(s, &me, true) })
         })
@@ -350,7 +355,7 @@ fn foot(s: Show) -> View {
         }
     });
     let bar = row().h(p(40.0)).pl(p(18.0)).pr(p(10.0)).gap(p(4.0))
-        .child(row().flex_1().min_w(p(0.0)).child(age))
+        .child(row().flex_1().min_w(p(0.0)).overflow_hidden().child(age))
         .when(!s.tpl, |v| v.child(tool("Read the data again", 32.0, icon("refresh", 15.0)).on_press(move || s.tick.update(|n| *n += 1))))
         .child(crate::easel::zooms(s))
         .when(!s.tpl, |v| v.child(tool("Present full screen", 32.0, icon("expand", 15.0)).on_press(move || present(s))));

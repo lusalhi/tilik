@@ -109,7 +109,8 @@ pub fn easel(s: Show) -> View {
 
     let (h1, h2, h3, h4) = (hold.clone(), hold.clone(), hold.clone(), hold.clone());
     let last: Cell<Option<(String, f64)>> = Cell::new(None);
-    let press = view().absolute().inset(p(0.0)).claim_touches(TouchClaim::on_start()).keep_touches(true)
+    let field = element_ref();
+    let press = view().element_ref(&field).absolute().inset(p(0.0)).claim_touches(TouchClaim::on_start()).keep_touches(true)
         .cursor(move || match over.get() {
             Some(id) if s.sel.with(|l| **l == [id.clone()]) && s.find(&id).is_some_and(|x| x.1.t == T::Text) => Cursor::Text,
             Some(_) => Cursor::Move,
@@ -273,9 +274,16 @@ pub fn easel(s: Show) -> View {
         .on_file_drag_enter(move || drop.set(true)).on_file_drag_leave(move || drop.set(false))
         .on_file_drop(move |e: &FileDropEvent| {
             drop.set(false);
-            if let Some(f) = dropped(e) {
-                picks::take(s, f);
-            }
+            let Some(f) = dropped(e) else { return };
+            let (field, at) = (field.clone(), e.page_position);
+            s.home.run(|| spawn(async move {
+                // Gambarnya ditaruh di titik jatuhnya, atau di tengah kalau titiknya tidak diketahui.
+                let at = match at {
+                    Some(at) => field.measure().await.map(|m| to((at.x.0 - m.page.x.0) as f64, (at.y.0 - m.page.y.0) as f64)),
+                    None => None,
+                };
+                picks::take(s, f, at);
+            }));
         })
         .child(scroll().flex_1().child(scroll().horizontal().child(view().w(move || p(room.get().0)).h(move || p(room.get().1)).overflow_hidden()
             .child(sheet).child(press).child(picked).child(grips).child(write))))

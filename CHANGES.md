@@ -2,6 +2,15 @@
 
 The notes of each release. `tools/kemas/catatan.py` adds the download table and the checksums.
 
+## Unreleased
+
+**Slides**
+- Make slides from a dashboard or from scratch. Place text, charts, tables, shapes and pictures anywhere, in any color.
+- Numbers on slides follow your data, also inside a sentence. Each slide can have its own filter.
+- Export to PowerPoint, where text, tables and most charts stay editable, or to PDF. Every export reads your data again first.
+- Pick one of six templates or make your own, with your colors, font, logo and kinds of slide. A template can also be made from a PowerPoint file.
+- Present full screen, and write notes for each slide.
+
 ## 0.6.0
 
 **Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik opens in its own window, or in your browser if your computer can't show one, and needs no account.

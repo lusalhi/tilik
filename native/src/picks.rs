@@ -1,7 +1,7 @@
 //! Kotak pilih di editor slide: jenis slide, data, angka, gambar, bentuk, warna, dan template.
 use crate::app::{Page, Shell};
 use crate::data::{Board, Card, Fail, Handed, Item, Tile, choose, escape, file_name, get, send_file};
-use crate::deck::{Deck, Dress, El, Link, Run, Slide, T, Worn, fitted};
+use crate::deck::{Deck, Dress, El, H, Link, Run, Slide, T, W, Worn, fitted};
 use crate::edit::{shared_columns, slug};
 use crate::facts::{Fact, facts};
 use crate::filter::load_values;
@@ -437,8 +437,12 @@ impl Picture {
 pub fn wear(e: &mut El, x: &Picture) {
     (e.pic, e.pw, e.tall, e.alt) = (Some(x.id), x.w, x.h, x.name.clone());
 }
-fn put_picture(s: Show, x: &Picture) {
-    let (left, top, w, h) = fitted(x.w, x.h);
+fn put_picture(s: Show, x: &Picture, at: Option<(f64, f64)>) {
+    let (mut left, mut top, w, h) = fitted(x.w, x.h);
+    if let Some((x, y)) = at.filter(|(x, y)| (0.0..=W).contains(x) && (0.0..=H).contains(y)) {
+        // Tengahnya di titik itu, tapi tidak keluar dari slidenya.
+        (left, top) = ((x - w / 2.0).clamp(0.0, W - w).round(), (y - h / 2.0).clamp(0.0, H - h).round());
+    }
     let mut e = fresh(s, El { t: T::Pic, x: left, y: top, w, h, ..El::default() });
     wear(&mut e, x);
     s.add(vec![e]);
@@ -454,9 +458,9 @@ pub fn send(s: Show, file: Handed, on: Rc<dyn Fn(Picture)>) {
     }));
 }
 /// Gambar yang dijatuhkan ke kanvas.
-pub fn take(s: Show, file: Handed) {
+pub fn take(s: Show, file: Handed, at: Option<(f64, f64)>) {
     s.finish();
-    send(s, file, Rc::new(move |x| put_picture(s, &x)));
+    send(s, file, Rc::new(move |x| put_picture(s, &x, at)));
 }
 pub fn thumb(x: &Picture, w: f64, h: f64) -> View {
     let k = (w / x.w).min(h / x.h);
@@ -503,7 +507,7 @@ fn album(s: Show, on: Rc<dyn Fn(Picture)>) -> View {
 }
 pub fn pictures(s: Show, me: &ElementRef) {
     s.finish();
-    s.sh.panel_by(me, 264.0, move || album(s, Rc::new(move |x| put_picture(s, &x))));
+    s.sh.panel_by(me, 264.0, move || album(s, Rc::new(move |x| put_picture(s, &x, None))));
 }
 /// Pilih gambar untuk dipakai di tempat lain, misalnya logo template.
 pub fn picture_for(s: Show, me: &ElementRef, on: Rc<dyn Fn(Picture)>) {

@@ -177,7 +177,7 @@ pub fn pane(s: Show) -> View {
         }
     });
     let act = move |name: &'static str, sign: &'static str, go: fn(Show)| tool(name, 32.0, icon(sign, 15.0)).on_press(move || go(s));
-    view().w(p(296.0)).flex_none().border_l(p(1.0)).border_l_color(LINE).child(scroll().flex_1().child(dynamic(move || {
+    view().w(move || p(if crate::app::slim() { 256.0 } else { 296.0 })).flex_none().border_l(p(1.0)).border_l_color(LINE).child(scroll().flex_1().child(dynamic(move || {
         let all = what.get();
         let title = match &all[..] {
             [] if s.tpl => "Look".to_string(),
