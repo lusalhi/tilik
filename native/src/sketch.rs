@@ -16,6 +16,8 @@ pub enum Op {
     Stroke { d: String, color: AdaptiveColor, width: f64, dash: &'static [f32], round: bool },
     /// halo: warna tepinya, supaya tulisan kecil tetap terbaca di atas gambar.
     Text { s: String, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side, halo: Option<AdaptiveColor> },
+    /// Tulisan besar yang jarak antar hurufnya diubah. gap: bagian dari ukuran hurufnya.
+    Tight { s: String, x: f64, y: f64, size: f64, gap: f64, color: AdaptiveColor },
     /// Tulisan dengan huruf selain huruf biasa.
     Word { s: String, x: f64, y: f64, font: String, color: AdaptiveColor },
     Turn { x: f64, y: f64, angle: f64 },
@@ -76,10 +78,8 @@ impl Sketch {
     }
     /// Tulisan besar dengan jarak antar huruf yang sedikit dirapatkan. gap: bagian dari ukuran hurufnya. Hasilnya lebar tulisan.
     pub fn tight(&mut self, s: &str, x: f64, y: f64, size: f64, gap: f64, color: AdaptiveColor) -> f64 {
-        let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
-        for (n, w) in ends.windows(2).enumerate() {
-            let at = if n == 0 { 0.0 } else { wide(&s[..w[1]], 700, size) - wide(&s[w[0]..w[1]], 700, size) };
-            self.text(s[w[0]..w[1]].trim(), x + at + n as f64 * gap * size, y, 700, size, color, Side::Left);
+        if !s.is_empty() {
+            self.ops.push(Op::Tight { s: s.into(), x, y, size, gap, color });
         }
         tight_wide(s, size, gap)
     }
@@ -140,6 +140,16 @@ impl Sketch {
                         p = p.stroke_style(of(c)).line_width(4.0f32).line_join(LineJoin::Round).line_dash(&[]).stroke_text(s, *x as f32, *y as f32);
                     }
                     p.fill_style(of(color)).fill_text(s, *x as f32, *y as f32)
+                }
+                Op::Tight { s, x, y, size, gap, color } => {
+                    p = p.font(&font(700, *size)).text_align(CanvasTextAlign::Left).fill_style(of(color));
+                    // Kanvas tidak mengenal jarak antar huruf, jadi hurufnya ditulis satu per satu.
+                    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
+                    for (n, w) in ends.windows(2).enumerate() {
+                        let at = if n == 0 { 0.0 } else { wide(&s[..w[1]], 700, *size) - wide(&s[w[0]..w[1]], 700, *size) };
+                        p = p.fill_text(s[w[0]..w[1]].trim(), (x + at + n as f64 * gap * size) as f32, *y as f32);
+                    }
+                    p
                 }
                 Op::Turn { x, y, angle } => p.save().translate(*x as f32, *y as f32).rotate(angle.to_radians() as f32),
                 Op::Word { s, x, y, font, color } => p.font(font).text_align(CanvasTextAlign::Left).fill_style(of(color)).fill_text(s, *x as f32, *y as f32),

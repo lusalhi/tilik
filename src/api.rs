@@ -134,6 +134,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/decks/{id}", get(deck_one).put(deck_save_as))
         .route("/api/templates", get(templates).post(template_save))
         .route("/api/templates/{id}", put(template_save_as).delete(template_drop))
+        .route("/api/slides/save", post(slides_save).layer(DefaultBodyLimit::max(200 << 20)))
         .route("/api/pictures", get(pictures).post(picture_add).layer(DefaultBodyLimit::max(50 << 20)))
         .route("/api/pictures/{id}", get(picture_one))
         .route("/api/library", get(library))
@@ -687,6 +688,18 @@ async fn image_save(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out 
     }
     let path = desk::free_name(&desk::downloads()?, &format!("{}_{}.png", import::slug(&q.name), a.now().format("%Y-%m-%d")));
     tokio::task::block_in_place(|| std::fs::write(&path, &body))?;
+    Ok(Json(saved(&a, path)))
+}
+
+/// Presentasi jadi PowerPoint atau PDF di folder Downloads. Slidenya sudah disusun antarmuka dengan angka yang tampil saat itu.
+async fn slides_save(State(a): Ax, Json(ask): Json<crate::slides::Ask>) -> Out {
+    let dir = desk::downloads()?;
+    let path = tokio::task::block_in_place(|| {
+        let (end, data) = crate::slides::file(&a.store, &ask)?;
+        let path = desk::free_name(&dir, &format!("{}_{}.{end}", import::slug(&ask.name), a.now().format("%Y-%m-%d")));
+        std::fs::write(&path, &data)?;
+        Ok::<_, Fail>(path)
+    })?;
     Ok(Json(saved(&a, path)))
 }
 

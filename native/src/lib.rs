@@ -22,6 +22,7 @@ mod format;
 mod formula;
 #[cfg_attr(target_arch = "wasm32", path = "frame_web.rs")]
 mod frame;
+mod graph;
 mod grid;
 mod home;
 mod hue;
@@ -34,6 +35,7 @@ mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
 mod over;
+mod pack;
 mod pane;
 mod picks;
 mod plot;

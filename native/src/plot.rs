@@ -180,7 +180,7 @@ pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<P
 }
 
 /// Angka utama, perubahannya, dan keterangannya. Yang tidak muat sebaris turun ke bawah.
-fn headline(of: &Say, w: f64, down: bool) -> (Sketch, f64) {
+pub fn headline(of: &Say, w: f64, down: bool) -> (Sketch, f64) {
     let mut s = Sketch::default();
     let big = clip(&of.big, w + 12.0, 700, 24.0);
     s.tight(&big, 0.0, base(0.0, 30.0, 24.0), 24.0, -0.02, INK);

@@ -5,7 +5,6 @@ use crate::ask::{book_of, db_of};
 use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
 use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Rect, Run, Slide, T, Template, W, Worn, cards_of, layers, split, told};
 use crate::facts::tell;
-use crate::format::count;
 use crate::model::{Chart, chart};
 use crate::saves::{Meta, save_form, work};
 use crate::sketch::Sketch;
@@ -615,6 +614,10 @@ impl Show {
     pub fn ruled(self, rules: Memo<Rc<Rules>>) -> Show {
         Show { rules, ..self }
     }
+    /// Presentasi yang sama dengan rupa template lain.
+    pub fn dressed(self, dress: Memo<Rc<Dress>>) -> Show {
+        Show { dress, ..self }
+    }
     /// Baca hasil kartu-kartu ini juga, kalau belum.
     pub fn want(&self, wants: &[(i64, Picked)]) {
         self.ask(wants, false);
@@ -865,9 +868,6 @@ impl Show {
         let (dress, every, here) = (self.dress.get_untracked(), self.every.get_untracked(), self.here.get_untracked());
         let all = layers(&dress, &every, &here);
         crate::stage::at(&all, x, y).map(|l| (l.from, l.el.clone()))
-    }
-    pub fn size(&self) -> String {
-        self.now.with(|f| count(f.deck.slides.len() as i64, "slide"))
     }
 }
 

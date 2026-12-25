@@ -1,5 +1,6 @@
 //! Warna slide. Sebuah warna ditulis dengan nama dari template ("p"), nama beserta terang atau gelapnya ("p~40"),
 //! kode bebas ("#0f6b5f"), atau dua warna untuk gradasi ("p>x").
+use crate::look::SANS;
 use nsh_core::prelude::AdaptiveColor;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -105,6 +106,9 @@ pub struct Theme {
     pub by: f64,
     /// Tinggi huruf judul di atas dan di bawah garis dasarnya.
     pub rise: (f64, f64),
+    /// Huruf badannya, dengan naik dan turunnya.
+    pub body: String,
+    pub sits: (f64, f64),
 }
 
 /// Warna template yang bisa dipilih, beserta namanya.
@@ -128,7 +132,14 @@ impl Theme {
             onp: on(p, dark), ons: on(s, dark), onx: on(x, dark), onsoft: on(soft, dark),
             extra: l.extra.iter().filter_map(|c| read(c)).collect(),
             font: l.font.clone(),
+            body: SANS.into(),
+            sits: (1.0, 0.303),
         }
+    }
+    /// Template yang sama dengan huruf Arial, yang ada di semua komputer.
+    pub fn arial(&self) -> Theme {
+        let sits = (0.905, 0.212);
+        Theme { font: "Arial".into(), weight: 700, by: 0.94, rise: sits, body: "Arial".into(), sits, ..self.clone() }
     }
     fn named(&self, k: &str) -> Option<Rgb> {
         Some(match k {

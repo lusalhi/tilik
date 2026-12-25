@@ -1,5 +1,5 @@
 //! Menggambar satu slide. Layar, daftar slide, presentasi, dan ekspor memakai gambar yang sama.
-use crate::deck::{Deck, Dress, El, From, H, Layer, Link, Slide, T, W, layers, told};
+use crate::deck::{Dress, El, From, H, Layer, Link, Slide, T, W, layers, told};
 use crate::format::num;
 use crate::hue::{Over, Rgb, Theme, blend, contrast, solid};
 use crate::kinds::art;
@@ -54,7 +54,7 @@ impl Type {
         if e.f {
             Type { family: t.font.clone(), weight: t.weight, size: e.s * t.by, line: 1.06, rise: t.rise }
         } else {
-            Type { family: SANS.into(), weight: if e.b == 0 { 500 } else { e.b }, size: e.s, line: 1.35, rise: (1.0, 0.303) }
+            Type { family: t.body.clone(), weight: if e.b == 0 { 500 } else { e.b }, size: e.s, line: 1.35, rise: t.sits }
         }
     }
     fn wide(&self, s: &str) -> f64 {
@@ -224,7 +224,7 @@ fn plain(c: AdaptiveColor) -> Rgb {
 pub fn rows_of(o: &Over, c: &str) -> [Rgb; COLORS] {
     let main = o.bar(c);
     let mut all = vec![main];
-    for next in [o.p, o.x, o.s, o.bar("p~40"), o.bar("x~40"), o.bar("s~-30"), o.bar("p~-40"), o.bar("ink~40")] {
+    for next in [o.x, o.p, o.s, o.bar("p~40"), o.bar("x~40"), o.bar("s~-30"), o.bar("p~-40"), o.bar("ink~40")] {
         if !all.contains(&next) {
             all.push(next);
         }
@@ -235,8 +235,9 @@ impl Skin {
     pub fn new(o: &Over, c: &str) -> Skin {
         let all = rows_of(o, c);
         let page = o.page;
-        // Batang tertinggi memakai warna aksen, kecuali kalau batangnya sendiri sudah sewarna itu.
-        let glow = if all[0] == o.x { o.p } else { o.x };
+        // Warna sorotan Tilik sama dengan warna deret keduanya, jadi di sini juga satu warna: aksennya, atau warna lain
+        // kalau batangnya sendiri sudah sewarna itu.
+        let glow = all[1];
         let mut map = vec![
             (plain(INK), o.t.ink), (plain(INK2), o.t.sub), (plain(INK3), o.t.sub), (plain(EDGE), o.t.sub),
             (plain(LINE), o.t.line), (plain(LINE2), o.t.line), (plain(WASH), o.t.line), (plain(WELL), blend(page, o.t.line, 0.5)),
@@ -244,7 +245,6 @@ impl Skin {
             (plain(GHOST_BAR), o.soft), (plain(GHOST), blend(o.t.sub, page, 0.35)), (plain(REST), blend(o.t.sub, page, 0.35)),
         ];
         for (i, c) in all.iter().enumerate() {
-            // Warna sorotan sama dengan warna deret kedua, jadi yang pertama terdaftar yang menang.
             map.push((plain(SERIES[i]), *c));
             map.push((plain(tint(SERIES[i])), blend(page, *c, 0.2)));
         }
@@ -286,7 +286,7 @@ impl Skin {
                         *h = self.dye(*h, false);
                     }
                 }
-                Op::Word { color, .. } => *color = self.dye(*color, true),
+                Op::Word { color, .. } | Op::Tight { color, .. } => *color = self.dye(*color, true),
                 Op::Blend { from, to, .. } => (*from, *to) = (self.dye(*from, false), self.dye(*to, false)),
                 _ => {}
             }
@@ -306,7 +306,7 @@ pub struct Sheet {
     pub rows: usize,
     pub note: String,
 }
-const NOTE: f64 = 24.0;
+pub const NOTE: f64 = 24.0;
 pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     let g = grid(c, 60);
     let natural: f64 = g.size.iter().sum::<f64>().max(1.0);
@@ -416,7 +416,8 @@ fn hole(g: &mut Sketch, e: &El, ink: Rgb) {
     }
 }
 
-fn element(g: &mut Sketch, l: &Layer, s: &Stage) {
+/// Satu elemen, digambar dari sudut kiri atasnya sendiri.
+pub fn element(g: &mut Sketch, l: &Layer, s: &Stage) {
     let (e, t) = (l.el, &s.dress.theme);
     let shape = || outline(0.0, 0.0, e.w, e.h, e.corners());
     let area = (0.0, 0.0, e.w, e.h);
@@ -512,12 +513,25 @@ pub fn paint(back: &str, all: &[Layer], s: &Stage) -> Sketch {
 pub fn slide(one: &Slide, s: &Stage) -> Sketch {
     paint(&one.back, &layers(s.dress, s.every, one), s)
 }
-/// Keterangan kapan datanya dibaca, di pojok kanan bawah.
-pub fn stamp(g: &mut Sketch, text: &str, one: &Slide, t: &Theme) {
-    let o = t.over(if one.back.is_empty() { "bg" } else { &one.back });
-    let w = wide(text, 500, 14.0) + 18.0;
-    g.rect(W - 16.0 - w, H - 34.0, w, 24.0, 6.0, solid(o.page));
-    g.text(text, W - 25.0, base(H - 34.0, 24.0, 14.0), 500, 14.0, solid(o.t.ink), Side::Right);
+/// Keterangan kapan datanya dibaca, dan letaknya: di pojok kanan bawah, atau di sebelahnya kalau di sana sudah ada isinya, misalnya logo.
+pub fn stamp(text: &str, one: &Slide, d: &Dress, every: &[El]) -> (Sketch, [f64; 4]) {
+    let all = layers(d, every, one);
+    let (w, h, y) = (wide(text, 500, 14.0) + 18.0, 24.0, H - 34.0);
+    let whole = |e: &El, x: f64| e.t == T::Box && e.form.is_empty() && e.solid() > 0.6 && e.x <= x && e.x + e.w >= x + w && e.y <= y && e.y + e.h >= y + h;
+    let hit = |e: &El, x: f64| !e.blank() && e.solid() > 0.0 && e.x < x + w && x < e.x + e.w && e.y < y + h && y < e.y + e.h;
+    let spots = [W - 16.0 - w, 16.0, (W - w) / 2.0];
+    // Bidang warna yang memuat seluruh tulisannya jadi alasnya. Yang di atas bidang itu yang menghalangi.
+    let under = |x: f64| all.iter().rposition(|l| whole(l.el, x));
+    let free = |x: f64, only: Option<T>| !all[under(x).map_or(0, |i| i + 1)..].iter().any(|l| hit(l.el, x) && only.is_none_or(|t| l.el.t == t));
+    let x = spots.into_iter().find(|x| free(*x, None)).or_else(|| spots.into_iter().find(|x| free(*x, Some(T::Pic)))).unwrap_or(spots[0]);
+    let back = under(x).map(|i| all[i].el.c.as_str()).map(|c| if c.is_empty() { "p" } else { c });
+    let o = d.theme.over(back.unwrap_or(if one.back.is_empty() { "bg" } else { &one.back }));
+    let mut g = Sketch::default();
+    if !free(x, None) {
+        g.rect(x, y, w, h, 6.0, solid(o.page));
+    }
+    g.text(text, x + 9.0, base(y, h, 14.0), 500, 14.0, solid(o.t.ink), Side::Left);
+    (g, [x, y, w, h])
 }
 /// Gambar yang sama dalam ukuran lain.
 pub fn sized(g: Sketch, by: f64) -> Sketch {
@@ -541,16 +555,12 @@ pub fn at<'a>(all: &'a [Layer<'a>], x: f64, y: f64) -> Option<&'a Layer<'a>> {
     };
     all.iter().rev().find(|l| l.from != From::Template && near(l.el))
 }
-/// Slide pertama sebuah presentasi, untuk daftar isi.
-pub fn first(d: &Deck) -> Option<&Slide> {
-    d.slides.first()
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::data::{Card, Res};
-    use crate::deck::Run;
+    use crate::deck::{Deck, Run};
     use crate::model::chart;
     use serde_json::{Value, json};
 
@@ -559,7 +569,7 @@ mod tests {
     }
     fn words(g: &Sketch) -> Vec<String> {
         g.ops.iter().filter_map(|o| match o {
-            Op::Text { s, .. } | Op::Word { s, .. } => Some(s.clone()),
+            Op::Text { s, .. } | Op::Word { s, .. } | Op::Tight { s, .. } => Some(s.clone()),
             _ => None,
         }).collect()
     }
@@ -636,6 +646,26 @@ mod tests {
         assert_eq!(at(&l, 100.0, 60.0).unwrap().el.hint, "Name");
         assert_eq!(at(&l, 10.0, 10.0).unwrap().el.t, T::Box);
         assert!(at(&l, 970.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn the_date_moves_away_from_a_logo() {
+        let (d, s) = (dress(), Slide::default());
+        let logo = |x: f64, t: T| El { t, pic: Some(1), x, y: 490.0, w: 90.0, h: 40.0, ..El::default() };
+        let at = |every: &[El]| stamp("Data read 25 Dec", &s, &d, every);
+        let (g, [x, _, w, _]) = at(&[]);
+        assert_eq!((x + w, g.ops.len()), (W - 16.0, 1));
+        let (g, [x, ..]) = at(&[logo(860.0, T::Pic)]);
+        assert_eq!((x, g.ops.len()), (16.0, 1));
+        let (_, [x, _, w, _]) = at(&[logo(860.0, T::Pic), logo(10.0, T::Pic)]);
+        assert_eq!(x, (W - w) / 2.0);
+        // Penuh semua: menutupi bentuk, bukan logonya, dengan alas supaya tetap terbaca.
+        let (g, [x, ..]) = at(&[logo(860.0, T::Pic), logo(10.0, T::Box), logo(440.0, T::Box)]);
+        assert_eq!((x, g.ops.len()), (16.0, 2));
+        // Bidang warna yang memuatnya bukan halangan.
+        let (g, [x, _, w, _]) = at(&[El { t: T::Box, c: "p".into(), w: W, h: H, ..El::default() }]);
+        assert_eq!((x + w, g.ops.len()), (W - 16.0, 1));
+        assert!(matches!(&g.ops[0], Op::Text { color, .. } if plain(*color) == d.theme.over("p").t.ink));
     }
 
     #[test]

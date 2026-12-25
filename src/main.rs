@@ -15,6 +15,7 @@ mod origin;
 mod pick;
 mod query;
 mod sample;
+mod slides;
 mod starter;
 mod store;
 mod sync;

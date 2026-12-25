@@ -1,6 +1,7 @@
 //! Bawaan Tilik untuk slide: enam template, dua belas jenis slide, dan hiasannya.
 use crate::deck::{El, Kind, Run, T};
 use crate::hue::{HEADS, Look, Rgb, Theme, hex, read};
+use crate::look::SANS;
 
 /// Template bawaan, menurut urutan tampilnya.
 pub const THEMES: [&str; 6] = ["nila", "bata", "pandan", "kunyit", "malam", "kertas"];
@@ -32,7 +33,7 @@ pub fn theme(id: &str) -> Option<Theme> {
     let (name, weight, by, up, down) = HEADS[font];
     Some(Theme {
         bg: next(), ink: next(), sub: next(), line: next(), p: next(), onp: next(), s: next(), ons: next(), x: next(), onx: next(), xt: next(), soft: next(), onsoft: next(),
-        extra: Vec::new(), font: name.into(), weight, by, rise: (up, down),
+        extra: Vec::new(), font: name.into(), weight, by, rise: (up, down), body: SANS.into(), sits: (1.0, 0.303),
     })
 }
 /// Titik awal template sendiri yang dibuat dari sebuah tema.

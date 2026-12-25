@@ -416,12 +416,22 @@ fn utc() -> i64 {
 pub fn when(at: &str) -> String {
     stamp(at).map_or(String::new(), |t| date(&iso(t + prefs().ahead, true), Some("minute"), false))
 }
+/// Tanggal dan jam di sini untuk sebuah waktu dalam milidetik.
+pub fn moment(ms: f64) -> String {
+    date(&iso((ms / 1000.0) as i64 + prefs().ahead, true), Some("minute"), false)
+}
 /// Berapa detik yang lalu, dihitung dari jam UTC komputer ini.
 pub fn past(at: &str) -> Option<i64> {
     stamp(at).map(|t| utc() - t)
 }
 pub fn ago(at: &str) -> String {
-    let Some(s) = past(at) else { return String::new() };
+    past(at).map(gone).unwrap_or_default()
+}
+/// Berapa lama yang lalu, untuk waktu dalam milidetik.
+pub fn ago_ms(ms: f64) -> String {
+    gone(utc() - (ms / 1000.0) as i64)
+}
+fn gone(s: i64) -> String {
     let steps = [(31536000, "year"), (2592000, "month"), (604800, "week"), (86400, "day"), (3600, "hour"), (60, "minute")];
     steps.into_iter().find(|(n, _)| s >= *n).map_or("just now".into(), |(n, w)| count(s / n, w) + " ago")
 }
