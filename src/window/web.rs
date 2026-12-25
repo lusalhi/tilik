@@ -47,7 +47,9 @@ impl Plan {
     }
     /// Halaman pertama. Penandanya memberi tahu antarmuka bahwa ia berada di jendela sendiri.
     fn start(&self) -> String {
-        format!("{}/?window=1", self.url())
+        // Dipakai uji (tools/uji/nyala.py) untuk langsung membuka sebuah dashboard.
+        let page = std::env::var("TILIK_BOARD").map(|id| format!("dashboard/{id}")).unwrap_or_default();
+        format!("{}/{page}?window=1", self.url())
     }
     /// Hanya halaman Tilik yang boleh tampil di jendela ini.
     fn ours(&self, to: &str) -> bool {

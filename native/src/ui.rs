@@ -20,24 +20,16 @@ pub fn p(v: f64) -> Points {
     px(v as f32)
 }
 
-thread_local! { static ICONS: HashMap<&'static str, String> = icons(); }
-/// Ikon dibaca dari berkas yang sama dengan antarmuka web, supaya keduanya tidak pernah berbeda.
-fn icons() -> HashMap<&'static str, String> {
-    let line = |l: &'static str| {
-        let (name, rest) = l.trim().split_once(": ")?;
-        Some((name.trim_matches('"'), serde_json::from_str(rest.strip_suffix(',').unwrap_or(rest)).ok()?))
-    };
-    include_str!("../../web/app/icons.js").lines().filter_map(line).collect()
-}
+thread_local! { static ICONS: HashMap<&'static str, &'static str> = include_str!("../assets/icons.txt").lines().filter_map(|l| l.split_once(' ')).collect(); }
 fn drawn(name: &str, size: f64, fill: bool, thick: f64) -> Svg {
-    let shapes = ICONS.with(|m| m.get(name).cloned().unwrap_or_default());
+    let shapes = ICONS.with(|m| m.get(name).copied().unwrap_or_default());
     let fill = if fill { "currentColor" } else { "none" };
     svg(ImageSrc::svg_markup(&format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="{fill}" stroke="currentColor" stroke-width="{thick}" stroke-linecap="round" stroke-linejoin="round">{shapes}</svg>"#)))
         .w(p(size)).h(p(size)).flex_none()
 }
 /// Garis sebuah ikon di kotak 24 x 24, untuk digambar di dalam gambar lain.
 pub fn outline(name: &str) -> Vec<String> {
-    let shapes = ICONS.with(|m| m.get(name).cloned().unwrap_or_default());
+    let shapes = ICONS.with(|m| m.get(name).copied().unwrap_or_default());
     shapes.split('<').filter_map(|t| {
         let (kind, rest) = t.split_once(' ')?;
         let text = |k: &str| rest.split_once(&format!("{k}=\"")).filter(|(before, _)| before.is_empty() || before.ends_with(' ')).and_then(|(_, r)| r.split_once('"')).map(|(v, _)| v);

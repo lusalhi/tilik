@@ -50,13 +50,13 @@ The programs are not signed yet, so Windows and macOS warn you the first time. O
 
 <br>
 
-On Windows, nothing. Tilik draws its own window with [nsh](https://github.com/longbridge/nsh), which keeps it light.
+Tilik looks the same everywhere, because its interface is written once with [nsh](https://github.com/longbridge/nsh).
 
-On macOS and Linux, Tilik uses the web engine your system already has.
+On Windows, it needs nothing: Tilik draws its own window, which keeps it light. On macOS and Linux, the same interface runs as WebAssembly in the web engine your system already has.
 
 | System | Engine |
 | --- | --- |
-| macOS | The system web engine, from Safari 16.2 or newer |
+| macOS | The system web engine, which is updated together with macOS |
 | Linux | WebKitGTK 4.1, for example `libwebkit2gtk-4.1-0` on Ubuntu and Debian |
 
 If the engine is missing, Tilik opens in your browser instead, and everything works there too. You can also choose the browser yourself, on any system, with `--browser`.
@@ -168,18 +168,22 @@ tilik [options]
 
 ## Build from source
 
-You need a recent stable [Rust](https://rustup.rs) and a C++ compiler. Tilik is currently built with Rust 1.97. The first build takes several minutes, because DuckDB is compiled along with it.
+You need a recent stable [Rust](https://rustup.rs), a C++ compiler and Python 3. Tilik is currently built with Rust 1.97. The first build takes several minutes, because DuckDB is compiled along with it.
 
 ```bash
 git clone https://github.com/lusalhi/tilik.git
 cd tilik
+rustup target add wasm32-unknown-unknown
+bash tools/kemas/halaman.sh
 cargo run --release
 ```
 
-There are two interfaces. The Windows window is in `native/`. The one in `web/` is used on macOS and Linux, and in the browser on every system.
+`halaman.sh` builds the interface for browsers and for the macOS and Linux windows. On Windows, run it from Git Bash.
 
-- **Working on `web/`:** leave out `--release`. Tilik then reads `web/` straight from the folder, so a reload shows your changes. Node is only needed to update the bundled web libraries.
-- **Working on `native/` from Linux:** add `--features nsh` to open the Windows interface there. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
+The interface is in `native/`, and the same code runs everywhere. While you work on it:
+
+- **In the browser, or in the macOS or Linux window:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
+- **As the Windows window, from Linux:** add `--features nsh`. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
 
 Run the tests with:
 
@@ -196,10 +200,10 @@ cargo test --manifest-path native/Cargo.toml
 | `src/query/` | Turns questions and formulas into SQL |
 | `src/drivers/` | PostgreSQL, MySQL, Oracle, SQLite and DuckDB connections |
 | `src/window/` | Opens the app window on Windows, macOS and Linux |
-| `native/` | The interface in the Windows window, in Rust with nsh |
-| `web/` | The interface on macOS and Linux and in the browser: Preact and htm as plain ES modules, with no build step |
+| `native/` | The interface, in Rust with nsh |
+| `native/page/` | Turns the interface into a web page, for browsers and for the macOS and Linux windows |
 | `vendor/` | The Oracle driver with support for 11g added |
-| `tools/` | Packaging, icons, bundling of web libraries, and a check that Tilik starts |
+| `tools/` | Packaging, and a check that Tilik starts |
 | `docs/` | Images for this page |
 
 <details>

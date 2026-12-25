@@ -4,9 +4,10 @@
 Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan [--salin <berkas png>]]]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
-Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto: isinya ikut diperiksa dari gambarnya. Hanya di Windows.
+Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto atau --papan.
+--foto memeriksa isinya dari gambar layarnya. Hanya di Windows. Di macOS layarnya dipotret, tapi gambarnya tidak diperiksa.
 Layarnya dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal. Memori yang dipakai jendelanya ikut dicatat.
---papan membuka dashboard contoh, bukan halaman depan. Memorinya jadi memori saat grafiknya tampil.
+--papan membuka dashboard contoh, bukan halaman depan, dan memastikan jendelanya benar-benar membaca dashboard itu.
 --salin menekan "Copy as image" di dashboard itu, memeriksa isi papan klipnya, lalu memperbesar tampilannya dengan Ctrl +.
 """
 import argparse, gzip, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
@@ -43,6 +44,9 @@ def potret(foto):
     """Alasan layarnya tidak bisa dipotret, atau None kalau berhasil."""
     foto = Path(foto).resolve()
     foto.unlink(missing_ok=True)
+    if sys.platform == "darwin":
+        subprocess.run(["screencapture", "-x", foto], timeout=30)
+        return None if foto.is_file() else "layarnya tidak bisa dipotret"
     pesan = powershell("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $l = [Windows.Forms.SystemInformation]::VirtualScreen;"
                        "$g = New-Object Drawing.Bitmap $l.Width, $l.Height; [Drawing.Graphics]::FromImage($g).CopyFromScreen($l.Location, [Drawing.Point]::Empty, $l.Size); $g.Save($env:FOTO)",
                        FOTO=str(foto))
@@ -216,8 +220,12 @@ def periksa(proses, folder, jendela, foto, papan, gambar):
         assert json.loads(minta(alamat, "/api/boot"))["window"], "jendelanya tidak terbuka"
         print("jendelanya terbuka" + ("" if foto else ", isinya tidak diperiksa"))
         if papan:
+            dilihat = lambda: next(x["seen_at"] for x in json.loads(minta(alamat, "/api/library")) if x["kind"] == "board" and x["id"] == PAPAN)
+            print(f"jendelanya membaca dashboard contoh pada {tunggu('membaca dashboard contohnya', 30, proses, dilihat)}")
             time.sleep(5)
-        if foto:
+        if foto and sys.platform == "darwin":
+            print(potret(foto) or f"layarnya dipotret ke {foto}")
+        elif foto:
             gagal = potret(foto)
             assert not gagal, gagal
             ada = titik(foto)
@@ -249,8 +257,10 @@ def main():
     p.add_argument("--salin")
     a = p.parse_args()
     windows = sys.platform == "win32"
-    if (a.foto or a.papan) and not (a.jendela and windows):
-        p.error("--foto dan --papan butuh --jendela, dan hanya bisa di Windows")
+    if (a.foto or a.papan) and not a.jendela:
+        p.error("--foto dan --papan butuh --jendela")
+    if a.foto and sys.platform == "linux":
+        p.error("--foto belum bisa di Linux")
     if a.salin and not a.papan:
         p.error("--salin butuh --papan")
     # Di Windows, berkasnya kadang masih dipegang sebentar setelah Tilik ditutup.

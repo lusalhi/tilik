@@ -63,7 +63,7 @@ pub fn settings(sh: Shell) -> View {
         });
     });
     let licenses = row().flex_wrap().py(p(12.0)).child(say(move || SharedString::from(b.with(|b| format!("Tilik {}. Built with several open source libraries,\u{a0}", b.version))), 450, 12.5, 18.75).text_color(INK2))
-        .child(row().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label("See their licenses").on_press(move || sh.web("/vendor/LICENSES.txt")).child(say("see their licenses.", 600, 12.5, 18.75).text_color(LINK)));
+        .child(row().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label("See their licenses").on_press(move || sh.web("/LICENSES.txt")).child(say("see their licenses.", 600, 12.5, 18.75).text_color(LINK)));
     let display = part("Display", vec![
         line_of("Theme", "Can follow your computer's setting.", seg("Theme", of("theme"), named(&[("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")]), put("theme"))),
         line_of("Number format", sample, seg("Number format", of("number_style"), named(&[("en", "1,234.5", ""), ("id", "1.234,5", "")]), put("number_style"))),

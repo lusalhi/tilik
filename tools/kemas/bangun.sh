@@ -1,10 +1,13 @@
 #!/bin/bash
 # Kompilasi dan kemas Tilik untuk Windows, Linux, dan macOS dari satu komputer Linux.
 # Pakai: bangun.sh [windows] [linux] [macos]   (tanpa pilihan berarti semuanya)
+# HALAMAN=siap: native/page/dist sudah dirangkai, jadi tidak dirangkai lagi.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 apa=("$@"); [ ${#apa[@]} -eq 0 ] && apa=(windows linux macos)
 hasil="${CARGO_TARGET_DIR:-$PWD/target}"
+python3 tools/kemas/lisensi.py
+[ "${HALAMAN:-}" = siap ] || bash tools/kemas/halaman.sh
 pilih=()
 for s in "${apa[@]}"; do
   case "$s" in
@@ -24,5 +27,4 @@ for s in "${apa[@]}"; do
     *) echo "sistem \"$s\" tidak dikenal"; exit 1 ;;
   esac
 done
-python3 tools/kemas/lisensi.py
 python3 tools/kemas/kemas.py "${pilih[@]}"

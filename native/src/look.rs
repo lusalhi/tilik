@@ -1,4 +1,4 @@
-//! Warna dan huruf. Nilainya sama dengan token di web/css/app.css.
+//! Warna dan huruf.
 use nsh_core::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashMap;

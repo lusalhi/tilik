@@ -53,9 +53,9 @@ use nsh_platform_linux as platform;
 #[cfg(windows)]
 use nsh_platform_windows as platform;
 
-const SANS: &[u8] = include_bytes!("../../web/fonts/hanken-grotesk-latin.woff2");
+const SANS: &[u8] = include_bytes!("../assets/hanken-grotesk-latin.woff2");
 
-const MONO: &[u8] = include_bytes!("../../web/fonts/geist-mono-latin.woff2");
+const MONO: &[u8] = include_bytes!("../assets/geist-mono-latin.woff2");
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Perintah dari mesin untuk jendela yang sedang terbuka.

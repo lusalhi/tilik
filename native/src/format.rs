@@ -1,4 +1,4 @@
-//! Angka, uang, dan tanggal dalam gaya yang dipilih di Pengaturan. Aturannya sama dengan web/app/format.js.
+//! Angka, uang, dan tanggal dalam gaya yang dipilih di Pengaturan.
 use crate::data::Col;
 use serde_json::{Map, Value};
 use std::cell::RefCell;

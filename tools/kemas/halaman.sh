@@ -14,4 +14,5 @@ rm -f dist/*
 cp site/* dist/
 gzip -9nc "$target/wasm32-unknown-unknown/$cara/tilik_page.wasm" > dist/tilik.wasm.gz
 gzip -9nc "$nsh/web/nsh.js" > dist/nsh.js.gz
+gzip -9nc ../../THIRD-PARTY-LICENSES.txt > dist/LICENSES.txt.gz
 ls -l dist
