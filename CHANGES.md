@@ -6,7 +6,7 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 
 **Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik opens in its own window and needs no account.
 
-**This is the last version you need to download by hand on Windows and Linux.** From now on, Tilik gets new versions by itself.
+**This is the last version you need to download by hand on Windows and Linux.** From now on, Tilik gets new versions by itself. It has to be in a folder that you can write to, so not in `Program Files`.
 
 **This is a pre-release.** The Windows package is started and updated by an automated test on Windows, and its window has been used on a real Windows computer. The Linux version was opened and tested. On macOS, automated tests pass, but nobody has tried the app itself on a Mac yet. The **Restart to update** button has not been pressed by hand in the Windows window. Please open an issue if something does not work.
 
