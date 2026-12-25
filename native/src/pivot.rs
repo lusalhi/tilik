@@ -475,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_stay_on_their_side_when_the_question_changes_elsewhere() {
+    fn groups_stay_on_their_side_when_the_peek_changes_elsewhere() {
         let g = |ids: &[i64]| json!({ "groups": ids.iter().map(|i| json!({ "col": { "field": i } })).collect::<Vec<_>>() });
         let old = g(&[1, 5, 2, 3]);
         assert_eq!([kept(&old, &g(&[1, 2, 3]), 2), kept(&old, &g(&[1, 5, 3]), 2), kept(&old, &g(&[1, 5]), 2), kept(&old, &old, 0)], [2, 1, 0, 0]);

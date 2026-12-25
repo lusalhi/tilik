@@ -380,7 +380,7 @@ impl App {
     pub async fn keep_copy(self: &Arc<App>, id: i64) -> Res<()> {
         let card = self.store.card(id)?;
         if self.store.source(card.ask.db())?.kind == "uploads" {
-            return Err(Fail::new("This question already reads files on this computer, so it doesn't need a copy."));
+            return Err(Fail::new("This peek already reads files on this computer, so it doesn't need a copy."));
         }
         let (stop, stopped) = oneshot::channel();
         {
@@ -517,7 +517,7 @@ impl App {
             if self.store.card(c.card).is_err_and(|e| e.status == 404)
                 && let Err(e) = self.drop_copy(c.card).await
             {
-                eprintln!("  The copy of a deleted question could not be removed yet: {e}");
+                eprintln!("  The copy of a deleted peek could not be removed yet: {e}");
             }
         }
     }
@@ -710,7 +710,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn copies_disappear_with_their_question() {
+    async fn copies_disappear_with_their_peek() {
         let (_at, app, db) = place("gone");
         let a = save(&app, 0, "Satu", native(db, "SELECT id FROM jual"));
         let b = save(&app, 0, "satu!", native(db, "SELECT kota FROM jual"));

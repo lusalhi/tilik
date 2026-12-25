@@ -453,7 +453,7 @@ impl Store {
     // Pertanyaan
 
     pub fn card(&self, id: i64) -> Res<Card> {
-        self.conn().query_row("SELECT * FROM card WHERE id = ?1", [id], card_row).optional()?.flatten().ok_or_else(|| Fail::not_found("The question"))
+        self.conn().query_row("SELECT * FROM card WHERE id = ?1", [id], card_row).optional()?.flatten().ok_or_else(|| Fail::not_found("The peek"))
     }
     pub fn card_def(&self, id: i64) -> Res<CardDef> {
         let c = self.card(id)?;
@@ -474,7 +474,7 @@ impl Store {
     }
     pub fn save_card(&self, card: &Card) -> Res<i64> {
         let mut c = self.conn();
-        let name = clean(&card.name, "question")?;
+        let name = clean(&card.name, "peek")?;
         let (ask, viz, cols) = (serde_json::to_string(&card.ask)?, card.viz.to_string(), serde_json::to_string(&card.cols)?);
         let t = c.transaction()?;
         if card.id == 0 {
@@ -494,7 +494,7 @@ impl Store {
             t.commit()?;
             return Ok(id);
         }
-        let old = history::body(&t, "card", card.id)?.ok_or_else(|| Fail::not_found("The question"))?;
+        let old = history::body(&t, "card", card.id)?.ok_or_else(|| Fail::not_found("The peek"))?;
         t.execute(
             "UPDATE card SET name = ?2, description = ?3, folder_id = ?4, source_id = ?5, ask = ?6, viz = ?7, cols = ?8, updated_at = datetime('now') WHERE id = ?1",
             params![card.id, name, card.description, card.folder_id, card.ask.db(), ask, viz, cols],
@@ -567,7 +567,7 @@ impl Store {
                 "INSERT INTO tile(board_id, card_id, kind, x, y, w, h, opts) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![id, x.card_id, x.kind, x.x.clamp(0, 23), x.y.max(0), x.w.clamp(1, 24), x.h.clamp(1, 60), opts],
             )
-            .map_err(|_| Fail::new("One of the questions on this dashboard was permanently deleted."))?;
+            .map_err(|_| Fail::new("One of the peeks on this dashboard was permanently deleted."))?;
         }
         if let Some(old) = old {
             history::record(&t, "board", id, &old)?;
@@ -717,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_number_is_never_used_twice() {
+    fn a_peek_number_is_never_used_twice() {
         let s = Store::memory().unwrap();
         let (a, b) = (s.save_card(&card("A")).unwrap(), s.save_card(&card("B")).unwrap());
         s.trash("card", b, true).unwrap();

@@ -631,7 +631,7 @@ impl Desk {
         let (d, card) = (*self, self.card.get_untracked());
         let name = card.as_ref().map_or_else(|| untracked(|| self.title()), |c| format!("{} (copy)", c.name));
         let keep = (!self.local()).then_some(false);
-        save_form(self.sh, "Save question", Meta { what: "question", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id), keep }, move |m, keep| {
+        save_form(self.sh, "Save peek", Meta { what: "peek", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id), keep }, move |m, keep| {
             d.work(async move {
                 match d.store(m, None).await {
                     Ok(()) => {
@@ -779,7 +779,7 @@ impl Desk {
             if !old {
                 let c = c.clone();
                 let keep = (own || !local).then_some(own);
-                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "question", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id), keep }, move |m, keep| d.meta(m, keep))));
+                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "peek", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id), keep }, move |m, keep| d.meta(m, keep))));
             }
             rows.push(item("folder", "Move", move || d.sh.move_to(&m)));
             if !old && !local && !own {
@@ -1055,7 +1055,7 @@ pub fn ask(sh: Shell, draft: Draft) -> View {
     let load = Rc::new(load);
     view().flex_1().min_h(p(0.0)).child(dynamic(move || match got.get() {
         None => loading(),
-        Some(Err(e)) if e.code == 404 => empty("search", "Question not found", "It may have been deleted.").child(button(Kind::Soft, "", "Open collection").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))),
+        Some(Err(e)) if e.code == 404 => empty("search", "Peek not found", "It may have been deleted.").child(button(Kind::Soft, "", "Open Library").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))),
         Some(Err(e)) => sheet().child(problem(&e, Some({
             let load = load.clone();
             Box::new(move || load())
@@ -1068,8 +1068,8 @@ pub fn ask(sh: Shell, draft: Draft) -> View {
 /// Pertanyaan baru: pilih datanya dulu.
 fn start(sh: Shell) -> View {
     view().w(move || p((window().width.0 as f64 - 48.0).min(672.0))).self_center().pt(p(28.0)).flex_1().min_h(p(0.0))
-        .child(say("New question", 700, 23.0, 28.75).letter_spacing(p(-0.46)))
-        .child(say("Pick the data you want to look at. It can be a table or the result of another question.", 450, 14.0, 21.0).text_color(INK2).mt(p(4.0)).mb(p(16.0)))
+        .child(say("New peek", 700, 23.0, 28.75).letter_spacing(p(-0.46)))
+        .child(say("Pick the data you want to look at. It can be a table or the result of another peek.", 450, 14.0, 21.0).text_color(INK2).mt(p(4.0)).mb(p(16.0)))
         .child(view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).overflow_hidden().child(sources(sh, None, None, (untracked(|| window().height.0 as f64) - 270.0).max(240.0), move |db, source| sh.swap(Page::query(json!({ "query": { "db": db, "source": source } }), json!({}))))))
         .child(row().justify_center().mt(p(16.0)).child(link("sql", "Write SQL instead", move || sh.swap(Page::sql(None)))))
 }
@@ -1109,12 +1109,12 @@ fn desk(d: Desk) -> View {
         view().flex_1().min_h(p(0.0))
             .child(dynamic(move || {
                 let n = count.get();
-                let all = vec![(Side::Tables, "Tables".to_string()), (Side::Questions, "Questions".into()), (Side::Vars, if n > 0 { format!("Variables ({n})") } else { "Variables".into() })];
+                let all = vec![(Side::Tables, "Tables".to_string()), (Side::Peeks, "Peeks".into()), (Side::Vars, if n > 0 { format!("Variables ({n})") } else { "Variables".into() })];
                 view().px(p(12.0)).py(p(11.0)).flex_none().border_b(p(1.0)).border_b_color(LINE2).child(sides(tab, all))
             }))
             .child(dynamic(move || match tab.get() {
                 Side::Tables => sql::tree(d),
-                Side::Questions => sql::questions(d),
+                Side::Peeks => sql::peeks(d),
                 Side::Vars => vars::panel(d),
             }))
     } else {
@@ -1147,7 +1147,7 @@ fn desk(d: Desk) -> View {
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Tables,
-    Questions,
+    Peeks,
     Vars,
 }
 fn sides<T: Copy + PartialEq + 'static>(now: Signal<T>, all: Vec<(T, String)>) -> View {
@@ -1328,7 +1328,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_column_shows_how_the_question_sorts_it() {
+    fn a_column_shows_how_the_peek_sorts_it() {
         let col = |name: &str, role: &str, of: Option<&str>| Col { name: name.into(), role: Some(role.into()), of: of.map(String::from), r: json!({ "field": 1 }), ..Col::default() };
         let cols = [col("city", "dim", None), col("n", "metric", None), col("n2", "change", Some("n"))];
         let q = |sort: Value| json!({ "groups": [{ "col": { "field": 1 } }], "aggs": [{ "fn": "count" }], "sort": [sort] });

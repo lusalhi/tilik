@@ -23,7 +23,7 @@ pub fn kind(x: &Item) -> &'static str {
     match x.kind.as_str() {
         "board" => "Dashboard",
         "folder" => "Folder",
-        _ => "Question",
+        _ => "Peek",
     }
 }
 
@@ -73,7 +73,7 @@ pub fn home(sh: Shell) -> View {
         let x = x.clone();
         move || sh.open(&x)
     };
-    let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
+    let starts = [("search", "Take a peek", "Pick a table, filter, summarize. No SQL needed.", "/peek"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
     view().flex_1().child(scroll().flex_1().child(dynamic(move || {
         let w = (window().width.0 as f64 - 48.0).min(1032.0);
         // Kolomnya sebanyak yang muat, paling sempit 250.
@@ -98,7 +98,7 @@ pub fn home(sh: Shell) -> View {
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
                 view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
                     "/upload" => crate::upload::pick(sh),
-                    "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
+                    "/peek" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),
                     _ => sh.go(Page::NewBoard),
                 })

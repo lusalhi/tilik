@@ -359,7 +359,7 @@ fn goal(d: Desk, viz: &Value, name: &'static str) -> Vec<View> {
     let some = aimed_at(d);
     two = two.child(dynamic(move || some.get().then(|| {
         let text = now()["label"].as_str().unwrap_or_default().to_string();
-        live("Goal name", if far { "Same as the question" } else { "Target" }, &text, move |t| {
+        live("Goal name", if far { "Same as the peek" } else { "Target" }, &text, move |t| {
             let mut g = now();
             g["label"] = t.into();
             d.show(json!({ "goal": g }));
@@ -373,7 +373,7 @@ fn aimed_at(d: Desk) -> Memo<bool> {
 fn aim_link(d: Desk) -> View {
     let me = element_ref();
     let open = { let me = me.clone(); move || choose(d, &me) };
-    view().flex_row().mt(p(-4.0)).child(link("target", "Use a number from a question", open).element_ref(&me))
+    view().flex_row().mt(p(-4.0)).child(link("target", "Use a number from a peek", open).element_ref(&me))
 }
 /// Pertanyaan yang angkanya jadi target. Diklik untuk menggantinya.
 fn aim(d: Desk, name: &'static str) -> View {
@@ -384,7 +384,7 @@ fn aim(d: Desk, name: &'static str) -> View {
     };
     let open = { let me = me.clone(); move || choose(d, &me) };
     field(name, row().h(p(36.0)).pl(p(11.0)).pr(p(3.0)).gap(p(4.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3))
-        .child(row().element_ref(&me).flex_1().min_w(p(0.0)).h(p(34.0)).gap(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Choose another question").on_press(open)
+        .child(row().element_ref(&me).flex_1().min_w(p(0.0)).h(p(34.0)).gap(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Choose another peek").on_press(open)
             .child(icon("target", 15.0).text_color(INK3)).child(say(said, 550, 14.0, 21.0).text_color(INK).truncate().flex_1()))
         .child(tool("Remove goal", 28.0, icon("x", 14.0)).on_press(move || d.show(json!({ "goal": null })))))
 }
@@ -394,7 +394,7 @@ fn aim_more(d: Desk) -> View {
         let t = d.target.with(|t| t.as_ref().filter(|t| d.viz.with_untracked(wanted).as_ref() == Some(&t.0)).map(|t| t.1.clone()))?;
         let note = match (&t.error, t.many) {
             (Some(e), _) => Some((e.clone(), DANGER)),
-            (_, true) => Some(("This question has several rows. The goal uses the first one.".to_string(), INK2)),
+            (_, true) => Some(("This peek has several rows. The goal uses the first one.".to_string(), INK2)),
             _ => None,
         };
         let cols = (t.cols.len() > 1).then(|| pick(d, "Number to use", t.col.clone().unwrap_or_default(), t.cols.clone(), move |c| {

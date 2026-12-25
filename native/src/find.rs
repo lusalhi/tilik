@@ -24,7 +24,7 @@ struct Found {
     icon: &'static str,
     goal: Goal,
 }
-const PAGES: [(&str, &str, &str); 7] = [("New question", "/ask", "plus"), ("New SQL", "/sql", "sql"), ("New dashboard", "/dashboard/new", "board"), ("Data", "/data", "database"), ("Collection", "/collection", "folder"), ("Trash", "/trash", "trash"), ("Settings", "/settings", "settings")];
+const PAGES: [(&str, &str, &str); 7] = [("New peek", "/peek", "plus"), ("New SQL", "/sql", "sql"), ("New dashboard", "/dashboard/new", "board"), ("Data", "/data", "database"), ("Library", "/library", "folder"), ("Trash", "/trash", "trash"), ("Settings", "/settings", "settings")];
 /// Baris yang muat ditampilkan tanpa digulir.
 const TALL: f64 = 33.0;
 const HEAD: f64 = 31.0;
@@ -56,7 +56,7 @@ fn library(sh: Shell) -> Vec<Found> {
             },
         }).collect::<Vec<_>>()
     };
-    [of("board", "Dashboards"), of("card", "Questions"), of("folder", "Folders")].concat()
+    [of("board", "Dashboards"), of("card", "Peeks"), of("folder", "Folders")].concat()
 }
 
 pub fn finder(sh: Shell, open: Signal<bool>) -> AnyElement {
@@ -77,9 +77,9 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
     });
     let shown = computed(move || {
         let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: match path {
-            "/ask" => Goal::Here(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
+            "/peek" => Goal::Here(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
             "/sql" => Goal::Here(Page::sql(None)),
-            "/collection" => Goal::Here(Page::Folder(None)),
+            "/library" => Goal::Here(Page::Folder(None)),
             "/trash" => Goal::Here(Page::Trash),
             "/data" => Goal::Here(Page::Data),
             "/settings" => Goal::Here(Page::Settings),
@@ -147,7 +147,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         .child(view().enter(DROP).mt(move || p(window().height.0 as f64 * 0.12)).w(width).max_h(move || p(window().height.0 as f64 * 0.6)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden()
             .child(row().h(p(55.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3)
                 .child(icon("search", 16.0))
-                .child(input().flex_1().h(p(54.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(16.0)).text_color(INK).placeholder("Search tables, questions, or dashboards").placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).auto_focus(true)
+                .child(input().flex_1().h(p(54.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(16.0)).text_color(INK).placeholder("Search tables, peeks, or dashboards").placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).auto_focus(true)
                     .on_change(move |t: &str| {
                         q.set(t.to_string());
                         at.set(0);
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn every_typed_word_must_match() {
         let f = |name: &str, group| Found { group, name: name.into(), more: String::new(), hint: String::new(), icon: "table", goal: Goal::Here(Page::Home) };
-        let all = [f("Orders", "Tables"), f("Orders by month", "Questions"), f("Branches", "Tables")];
+        let all = [f("Orders", "Tables"), f("Orders by month", "Peeks"), f("Branches", "Tables")];
         let names = |q: &str| pick(&all, q).iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         assert_eq!(names("ord"), ["Orders", "Orders by month"]);
         assert_eq!(names("orders TAB"), ["Orders"]);

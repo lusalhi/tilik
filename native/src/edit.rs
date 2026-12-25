@@ -114,7 +114,7 @@ pub fn toolbar(b: Bench) -> View {
 }
 /// Pertanyaan tersimpan yang bisa ditaruh di dashboard.
 fn cards(b: Bench) -> View {
-    saved(b.sh, None, Some(tap("plus", "Create a new question", None, move || b.sh.go(Page::query(Value::Null, Value::Null)))), move |id| add_card(b, id))
+    saved(b.sh, None, Some(tap("plus", "Create a new peek", None, move || b.sh.go(Page::query(Value::Null, Value::Null)))), move |id| add_card(b, id))
 }
 /// Pilih satu pertanyaan tersimpan. but: yang tidak ikut ditawarkan.
 pub fn saved(sh: Shell, but: Option<i64>, foot: Option<View>, go: impl Fn(i64) + Clone + 'static) -> View {
@@ -127,8 +127,8 @@ pub fn saved(sh: Shell, but: Option<i64>, foot: Option<View>, go: impl Fn(i64) +
             go(id);
         }) }
     }).collect::<Vec<_>>();
-    let none = if !lib.iter().any(|x| x.kind == "card" && x.trashed_at.is_none()) { "No saved questions yet." } else { "No matching questions." };
-    hunt(vec![Section { title: String::new(), sub: String::new(), items }], "Search saved questions", none, 340.0, foot)
+    let none = if !lib.iter().any(|x| x.kind == "card" && x.trashed_at.is_none()) { "No saved peeks yet." } else { "No matching peeks." };
+    hunt(vec![Section { title: String::new(), sub: String::new(), items }], "Search saved peeks", none, 340.0, foot)
 }
 
 // Tab
@@ -184,7 +184,7 @@ fn tab_menu(b: Bench, t: &Tab, i: usize, n: usize) -> Vec<Row> {
         let id = x.id.clone();
         let go = move || drop_tab(b, &id);
         if b.now.with_untracked(|b| b.tiles.iter().any(|t| t.tab.as_ref() == Some(&x.id))) {
-            b.sh.confirm(format!("Delete \"{}\"?", x.text), "Everything on this tab is removed from the dashboard. The questions themselves stay in your collection.", "Delete tab", go);
+            b.sh.confirm(format!("Delete \"{}\"?", x.text), "Everything on this tab is removed from the dashboard. The peeks themselves stay in your library.", "Delete tab", go);
         } else {
             go();
         }

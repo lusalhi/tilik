@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn questions_get_a_readable_title() {
+    fn peeks_get_a_readable_title() {
         let title = |q: Value| auto_title(&json!({ "query": q }), &book(), &cols(&q));
         assert_eq!(title(json!({ "source": { "table": 1 }, "filters": [{ "col": { "field": 12 }, "op": ">", "args": [5] }] })), "Orders (filtered)");
         assert_eq!(title(json!({ "source": { "table": 1 }, "aggs": [{ "fn": "count" }], "groups": [{ "col": { "field": 11 }, "bucket": "month" }] })), "Number of Orders by Time (month)");

@@ -90,7 +90,7 @@ fn scan(src: &str) -> Res<Vec<Tok>> {
             let end = (i + 2..c.len()).find(|k| at(*k, "}}")).ok_or_else(|| Fail::new("A variable {{ is not closed with }}."))?;
             let name: String = c[i + 2..end].iter().collect::<String>().trim().to_string();
             let tok = if name.starts_with('#') {
-                Tok::Card(card_id(&name).ok_or_else(|| Fail::new(format!("{{{{{name}}}}} is not a saved question. Write its number after the #, for example {{{{#12}}}}.")))?)
+                Tok::Card(card_id(&name).ok_or_else(|| Fail::new(format!("{{{{{name}}}}} is not a saved peek. Write its number after the #, for example {{{{#12}}}}.")))?)
             } else if is_name(&name) {
                 Tok::Var(name)
             } else {
@@ -165,7 +165,7 @@ fn filled(v: &Value) -> bool {
 
 /// Hasil sebuah pertanyaan tersimpan sebagai subkueri. Variabelnya memakai nilai bawaannya sendiri.
 fn saved(id: i64, n: &Native, ctx: &Ctx, depth: u8) -> Res<Sql> {
-    let c = (ctx.card)(id).map_err(|e| if e.status == 404 { Fail::new(format!("Question #{id} no longer exists. Remove {{{{#{id}}}}} from the SQL or use another question.")) } else { e })?;
+    let c = (ctx.card)(id).map_err(|e| if e.status == 404 { Fail::new(format!("Peek #{id} no longer exists. Remove {{{{#{id}}}}} from the SQL or use another peek.")) } else { e })?;
     if c.ask.db() != n.db {
         let here = c.files == Some(n.db);
         if let Some(t) = c.copy.as_ref().filter(|_| here) {
@@ -175,7 +175,7 @@ fn saved(id: i64, n: &Native, ctx: &Ctx, depth: u8) -> Res<Sql> {
         let tip = if here { " Keep a copy of it on this computer first, then it can be used here." } else { "" };
         return Err(Fail::new(format!("\"{}\" uses another database, so it can't be used in this SQL.{tip}", c.name)));
     }
-    let (sql, _) = compile::saved(&c, ctx, depth + 1).map_err(|e| Fail { message: format!("In the question \"{}\": {}", c.name, e.message), ..e })?;
+    let (sql, _) = compile::saved(&c, ctx, depth + 1).map_err(|e| Fail { message: format!("In the peek \"{}\": {}", c.name, e.message), ..e })?;
     let mut out = Sql::raw("(\n");
     // Baris baru di ujungnya supaya komentar di akhir pertanyaan itu tidak menelan kurung tutupnya.
     out.sql(&sql).add("\n)");
@@ -287,7 +287,7 @@ mod tests {
             4 => native("Elsewhere", 2, "SELECT 1", json!({})),
             6 => native("Copied", 2, "SELECT 1", json!({})),
             5 => native("Itself", 1, "SELECT * FROM {{#5}} x", json!({})),
-            _ => Err(Fail::not_found("The question")),
+            _ => Err(Fail::not_found("The peek")),
         }
     }
     fn run(sql: &str, values: Value) -> Res<Sql> {
@@ -299,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_question_becomes_a_subquery() {
+    fn a_saved_peek_becomes_a_subquery() {
         let s = run("WITH a AS {{ #2-one-city }} SELECT city FROM a WHERE id = CAST({{n}} AS INTEGER) AND id IN (SELECT id FROM {{#1}} b)", json!({ "n": "1", "city": "Solo" })).unwrap();
         let (sql, binds) = s.render(Dialect::Sqlite);
         // Isian kota milik pertanyaan nomor 2 tetap nilai bawaannya, bukan isian dengan nama yang sama di luar.
@@ -322,22 +322,22 @@ mod tests {
     }
 
     #[test]
-    fn a_question_from_another_database_is_read_from_its_copy() {
+    fn a_peek_from_another_database_is_read_from_its_copy() {
         let s = run("SELECT * FROM {{#6-copied}} x", json!({})).unwrap();
         assert_eq!(s.render(Dialect::Duckdb).0, "SELECT * FROM (\nSELECT * FROM main.\"it\"\"s_copied\"\n) x");
     }
 
     #[test]
-    fn a_question_that_cannot_be_used_says_why() {
-        assert_eq!(error("SELECT * FROM {{#3-needs-a-city}} x"), "In the question \"Needs a city\": Enter a value for \"city\" first.");
+    fn a_peek_that_cannot_be_used_says_why() {
+        assert_eq!(error("SELECT * FROM {{#3-needs-a-city}} x"), "In the peek \"Needs a city\": Enter a value for \"city\" first.");
         assert_eq!(error("SELECT * FROM {{#4}} x"), "\"Elsewhere\" uses another database, so it can't be used in this SQL. Keep a copy of it on this computer first, then it can be used here.");
-        assert_eq!(error("SELECT * FROM {{#9-old}} x"), "Question #9 no longer exists. Remove {{#9}} from the SQL or use another question.");
-        assert_eq!(error("SELECT * FROM {{#orders}} x"), "{{#orders}} is not a saved question. Write its number after the #, for example {{#12}}.");
-        assert!(error("SELECT * FROM {{#5}} x").ends_with("These questions refer to each other too deeply."));
+        assert_eq!(error("SELECT * FROM {{#9-old}} x"), "Peek #9 no longer exists. Remove {{#9}} from the SQL or use another peek.");
+        assert_eq!(error("SELECT * FROM {{#orders}} x"), "{{#orders}} is not a saved peek. Write its number after the #, for example {{#12}}.");
+        assert!(error("SELECT * FROM {{#5}} x").ends_with("These peeks refer to each other too deeply."));
     }
 
     #[test]
-    fn questions_and_variables_are_told_apart() {
+    fn peeks_and_variables_are_told_apart() {
         let (vars, cards) = uses("SELECT {{a}} FROM {{#12-omzet per cabang}} x JOIN {{# 3}} y -- {{#4}}\n [[WHERE a IN {{#7}} AND b = {{b}}]] {{#12}}");
         assert!(vars.is_empty() && cards.is_empty(), "{{{{# 3}}}} bukan nomor yang benar");
         let (vars, cards) = uses("SELECT {{a}} FROM {{#12-omzet per cabang}} x -- {{#4}}\n [[WHERE a IN {{#7}} AND b = {{b}}]] {{#12}}");

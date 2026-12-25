@@ -216,7 +216,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                 let go = go.clone();
                 rows.push(item("board", format!("Open \u{201c}{name}\u{201d}"), move || go(&Dot::default(), None)));
             }
-            rows.push(item("expand", if card.id.is_none() || b.id.is_none() { "Open as question" } else { "Open question" }, open.clone()));
+            rows.push(item("expand", if card.id.is_none() || b.id.is_none() { "Open as peek" } else { "Open peek" }, open.clone()));
             if card.ask["query"].is_object() {
                 let ask = merged(&card, &body());
                 rows.push(item("sql", "View SQL", move || {
@@ -323,7 +323,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         }
         let flat = !card.trashed && s.chart.as_deref().is_some_and(flat);
         let body = match (&s.chart, &s.error) {
-            _ if card.trashed => empty("", "This question is in the trash", "").child(button(Kind::Bare, "", "Open trash").on_press(move || sh.go(Page::Trash))),
+            _ if card.trashed => empty("", "This peek is in the trash", "").child(button(Kind::Bare, "", "Open trash").on_press(move || sh.go(Page::Trash))),
             (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),
             (None, None) => loading(),
             // Tabel memakai seluruh lebar kartunya.
