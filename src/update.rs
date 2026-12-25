@@ -258,10 +258,11 @@ fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64
             }
         }
         unpack(&part, &raw).map_err(|e| Fail::with("The update package is damaged or not complete yet.", e))?;
+        // Dilihat sebelum dan sesudah dicoba, supaya yang sudah tidak dipilih tidak dijalankan dan tidak disimpan.
+        let still = || if wanted() { Ok(()) } else { Err(Fail::new("The update settings changed.")) };
+        still()?;
         proven(&raw, v).map_err(|e| Fail::with("The new version can't run on this computer, so it was not used.", e))?;
-        if !wanted() {
-            return Err(Fail::new("The update settings changed."));
-        }
+        still()?;
         Ok(stubborn(|| fs::rename(&raw, &to))?)
     })();
     clear(dir, made.is_ok().then_some(to.as_path()));
@@ -612,6 +613,27 @@ mod tests {
         let e = prepare(&d, v, &at, &hub.web, &|_| (), &|| true).unwrap_err();
         assert!(e.message.contains("damaged"), "{e}");
         assert_eq!(fs::read_dir(room(&d)).unwrap().count(), 0, "nothing may be left behind");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_package_that_is_no_longer_wanted_never_runs() {
+        let d = dir("unwanted");
+        let (ran, pack) = (d.join("ran"), d.join(format!("Tilik-9.0.0{PACK}")));
+        let body = format!("#!/bin/sh\ntouch '{}'\necho 'tilik 9.0.0'\n", ran.display());
+        let mut t = tar::Builder::new(flate2::write::GzEncoder::new(File::create(&pack).unwrap(), flate2::Compression::fast()));
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o755);
+        t.append_data(&mut h, "Tilik/tilik", body.as_bytes()).unwrap();
+        t.into_inner().unwrap().finish().unwrap();
+        let hub = Hub::new("https://api.github.com", "https://github.com");
+        let go = |wanted: bool| prepare(&d, (9, 0, 0), &At::File(pack.clone()), &hub.web, &|_| (), &|| wanted);
+        assert!(go(false).is_err());
+        assert!(!ran.exists() && staged(&d).is_none());
+        go(true).unwrap();
+        assert!(ran.exists() && staged(&d).is_some());
         fs::remove_dir_all(&d).unwrap();
     }
 
