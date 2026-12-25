@@ -1,6 +1,7 @@
 //! Halaman untuk memulai presentasi: dari nol atau dari sebuah dashboard, dengan template pilihan.
 use crate::app::{Page, Shell};
-use crate::data::{Board, Card, Picked, Tile, filled, get};
+use crate::data::{Board, Card, Picked, Tile, choose, escape, file_name, filled, get, send_file};
+use crate::format::count;
 use crate::deck::{Deck, Dress, El, Kind as Sort, Link, Run, Slide, T, Template, W, Worn};
 use crate::kinds::{THEMES, kinds};
 use crate::look::*;
@@ -204,6 +205,7 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
     let own: Signal<Rc<Vec<Template>>> = signal_with(Rc::default(), SignalEquals::Never);
     let tried = TRY.take();
     let direct = tried.is_some();
+    let (reading, home) = (signal(false), Owner::current());
     let (from, at, worn, busy) = (signal(board.is_some() as usize), signal(board), signal(tried.unwrap_or_default()), signal(false));
     sh.load_library();
     let create = move || {
@@ -263,12 +265,46 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
             }));
         let mine = dynamic(move || own.get().iter().map(|t| card(worn, Dress::own(t.id, &t.name, &t.body))).collect::<Vec<_>>());
         let new = view().w(p(196.0)).h(p(147.0)).rounded(p(10.0)).border(p(1.5)).border_dashed().border_color(EDGE).px(p(6.0)).justify_center().gap(p(2.0))
-            .child(crate::hunt::tap("plus", "New template", None, move || sh.go(Page::Template(None))));
+            .child(crate::hunt::tap("plus", "New template", None, move || sh.go(Page::Template(None))))
+            .child(dynamic(move || if reading.get() {
+                row().h(p(34.0)).px(p(10.0)).gap(p(10.0)).child(spinner(15.0)).child(say("Reading the file", 500, 14.0, 21.0).text_color(INK2))
+            } else {
+                crate::hunt::tap("upload", "From PowerPoint", None, move || from_powerpoint(sh, reading, home))
+            }));
         let grid = move || view().flex_row().flex_wrap().gap_x(p(20.0)).gap_y(p(24.0)).max_w(p(cols * 216.0 - 20.0));
         let right = view().flex_1().min_w(p(0.0)).child(say("Your templates", 700, 16.0, 34.0).mb(p(10.0))).child(grid().child(mine).child(new))
             .child(say("From Tilik", 700, 16.0, 34.0).mt(p(28.0)).mb(p(10.0))).child(grid().children(THEMES.map(|id| card(worn, Dress::tilik(id)))));
         view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(view().when(side, |v| v.flex_row()).gap(p(if side { 48.0 } else { 32.0 })).px(p(if side { 56.0 } else { 32.0 })).pt(p(40.0)).pb(p(60.0)).child(left).child(right)))
     }))
+}
+/// Buat template dari berkas PowerPoint, lalu buka supaya bisa diperiksa.
+fn from_powerpoint(sh: Shell, reading: Signal<bool>, home: Owner) {
+    spawn(async move {
+        let file = match choose("PowerPoint files", &["pptx", "potx", "pptm", "potm"]).await {
+            Ok(Some(f)) => f,
+            Ok(None) => return,
+            Err(e) => return sh.toast(e, true, None),
+        };
+        reading.set(true);
+        let name = file_name(&file);
+        let got = send_file::<Value>(format!("/api/templates/read?name={}", escape(&name)), file).await;
+        if !home.is_live() {
+            return;
+        }
+        reading.set(false);
+        match got {
+            Ok(v) => {
+                sh.go(Page::Template(v["id"].as_i64()));
+                let left = v["left"].as_i64().unwrap_or(0);
+                let more = [
+                    v["missing"].as_str().map(|f| format!("The font {f} isn't on this computer. Add its file under Heading font.")),
+                    (left > 0).then(|| format!("{} can't be shown here and {} left out.", count(left, "item"), if left == 1 { "was" } else { "were" })),
+                ];
+                sh.toast(["Template made from your file.".to_string()].into_iter().chain(more.into_iter().flatten()).collect::<Vec<_>>().join(" "), false, None);
+            }
+            Err(e) => sh.failed(&e),
+        }
+    });
 }
 fn choice(at: Signal<usize>, i: usize, name: &'static str, note: &'static str) -> View {
     let on = move || at.get() == i;

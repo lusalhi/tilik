@@ -2,7 +2,7 @@
 //! ikut jadi tata letak.
 use super::draw::{Move, Room, Step, meet, room, steps};
 use super::faces::{CARRIED, eot};
-use super::{Ask, At, Cell, Edge, H, Ink, Item, Look, Op, Page, Paint, Photo, Photos, Table, Text, W, Word, graph};
+use super::{Added, Ask, At, Cell, Edge, H, Ink, Item, Look, Op, Page, Paint, Photo, Photos, Table, Text, W, Word, graph};
 use crate::types::{Fail, Res};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -458,8 +458,10 @@ fn view(id: u32, at: Option<(f64, f64, f64, f64)>) -> String {
 }
 const ROOT: &str = r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#;
 
-pub fn write(ask: &Ask, photos: &Photos) -> Res<Vec<u8>> {
-    let look = &ask.look;
+pub fn write(ask: &Ask, photos: &Photos, added: &Added) -> Res<Vec<u8>> {
+    // Huruf dari berkas pengguna disebut dengan nama yang dikenal PowerPoint.
+    let own = added.get(&ask.look.head);
+    let look = &Look { head: own.map_or_else(|| ask.look.head.clone(), |f| f.office.clone()), ..ask.look.clone() };
     let mut book = Book { zip: ZipWriter::new(Cursor::new(Vec::new())), parts: Vec::new(), photos, media: HashMap::new(), dyes: Dyes::new(look), charts: 0, bg: look.bg };
     let b = &mut book;
 
@@ -530,11 +532,15 @@ pub fn write(ask: &Ask, photos: &Photos) -> Res<Vec<u8>> {
     let mut k = 0;
     for name in names {
         let mut inside = String::new();
-        for (_, bold, data) in CARRIED.iter().filter(|f| f.0 == name) {
+        let files: Vec<(bool, &[u8])> = match own.filter(|_| name == look.head) {
+            Some(f) => f.sent.then_some((f.bold, f.data.as_slice())).into_iter().collect(),
+            None => CARRIED.iter().filter(|f| f.0 == name).map(|f| (f.1, f.2)).collect(),
+        };
+        for (bold, data) in files {
             let Some(e) = eot(data) else { continue };
             k += 1;
             b.put(&format!("ppt/fonts/font{k}.fntdata"), &e)?;
-            let _ = write!(inside, r#"<p:{} r:id="{}"/>"#, if *bold { "bold" } else { "regular" }, links.to("font", format!("fonts/font{k}.fntdata")));
+            let _ = write!(inside, r#"<p:{} r:id="{}"/>"#, if bold { "bold" } else { "regular" }, links.to("font", format!("fonts/font{k}.fntdata")));
         }
         if !inside.is_empty() {
             let _ = write!(fonts, r#"<p:embeddedFont><p:font typeface="{}"/>{inside}</p:embeddedFont>"#, esc(name));
@@ -613,7 +619,7 @@ mod tests {
         Photos::one(7, Photo { jpeg: false, w: 400.0, h: 200.0, data: vec![1, 2, 3] })
     }
     fn files(ask: &Ask) -> BTreeMap<String, Vec<u8>> {
-        let mut z = zip::ZipArchive::new(Cursor::new(write(ask, &photos()).unwrap())).unwrap();
+        let mut z = zip::ZipArchive::new(Cursor::new(write(ask, &photos(), &Added::default()).unwrap())).unwrap();
         (0..z.len()).map(|i| {
             let mut f = z.by_index(i).unwrap();
             let mut data = Vec::new();

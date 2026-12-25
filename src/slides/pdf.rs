@@ -1,7 +1,7 @@
 //! Presentasi jadi PDF. Yang digambar sama dengan yang tampil di layar, dan tulisannya tetap bisa dipilih dan dicari.
 use super::draw::{Step, room, steps};
 use super::faces::Faces;
-use super::{Ask, H, Ink, Op, Photos, Sheet, W, Word};
+use super::{Added, Ask, H, Ink, Op, Photos, Sheet, W, Word};
 use crate::types::{Fail, Res};
 use krilla::color::rgb;
 use krilla::destination::XyzDestination;
@@ -243,10 +243,10 @@ fn noted(doc: &mut Document, pen: &mut Pen, s: &Sheet) -> Res<usize> {
     }
 }
 
-pub fn write(ask: &Ask, photos: &Photos) -> Res<Vec<u8>> {
+pub fn write(ask: &Ask, photos: &Photos, added: Added) -> Res<Vec<u8>> {
     let mut doc = Document::new();
     doc.set_metadata(Metadata::new().title(ask.name.clone()).creator("Tilik".into()));
-    let mut pen = Pen { photos, faces: Faces::default(), images: HashMap::new() };
+    let mut pen = Pen { photos, faces: Faces::with(added), images: HashMap::new() };
     let (mut list, mut at) = (Outline::new(), 0);
     for s in &ask.sheets {
         if !s.title.is_empty() {
@@ -280,7 +280,7 @@ mod tests {
         ]);
         let lines: Vec<String> = (0..notes).map(|i| format!("Line {i}")).collect();
         let ask: Ask = serde_json::from_value(json!({ "name": "Sales", "form": "pdf", "notes": notes > 0, "sheets": [{ "ops": ops, "title": "Revenue grows", "notes": lines }, { "ops": ops, "title": "", "notes": [] }] })).unwrap();
-        write(&ask, &Photos::default()).unwrap()
+        write(&ask, &Photos::default(), Added::default()).unwrap()
     }
     fn pages(d: &[u8]) -> usize {
         d.windows(7).enumerate().filter(|(_, w)| *w == b"/Count ").filter_map(|(i, _)| String::from_utf8_lossy(&d[i + 7..i + 11]).split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).max().unwrap_or(0)

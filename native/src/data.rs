@@ -1,5 +1,5 @@
 //! Data dari mesin Tilik.
-pub use crate::net::{Handed, Wire, choose, choose_file, connect, dropped, file_name, send_file, upload};
+pub use crate::net::{Handed, Wire, bytes, choose, choose_file, connect, dropped, file_name, send_file, upload};
 use crate::net::{base, reach};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;

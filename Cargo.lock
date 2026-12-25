@@ -5387,6 +5387,7 @@ dependencies = [
  "postgres-protocol",
  "resvg",
  "ring",
+ "roxmltree",
  "rusqlite",
  "rust-embed",
  "rust_xlsxwriter",

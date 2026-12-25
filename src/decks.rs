@@ -83,7 +83,7 @@ pub fn picture(name: &str, data: &[u8]) -> Res<Picture> {
     };
     let kind = image::guess_format(data).ok();
     let Some(kind) = kind else {
-        let (w, h, data) = drawn(data).map_err(|e| bad(&e))?;
+        let (w, h, data) = drawn(data, true).map_err(|e| bad(&e))?;
         return Ok(Picture { name, mime: "image/png".into(), w, h, data });
     };
     let mut reader = ImageReader::with_format(Cursor::new(data), kind).into_decoder().map_err(|e| bad(&e))?;
@@ -114,12 +114,14 @@ pub fn picture(name: &str, data: &[u8]) -> Res<Picture> {
 }
 
 /// SVG digambar jadi PNG yang besar, karena tidak semua PowerPoint bisa membukanya.
-fn drawn(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+fn drawn(data: &[u8], words: bool) -> Result<(u32, u32, Vec<u8>), String> {
     use resvg::{tiny_skia, usvg};
     let mut o = usvg::Options::default();
     // Berkas SVG dari luar tidak boleh membaca berkas lain di komputer ini.
     o.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    o.fontdb_mut().load_system_fonts();
+    if words {
+        o.fontdb_mut().load_system_fonts();
+    }
     let tree = usvg::Tree::from_data(data, &o).map_err(|e| e.to_string())?;
     let size = tree.size();
     let k = 1600.0 / size.width().max(size.height());
@@ -127,6 +129,34 @@ fn drawn(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let mut map = tiny_skia::Pixmap::new(w, h).ok_or("The picture has no size.")?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut map.as_mut());
     Ok((w, h, map.encode_png().map_err(|e| e.to_string())?))
+}
+
+/// Gambar dari bentuk yang disusun Tilik sendiri, tanpa tulisan di dalamnya.
+pub fn sketched(name: &str, svg: &[u8]) -> Res<Picture> {
+    let (w, h, data) = drawn(svg, false).map_err(|e| Fail::with("This picture can't be drawn.", e))?;
+    Ok(Picture { name: name.chars().take(200).collect(), mime: "image/png".into(), w, h, data })
+}
+impl Picture {
+    /// Potongan gambar ini, sebagai bagian dari lebar dan tingginya, lalu dibalik mendatar atau tegak.
+    pub fn cut(self, [x, y, w, h]: [f64; 4], (across, down): (bool, bool)) -> Res<Picture> {
+        let bad = |e: image::ImageError| Fail::with("This picture can't be cut.", e);
+        let img = image::load_from_memory(&self.data).map_err(bad)?;
+        let (iw, ih) = (img.width() as f64, img.height() as f64);
+        let mut img = img.crop_imm((x * iw).round() as u32, (y * ih).round() as u32, (w * iw).round().max(1.0) as u32, (h * ih).round().max(1.0) as u32);
+        if across {
+            img = img.fliph();
+        }
+        if down {
+            img = img.flipv();
+        }
+        let mut out = Cursor::new(Vec::new());
+        if self.mime == "image/jpeg" {
+            img.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).map_err(bad)?;
+        } else {
+            img.write_to(&mut out, ImageFormat::Png).map_err(bad)?;
+        }
+        Ok(Picture { w: img.width(), h: img.height(), data: out.into_inner(), ..self })
+    }
 }
 
 impl Store {

@@ -64,6 +64,26 @@ pub fn face_name(f: &str) -> &str {
     if f == "Newsreader SemiBold" { "Newsreader" } else { f }
 }
 
+/// Huruf judul dari berkas milik pengguna: ukurannya, dan apakah bisa ikut dibawa di berkas PowerPoint.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Typeface {
+    pub face: i64,
+    pub name: String,
+    pub weight: u16,
+    pub bold: bool,
+    pub by: f64,
+    pub up: f64,
+    pub down: f64,
+    pub sent: bool,
+}
+impl Typeface {
+    /// Namanya di layar, sama dengan yang diberikan mesin.
+    pub fn named(face: i64) -> String {
+        format!("Tilik face {face}")
+    }
+}
+
 /// Rupa sebuah template: warna dan hurufnya. Yang disimpan hanya yang dipilih, sisanya dihitung.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -76,10 +96,19 @@ pub struct Look {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extra: Vec<String>,
     pub font: String,
+    /// Diisi kalau huruf judulnya dari berkas milik pengguna.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<Typeface>,
+}
+impl Look {
+    /// Huruf judulnya, seperti yang disebut di pilihannya.
+    pub fn face(&self) -> String {
+        self.file.as_ref().map_or_else(|| self.font.clone(), |f| Typeface::named(f.face))
+    }
 }
 impl Default for Look {
     fn default() -> Look {
-        Look { p: "#6d1f45".into(), s: "#ffb37a".into(), x: "#0f6b5f".into(), bg: "#ffffff".into(), ink: "#2a0f1c".into(), extra: Vec::new(), font: "Young Serif".into() }
+        Look { p: "#6d1f45".into(), s: "#ffb37a".into(), x: "#0f6b5f".into(), bg: "#ffffff".into(), ink: "#2a0f1c".into(), extra: Vec::new(), font: "Young Serif".into(), file: None }
     }
 }
 
@@ -101,6 +130,9 @@ pub struct Theme {
     pub onsoft: Rgb,
     pub extra: Vec<Rgb>,
     pub font: String,
+    /// Berkas huruf judulnya, kalau milik pengguna, dan sudah ada berapa huruf yang selesai dipasang.
+    pub file: Option<Typeface>,
+    pub turn: u32,
     pub weight: u16,
     /// Penyesuaian ukuran judul.
     pub by: f64,
@@ -125,21 +157,30 @@ impl Theme {
         // Warna aksen untuk tulisan dibuat lebih gelap atau lebih terang sampai jelas di atas latarnya.
         let toward = if light(bg) > 0.4 { [0; 3] } else { WHITE };
         let xt = (0..=20).map(|i| blend(x, toward, i as f64 * 0.05)).find(|c| contrast(*c, bg) >= 4.5).unwrap_or(ink);
-        let (_, weight, by, up, down) = HEADS.into_iter().find(|h| h.0 == l.font).unwrap_or(("", 700, 1.0, 1.0, 0.3));
+        let (_, weight, by, up, down) = match &l.file {
+            Some(f) => ("", f.weight, f.by, f.up, f.down),
+            None => HEADS.into_iter().find(|h| h.0 == l.font).unwrap_or(("", 700, 1.0, 1.0, 0.3)),
+        };
         Theme {
             bg, ink, p, s, x, soft, xt, weight, by, rise: (up, down),
             sub: blend(ink, bg, 0.3), line: blend(ink, bg, 0.86),
             onp: on(p, dark), ons: on(s, dark), onx: on(x, dark), onsoft: on(soft, dark),
             extra: l.extra.iter().filter_map(|c| read(c)).collect(),
-            font: l.font.clone(),
+            font: l.face(),
+            turn: l.file.as_ref().map_or(0, crate::letters::need),
+            file: l.file.clone(),
             body: SANS.into(),
             sits: (1.0, 0.303),
         }
     }
+    /// Nama huruf judulnya untuk dibaca orang.
+    pub fn called(&self) -> &str {
+        self.file.as_ref().map_or_else(|| face_name(&self.font), |f| &f.name)
+    }
     /// Template yang sama dengan huruf Arial, yang ada di semua komputer.
     pub fn arial(&self) -> Theme {
         let sits = (0.905, 0.212);
-        Theme { font: "Arial".into(), weight: 700, by: 0.94, rise: sits, body: "Arial".into(), sits, ..self.clone() }
+        Theme { font: "Arial".into(), file: None, weight: 700, by: 0.94, rise: sits, body: "Arial".into(), sits, ..self.clone() }
     }
     fn named(&self, k: &str) -> Option<Rgb> {
         Some(match k {

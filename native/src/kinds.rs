@@ -33,12 +33,12 @@ pub fn theme(id: &str) -> Option<Theme> {
     let (name, weight, by, up, down) = HEADS[font];
     Some(Theme {
         bg: next(), ink: next(), sub: next(), line: next(), p: next(), onp: next(), s: next(), ons: next(), x: next(), onx: next(), xt: next(), soft: next(), onsoft: next(),
-        extra: Vec::new(), font: name.into(), weight, by, rise: (up, down), body: SANS.into(), sits: (1.0, 0.303),
+        extra: Vec::new(), file: None, turn: 0, font: name.into(), weight, by, rise: (up, down), body: SANS.into(), sits: (1.0, 0.303),
     })
 }
 /// Titik awal template sendiri yang dibuat dari sebuah tema.
 pub fn look_of(t: &Theme) -> Look {
-    Look { p: hex(t.p), s: hex(t.s), x: hex(t.x), bg: hex(t.bg), ink: hex(t.ink), extra: t.extra.iter().map(|c: &Rgb| hex(*c)).collect(), font: t.font.clone() }
+    Look { p: hex(t.p), s: hex(t.s), x: hex(t.x), bg: hex(t.bg), ink: hex(t.ink), extra: t.extra.iter().map(|c: &Rgb| hex(*c)).collect(), font: t.font.clone(), file: t.file.clone() }
 }
 
 /// Satu bentuk hiasan: kiri, atas, lebar, tinggi, warnanya, dan lengkung tiap sudutnya (persen lebar dan tinggi).

@@ -1,5 +1,7 @@
 //! Huruf untuk berkas yang diekspor. Huruf bawaan Tilik ikut dibawa, dan tulisan yang tidak dikenalnya, misalnya
 //! aksara Jepang, memakai huruf yang ada di komputer ini.
+use super::Added;
+use crate::fonts::called;
 use krilla::text::{Font, GlyphId, KrillaGlyph, Tag};
 use resvg::usvg::fontdb::{Database, ID, Style};
 use rustybuzz::{Direction, UnicodeBuffer, ttf_parser};
@@ -54,6 +56,7 @@ pub struct Piece {
 
 #[derive(Default)]
 pub struct Faces {
+    added: Added,
     own: HashMap<(String, u16), Option<Face>>,
     system: Option<Database>,
     /// Huruf komputer yang sudah pernah terpakai.
@@ -62,8 +65,15 @@ pub struct Faces {
     found: HashMap<(char, bool), Option<ID>>,
 }
 impl Faces {
+    pub fn with(added: Added) -> Faces {
+        Faces { added, ..Faces::default() }
+    }
     fn own(&mut self, family: &str, weight: u16) -> Option<Face> {
+        let added = &self.added;
         self.own.entry((family.into(), weight)).or_insert_with(|| {
+            if let Some(f) = added.get(family) {
+                return Face::new(Arc::new(f.data.clone()), 0, f.axis.then_some(weight as f32));
+            }
             let fixed = CARRIED.iter().find(|f| f.0 == family);
             match fixed {
                 Some((_, _, data)) => Face::new(Arc::new(*data), 0, None),
@@ -152,10 +162,7 @@ pub fn eot(font: &[u8]) -> Option<Vec<u8>> {
     let (os2, head) = (table(b"OS/2")?, table(b"head")?);
     let word = |b: &[u8], at: usize| b.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let long = |b: &[u8], at: usize| b.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    let name = |id: u16| -> Vec<u8> {
-        let all = face.names().into_iter().filter(|n| n.name_id == id && n.is_unicode());
-        all.filter_map(|n| n.to_string()).next().unwrap_or_default().encode_utf16().flat_map(u16::to_le_bytes).collect()
-    };
+    let name = |id: u16| -> Vec<u8> { called(&face, id).unwrap_or_default().encode_utf16().flat_map(u16::to_le_bytes).collect() };
     let mut out: Vec<u8> = Vec::new();
     let put = |out: &mut Vec<u8>, n: u32| out.extend(n.to_le_bytes());
     put(&mut out, 0);

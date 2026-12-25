@@ -59,6 +59,17 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
     }
 }
 
+/// Isi sebuah berkas dari mesin, apa adanya.
+pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
+    let headers = vec![("X-Tilik".into(), "1".into())];
+    let got = fetch(HttpRequest { method: "GET".into(), url: base() + &path, headers, body: HttpBody::Empty, follow_redirects: true, cache: HttpCache::Default }).await;
+    match got {
+        Ok(r) if r.ok() => Ok(r.body),
+        Ok(r) => Err(read::<serde_json::Value>(r.status(), &r.body).err().unwrap_or_else(|| Fail::new("The request failed.", r.status()))),
+        Err(e) => Err(Fail::new("Tilik's engine did not answer.", e)),
+    }
+}
+
 /// Batas kiriman di mesin. Browser tidak meneruskan penolakannya, jadi yang terlalu besar tidak usah dikirim.
 /// 4 KB disisakan untuk pembungkusnya.
 const MOST: usize = (300 << 20) - 4096;

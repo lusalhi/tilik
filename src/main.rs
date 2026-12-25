@@ -4,6 +4,7 @@ mod api;
 mod app;
 mod copies;
 mod decks;
+mod fonts;
 mod desk;
 mod drivers;
 mod export;

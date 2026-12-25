@@ -30,7 +30,9 @@ const SMALL: f64 = 146.0;
 /// Isi halaman yang dibaca dari mesin: berkasnya, kartunya, dan semua template buatan sendiri.
 type Read = (File, Vec<Card>, Vec<Template>);
 pub async fn own_templates() -> Vec<Template> {
-    get("/api/templates").await.unwrap_or_default()
+    // Satu template yang tidak terbaca tidak boleh menghilangkan yang lain.
+    let all: Vec<Value> = get("/api/templates").await.unwrap_or_default();
+    all.into_iter().filter_map(|t| serde_json::from_value(t).ok()).collect()
 }
 fn load(sh: Shell, what: (&'static str, &'static str), read: impl Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<Read, Fail>>>> + 'static, id: Option<i64>, tpl: bool) -> View {
     let got: Signal<Option<Rc<Result<Read, Fail>>>> = signal_with(None, SignalEquals::Never);

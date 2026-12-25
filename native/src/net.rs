@@ -34,6 +34,14 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
 async fn away<T: DeserializeOwned + Send + 'static>(work: impl FnOnce() -> Result<(u16, Vec<u8>), Fail> + Send + 'static) -> Result<T, Fail> {
     blocking(move || work().and_then(|(code, body)| read(code, &body))).await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
+/// Isi sebuah berkas dari mesin, apa adanya.
+pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
+    let got = blocking(move || speak("GET", &path, "application/json", 0, &mut std::io::empty(), None)).await;
+    match got.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))? {
+        (200, body) => Ok(body),
+        (code, body) => Err(read::<serde_json::Value>(code, &body).err().unwrap_or_else(|| Fail::new("The request failed.", code))),
+    }
+}
 fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<(u16, Vec<u8>), Fail> {
     let port = PORT.load(Ordering::Relaxed);
     let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);

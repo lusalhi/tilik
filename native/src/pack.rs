@@ -247,7 +247,7 @@ fn drawn(l: &Layer, s: &Stage, name: &str, alt: &str) -> Value {
 }
 /// Huruf judulnya perlu ditandai tebal. Yang lain tebalnya sudah dari hurufnya sendiri.
 fn heavy(t: &Theme) -> bool {
-    t.weight >= 700 && t.font != SANS
+    t.file.as_ref().map_or(t.weight >= 700 && t.font != SANS, |f| f.bold)
 }
 /// Tulisan. ask: contoh di jenis slide, jadi yang ditulis ajakannya.
 fn text(l: &Layer, s: &Stage, spot: Option<u32>, ask: bool) -> Option<Value> {

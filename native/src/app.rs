@@ -358,6 +358,7 @@ fn bar(sh: Shell) -> View {
 fn page(sh: Shell) -> impl IntoElement {
     obey(sh, current_window());
     crate::sql::learn();
+    crate::letters::start();
     on_key("mod+k", move |_| {
         // Dialog yang sedang diisi tidak ditimpa, sedangkan menu yang terbuka ditutup supaya Enter sampai ke pencarian.
         if sh.dialog.with_untracked(|d| d.is_some()) {

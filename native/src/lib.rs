@@ -29,6 +29,7 @@ mod hue;
 mod hunt;
 mod kinds;
 mod kpi;
+mod letters;
 mod look;
 mod maker;
 mod model;

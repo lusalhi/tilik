@@ -5,7 +5,9 @@ mod faces;
 mod graph;
 mod pdf;
 mod pptx;
+pub mod theirs;
 
+use crate::fonts::{Typeface, id_of};
 use crate::types::Res;
 use crate::store::Store;
 use serde::Deserialize;
@@ -322,13 +324,77 @@ impl Photos {
     }
 }
 
+/// Huruf dari berkas pengguna yang dipakai, menurut namanya di layar.
+#[derive(Default)]
+pub struct Added(HashMap<String, Arc<Typeface>>);
+impl Added {
+    fn read<'a>(s: &Store, names: impl Iterator<Item = &'a str>) -> Added {
+        let mut all = HashMap::new();
+        for name in names {
+            if let Some(id) = id_of(name)
+                && !all.contains_key(name)
+                && let Ok(f) = s.load_font(id)
+            {
+                all.insert(name.to_string(), Arc::new(f));
+            }
+        }
+        Added(all)
+    }
+    fn get(&self, name: &str) -> Option<&Arc<Typeface>> {
+        self.0.get(name)
+    }
+}
+
 /// Buat berkasnya. Hasilnya nama akhiran dan isinya.
 pub fn file(s: &Store, ask: &Ask) -> Res<(&'static str, Vec<u8>)> {
     if ask.form == "pdf" {
         let ids = ask.sheets.iter().flat_map(|p| &p.ops).filter_map(|o| if let Op::Image { id, .. } = o { Some(*id) } else { None });
-        return Ok(("pdf", pdf::write(ask, &Photos::read(s, ids))?));
+        let names = ask.sheets.iter().flat_map(|p| &p.ops).filter_map(|o| if let Op::Text(t) = o { Some(t.font.as_str()) } else { None });
+        return Ok(("pdf", pdf::write(ask, &Photos::read(s, ids), Added::read(s, names))?));
     }
     let pages = ask.kinds.iter().chain(&ask.slides).chain([&ask.master]);
     let ids = pages.flat_map(|p| &p.items).filter_map(|i| if let Item::Pic { id, .. } = i { Some(*id) } else { None });
-    Ok(("pptx", pptx::write(ask, &Photos::read(s, ids))?))
+    Ok(("pptx", pptx::write(ask, &Photos::read(s, ids), &Added::read(s, [ask.look.head.as_str()].into_iter()))?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fonts::{family, typeface};
+    use serde_json::json;
+    use std::io::{Cursor, Read};
+
+    fn inside(data: Vec<u8>, path: &str) -> Option<Vec<u8>> {
+        let mut z = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+        let mut out = Vec::new();
+        z.by_name(path).ok()?.read_to_end(&mut out).unwrap();
+        Some(out)
+    }
+
+    #[test]
+    fn an_added_font_goes_into_both_files() {
+        let s = Store::memory().unwrap();
+        let add = |data: &[u8]| s.save_font(&typeface("a.ttf", data).unwrap()).unwrap()["face"].as_i64().unwrap();
+        let (sora, loose) = (add(include_bytes!("../../assets/fonts/sora.ttf")), add(include_bytes!("../../assets/fonts/hanken-grotesk.ttf")));
+        let ppt = |id: i64| {
+            let ask: Ask = serde_json::from_value(json!({ "form": "pptx", "look": { "head": family(id), "body": "Arial", "accents": [] }, "kinds": [{ "name": "Empty" }], "slides": [{}] })).unwrap();
+            let data = file(&s, &ask).unwrap().1;
+            let theme = String::from_utf8(inside(data.clone(), "ppt/theme/theme1.xml").unwrap()).unwrap();
+            (theme, inside(data, "ppt/fonts/font1.fntdata"))
+        };
+        let (theme, font) = ppt(sora);
+        assert!(theme.contains(r#"<a:majorFont><a:latin typeface="Sora"/>"#));
+        assert!(font.unwrap().ends_with(include_bytes!("../../assets/fonts/sora.ttf")));
+        // Yang ketebalannya bisa diatur hanya disebut namanya.
+        let (theme, font) = ppt(loose);
+        assert!(theme.contains(r#"<a:latin typeface="Hanken Grotesk"/>"#) && font.is_none());
+
+        let pdf = |font: String| {
+            let word = json!({ "k": "text", "s": "Omzet", "x": 40, "y": 90, "w": 300, "a": 0, "b": 700, "z": 40, "c": "#111111", "font": font });
+            let ask: Ask = serde_json::from_value(json!({ "form": "pdf", "sheets": [{ "ops": [word] }] })).unwrap();
+            file(&s, &ask).unwrap().1
+        };
+        let has = |data: &[u8], name: &str| data.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(has(&pdf(family(sora)), "Sora") && !has(&pdf("Young Serif".into()), "Sora"));
+    }
 }

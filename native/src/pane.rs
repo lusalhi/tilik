@@ -5,7 +5,7 @@ use crate::data::Card;
 use crate::deck::{El, From, H, Run, T, W, nine};
 use crate::display::SHAPES;
 use crate::edit::{shared_columns, slug};
-use crate::hue::{HEADS, NAMED, Rgb, ends, face_name, flip_blend, read, solid, with_end};
+use crate::hue::{HEADS, NAMED, Rgb, Typeface, ends, face_name, flip_blend, read, solid, with_end};
 use crate::hunt::{columns, link, tap};
 use crate::look::*;
 use crate::model::{Chart, blocked, shape_of};
@@ -359,7 +359,7 @@ fn text(s: Show, id: String, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) 
     let me = element_ref();
     let at = me;
     let (a, b, c, d) = (set.clone(), set.clone(), set.clone(), set);
-    let head = s.dress.with_untracked(|d| face_name(&d.theme.font).to_string());
+    let head = s.dress.with_untracked(|d| d.theme.called().to_string());
     let fonts = select(s.sh, "Font", move || el.with(|e| e.f), vec![(true, format!("Headings ({head})")), (false, format!("Text ({SANS})"))], move |f| a("", &|e| e.f = f));
     let mut out = Vec::new();
     if !s.tpl {
@@ -617,6 +617,6 @@ pub fn join(s: Show, x: Value) {
     });
 }
 /// Huruf judul yang bisa dipilih di template.
-pub fn heads() -> Vec<(String, String)> {
-    HEADS.iter().map(|h| (h.0.to_string(), face_name(h.0).to_string())).collect()
+pub fn heads(own: &[Typeface]) -> Vec<(String, String)> {
+    HEADS.iter().map(|h| (h.0.to_string(), face_name(h.0).to_string())).chain(own.iter().map(|f| (Typeface::named(f.face), f.name.clone()))).collect()
 }

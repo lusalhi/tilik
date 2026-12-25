@@ -1,9 +1,9 @@
 //! Pembuat template: warna, huruf, logo, dan jenis-jenis slidenya. Tiap jenis disusun di kanvas yang sama dengan slide.
 use crate::app::Page;
-use crate::data::{post, put};
+use crate::data::{Fail, choose, escape, file_name, get, post, put, send_file};
 use crate::deck::{Deck, Dress, El, Kind as Sort, Slide, Style, T, Template, Worn, H, W};
-use crate::hue::{hex, read, solid};
-use crate::hunt::tap;
+use crate::hue::{Typeface, hex, read, solid};
+use crate::hunt::{link, tap};
 use crate::kinds::{kinds, look_of, spots};
 use crate::look::*;
 use crate::over::{item, select};
@@ -165,7 +165,13 @@ pub fn look(s: Show) -> Vec<View> {
         }
         out
     });
-    let font = select(s.sh, "Heading font", move || of(|l| l.look.font.clone().into()).as_str().unwrap_or_default().to_string(), heads(), move |f| set("", &|l| l.look.font = f.clone()));
+    let fonts = own_fonts(s);
+    let font = dynamic(move || {
+        let all = fonts.get();
+        let now = move || s.now.with(|x| x.deck.look.as_ref().map(|l| l.look.face()).unwrap_or_default());
+        select(s.sh, "Heading font", now, heads(&all), move |f| set("", &|l| wear_font(&mut l.look, &f, &all)))
+    });
+    let stays = computed(move || s.now.with(|x| x.deck.look.as_ref().and_then(|l| l.look.file.as_ref()).is_some_and(|f| !f.sent)));
     let kind = computed(move || s.at.get());
     let mine = sec("This kind of slide").child(dynamic(move || {
         let id = kind.get();
@@ -188,11 +194,53 @@ pub fn look(s: Show) -> Vec<View> {
     }));
     vec![
         sec("Colors").child(row().flex_wrap().items_start().gap(p(8.0)).children(base).child(extra)).child(about("Text on top turns light or dark by itself, so it stays readable.")),
-        sec("Heading font").child(font),
+        sec("Heading font").child(font)
+            .child(row().child(link("upload", "Add a font file", move || add_font(s, fonts))))
+            .child(when(move || stays.get(), || about("PowerPoint can't carry this font in the file. Computers without it show a different font. PDF files always show it."))),
         logo(s),
         mine,
         back(s),
     ]
+}
+/// Huruf dari berkas yang pernah ditambahkan. Yang sedang dipakai template ini selalu ada.
+fn own_fonts(s: Show) -> Signal<Rc<Vec<Typeface>>> {
+    let now = s.now.with_untracked(|x| x.deck.look.as_ref().and_then(|l| l.look.file.clone()));
+    let all = signal(Rc::new(now.clone().into_iter().collect::<Vec<_>>()));
+    spawn(async move {
+        let mut got: Vec<Typeface> = get("/api/fonts").await.unwrap_or_default();
+        if let Some(f) = now.filter(|f| got.iter().all(|x| x.face != f.face)) {
+            got.push(f);
+        }
+        all.set(Rc::new(got));
+    });
+    all
+}
+/// Pakai huruf dengan nama ini, dari bawaan Tilik atau dari berkas.
+fn wear_font(l: &mut crate::hue::Look, name: &str, own: &[Typeface]) {
+    l.file = own.iter().find(|f| Typeface::named(f.face) == name).cloned();
+    l.font = l.file.as_ref().map_or_else(|| name.to_string(), |f| f.name.clone());
+}
+fn add_font(s: Show, all: Signal<Rc<Vec<Typeface>>>) {
+    spawn(async move {
+        let file = match choose("Fonts", &["ttf", "otf"]).await {
+            Ok(Some(f)) => f,
+            Ok(None) => return,
+            Err(e) => return s.sh.failed(&Fail::new("The file picker can't be opened.", e)),
+        };
+        let name = file_name(&file);
+        match send_file::<Typeface>(format!("/api/fonts?name={}", escape(&name)), file).await {
+            Ok(f) => {
+                let mut list = (*all.get_untracked()).clone();
+                if list.iter().all(|x| x.face != f.face) {
+                    list.push(f.clone());
+                }
+                let key = Typeface::named(f.face);
+                s.edit("", |d| wear_font(&mut d.look.get_or_insert_with(Style::default).look, &key, &list));
+                all.set(Rc::new(list));
+            }
+            Err(e) => s.sh.failed(&e),
+        }
+    });
 }
 fn slot(l: &crate::hue::Look, i: usize) -> &String {
     [&l.p, &l.s, &l.x, &l.bg, &l.ink][i]

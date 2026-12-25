@@ -57,14 +57,18 @@ fn read_at(s: Show) -> Option<String> {
 
 fn body(s: Show, k: Pick, noted: bool) -> View {
     let head = |t: &'static str| say(t, 600, 12.5, 19.0).text_color(INK2);
-    let own = move || s.dress.with(|d| crate::hue::face_name(&d.theme.font).to_string());
+    let own = move || s.dress.with(|d| (d.theme.called().to_string(), d.theme.file.as_ref().is_none_or(|f| f.sent)));
     let part = || view().gap(p(6.0));
     let left = view().w(p(320.0)).flex_none().gap(p(18.0))
         .child(view().flex_row().gap(p(10.0)).child(card(k.ppt, true, "PowerPoint", "To edit further")).child(card(k.ppt, false, "PDF", "To read and print")))
         .child(part().child(head("Slides")).child(seg("Slides", move || k.only.get(), vec![(false, "All slides", ""), (true, "This slide", "")], move |v| k.only.set(v))))
         .child(when(move || k.ppt.get(), move || part().child(head("Fonts"))
             .child(seg("Fonts", move || k.arial.get(), vec![(false, "From the template", ""), (true, "Arial", "")], move |v| k.arial.set(v)))
-            .child(dynamic(move || about(if k.arial.get() { "Every computer has Arial, so it looks the same for everyone.".to_string() } else { format!("{} goes with the file. Google Slides and some older versions of PowerPoint may show a different font.", own()) })))))
+            .child(dynamic(move || about(match own() {
+                _ if k.arial.get() => "Every computer has Arial, so it looks the same for everyone.".to_string(),
+                (name, true) => format!("{name} goes with the file. Google Slides and some older versions of PowerPoint may show a different font."),
+                (name, false) => format!("PowerPoint can't carry {name} in the file. Computers without it show a different font."),
+            })))))
         .child(part().child(dynamic(move || {
             // Tidak ada yang perlu dipilih kalau presentasinya tidak punya catatan atau data.
             let name = if k.ppt.get() { "Speaker notes" } else { "Notes under each slide" };

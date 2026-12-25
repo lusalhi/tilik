@@ -239,6 +239,7 @@ impl Store {
         conn.execute_batch(copies::SCHEMA)?;
         conn.execute_batch(origin::SCHEMA)?;
         conn.execute_batch(decks::SCHEMA)?;
+        conn.execute_batch(crate::fonts::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.

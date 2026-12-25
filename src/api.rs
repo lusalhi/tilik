@@ -135,8 +135,11 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/templates", get(templates).post(template_save))
         .route("/api/templates/{id}", put(template_save_as).delete(template_drop))
         .route("/api/slides/save", post(slides_save).layer(DefaultBodyLimit::max(200 << 20)))
+        .route("/api/templates/read", post(template_read).layer(DefaultBodyLimit::max(50 << 20)))
         .route("/api/pictures", get(pictures).post(picture_add).layer(DefaultBodyLimit::max(50 << 20)))
         .route("/api/pictures/{id}", get(picture_one))
+        .route("/api/fonts", get(fonts).post(font_add).layer(DefaultBodyLimit::max(50 << 20)))
+        .route("/api/fonts/{id}", get(font_one))
         .route("/api/library", get(library))
         .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
         .route("/api/versions/{kind}/{id}", get(versions))
@@ -1139,6 +1142,7 @@ async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Ou
     a.forget_results(None).await;
     a.tidy_copies().await;
     a.store.tidy_pictures()?;
+    a.store.tidy_fonts()?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1298,6 +1302,11 @@ async fn template_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Template baru dari berkas PowerPoint.
+async fn template_read(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    Ok(Json(tokio::task::block_in_place(|| crate::slides::theirs::template(&a.store, &q.name, &body))?))
+}
+
 async fn pictures(State(a): Ax) -> Out {
     Ok(Json(json!(a.store.pictures()?)))
 }
@@ -1309,6 +1318,20 @@ async fn picture_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out
 async fn picture_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
     let p = a.store.load_picture(id)?;
     Ok(([(header::CONTENT_TYPE, p.mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], p.data).into_response())
+}
+
+async fn fonts(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.fonts()?)))
+}
+async fn font_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    let f = tokio::task::block_in_place(|| crate::fonts::typeface(&q.name, &body))?;
+    Ok(Json(a.store.save_font(&f)?))
+}
+/// Huruf untuk dipasang di layar, dengan namanya di layar.
+async fn font_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
+    let f = a.store.load_font(id)?;
+    let data = crate::fonts::renamed(&f.data, &crate::fonts::family(id)).ok_or_else(|| Fail::not_found("The font"))?;
+    Ok(([(header::CONTENT_TYPE, "font/ttf"), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], data).into_response())
 }
 
 async fn board_one(State(a): Ax, Path(id): Path<i64>) -> Out {
