@@ -11,12 +11,14 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-thread_local! { static PORT: Cell<u16> = const { Cell::new(0) }; }
-pub fn connect(port: u16) {
-    PORT.set(port);
+thread_local! { static AT: Cell<(u16, bool)> = const { Cell::new((0, false)) }; }
+/// digits: halamannya dibuka lewat 127.0.0.1. Browser menganggapnya situs lain dari localhost, jadi permintaannya harus ke alamat yang sama.
+pub fn connect(port: u16, digits: bool) {
+    AT.set((port, digits));
 }
 pub fn base() -> String {
-    format!("http://localhost:{}", PORT.get())
+    let (port, digits) = AT.get();
+    format!("http://{}:{port}", if digits { "127.0.0.1" } else { "localhost" })
 }
 
 /// Permintaan yang boleh dihentikan. Browser membatalkannya begitu penantinya dibuang.
@@ -57,6 +59,8 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
     }
 }
 
+/// Batas kiriman di mesin. Browser tidak meneruskan penolakannya, jadi yang terlalu besar tidak usah dikirim.
+const MOST: usize = 300 << 20;
 /// Berkas yang akan diunggah: browser memberi isinya, bukan letaknya di komputer ini.
 pub type Handed = PickedFile;
 /// Berkas pertama yang dijatuhkan ke halaman.
@@ -64,10 +68,10 @@ pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
     e.files.first().cloned()
 }
 pub async fn choose_file() -> Result<Option<Handed>, String> {
-    Ok(pick_files(FilePickRequest::new(false, 1).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
+    Ok(pick_files(FilePickRequest::new(false, 1).max_size(MOST as u64).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
 }
 pub async fn upload(file: Handed) -> Result<Plan, Fail> {
-    if file.status != PickedStatus::Read {
+    if file.status != PickedStatus::Read || file.data.bytes().len() > MOST - 4096 {
         return Err(Fail { message: "This file can't be opened, or it is larger than 300 MB.".into(), detail: None, code: 0 });
     }
     const MARK: &str = "----tilik-berkas-7c1e5a90";

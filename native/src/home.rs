@@ -40,9 +40,9 @@ fn section(title: &'static str, note: &'static str, list: Vec<View>) -> View {
 }
 
 /// Tabel yang pantas dibuatkan ringkasan: id, nama, dan keterangannya.
-/// Yang kedua: tidak ada satu tabel pun yang bisa dibuka.
+/// Yang kedua: belum ada satu tabel pun. Kalau mesinnya tidak menjawab, itu belum tentu benar.
 async fn suggested() -> (Vec<(i64, String, String)>, bool) {
-    let mut all = get::<Vec<Source>>("/api/sources").await.unwrap_or_default();
+    let Ok(mut all) = get::<Vec<Source>>("/api/sources").await else { return (Vec::new(), false) };
     // Yang milik pengguna didahulukan daripada data contoh.
     all.sort_by_key(|s| s.kind == "sample");
     let bare = all.iter().all(|s| s.status == "error" || s.status == "ready" && s.tables == 0);

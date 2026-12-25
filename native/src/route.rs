@@ -85,7 +85,6 @@ pub fn page_of(path: &str) -> Option<(Page, Stay)> {
     Some((page, stay))
 }
 
-
 fn plain(s: &str) -> String {
     let (raw, mut out, mut i) = (s.as_bytes(), Vec::new(), 0);
     while i < raw.len() {

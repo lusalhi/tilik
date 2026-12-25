@@ -57,7 +57,8 @@ pub fn settings(sh: Shell) -> View {
     });
     let folder = move || b.with(|b| b.data_dir.clone());
     let quit = move || sh.confirm("Quit Tilik?", if framed() { "The window closes. Everything you saved is kept." } else { "Tilik stops, and this page can't be used until you open it again. Everything you saved is kept." }, "Quit Tilik", || {
-        spawn(async { if post::<Value>("/api/quit", json!({})).await.is_ok() {
+        spawn(async {
+            if post::<Value>("/api/quit", json!({})).await.is_ok() {
                 crate::frame::quit();
             }
         });

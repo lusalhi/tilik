@@ -465,7 +465,6 @@ pub fn asked(t: &Tile, params: &[Value], picked: &Picked) -> (Value, Vec<String>
 mod tests {
     use super::*;
 
-
     #[test]
     fn dashboard_filters_reach_only_the_cards_they_are_linked_to() {
         let params = [json!({ "id": "city", "name": "City", "type": "text" }), json!({ "id": "step", "name": "Step", "type": "unit" })];
