@@ -11,6 +11,7 @@ use crate::ui::*;
 use nsh_base::text_view::PartStyle;
 use nsh_base::editor::*;
 use nsh_core::AccessibilityValue;
+use nsh_core::keymap::Keystroke;
 use nsh_core::element::{StyleRefinement, TouchClaim, set_tokens, tokens};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -488,9 +489,11 @@ pub fn pane(d: Desk) -> View {
             .child(dynamic(move || if late.get() { button(Kind::Soft, "x", "Stop").on_press(move || d.stop()) } else { button(Kind::Main, "play", "Run").tooltip(hint("Ctrl+Enter")).on_press(move || d.run()) })))
         .child(view().h(move || p(h())).child(view().flex_1().min_h(p(0.0)).pt(p(4.0)).overflow_hidden().child(write.flex_1()))
             // Yang bisa ditarik setinggi 24: pitanya sendiri dan 10 di atasnya.
-            .child(row().h(p(14.0)).flex_none().hit_slop(EdgeInsets { top: p(10.0), ..EdgeInsets::default() }).cursor(Cursor::RowResize).claim_touches(TouchClaim::on_start()).keep_touches(true)
+            .child(row().h(p(14.0)).flex_none().border(p(1.0)).border_color(fade(CARD, 0.0, 0.0)).hit_slop(EdgeInsets { top: p(10.0), ..EdgeInsets::default() }).cursor(Cursor::RowResize).claim_touches(TouchClaim::on_start()).keep_touches(true)
                 .focusable(true).accessible(true).role(AccessibilityRole::Adjustable).label("Height of the SQL editor")
-                .accessibility_value(move || Some(AccessibilityValue { min: Some(LEAST as f32), max: Some((window().height.0 as f64 * 0.6).max(LEAST) as f32), now: Some(h() as f32), ..AccessibilityValue::default() })).focus_visible(|s| s.bg(WASH))
+                .accessibility_value(move || Some(AccessibilityValue { min: Some(LEAST as f32), max: Some((window().height.0 as f64 * 0.6).max(LEAST) as f32), now: Some(h() as f32), ..AccessibilityValue::default() })).focus_visible(|s| s.bg(WASH).border_color(FOCUS))
+                // Halamannya tidak ikut bergulir.
+                .capture_keys(KeyCapture::Keys(["up", "down"].iter().filter_map(|k| Keystroke::parse_with(k, apple()).ok()).collect()))
                 .on_key_down(move |e: &KeyEvent| match e.key.as_str() {
                     "ArrowUp" => resize(untracked(h) - STEP),
                     "ArrowDown" => resize(untracked(h) + STEP),
@@ -616,9 +619,10 @@ pub fn tree(d: Desk) -> View {
             }))
         })))
 }
-/// Tombol sisip di ujung baris. Terlihat saat barisnya ditunjuk atau dibuka, dan saat tombolnya dipilih dengan Tab.
+/// Tombol sisip di ujung baris. Terlihat saat barisnya ditunjuk atau dibuka, dan saat tombolnya dipilih dengan Tab. Selama tersembunyi, sentuhan di sana tidak menyisipkan apa-apa.
 fn insert(name: &'static str, seen: impl Fn() -> bool + 'static, go: impl Fn() + 'static) -> View {
-    view().flex_none().soft().opacity(move || if seen() { 1.0f32 } else { 0.0 }).focus_within(|s| s.opacity(1.0)).child(tool(name, 26.0, icon("plus", 13.0)).on_press(go))
+    let seen = computed(seen);
+    view().flex_none().soft().opacity(move || if seen.get() { 1.0f32 } else { 0.0 }).pointer_events(move || if seen.get() { PointerEvents::Auto } else { PointerEvents::None }).focus_within(|s| s.opacity(1.0)).child(tool(name, 26.0, icon("plus", 13.0)).on_press(go))
 }
 fn leaf(sign: &str, name: &str, note: String, go: impl Fn() + 'static) -> View {
     row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.to_string()).on_press(go)

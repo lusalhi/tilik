@@ -60,7 +60,8 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
 }
 
 /// Batas kiriman di mesin. Browser tidak meneruskan penolakannya, jadi yang terlalu besar tidak usah dikirim.
-const MOST: usize = 300 << 20;
+/// 4 KB disisakan untuk pembungkusnya.
+const MOST: usize = (300 << 20) - 4096;
 /// Berkas yang akan diunggah: browser memberi isinya, bukan letaknya di komputer ini.
 pub type Handed = PickedFile;
 /// Berkas pertama yang dijatuhkan ke halaman.
@@ -71,7 +72,7 @@ pub async fn choose_file() -> Result<Option<Handed>, String> {
     Ok(pick_files(FilePickRequest::new(false, 1).max_size(MOST as u64).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
 }
 pub async fn upload(file: Handed) -> Result<Plan, Fail> {
-    if file.status != PickedStatus::Read || file.data.bytes().len() > MOST - 4096 {
+    if file.status != PickedStatus::Read || file.data.bytes().len() > MOST {
         return Err(Fail { message: "This file can't be opened, or it is larger than 300 MB.".into(), detail: None, code: 0 });
     }
     const MARK: &str = "----tilik-berkas-7c1e5a90";

@@ -29,6 +29,18 @@ const save = () => {
   if (id && now?.run === run && now.id === id && path !== here()) write("replaceState", { ...now, at }, path);
 };
 
+/** Ketikan terakhir di halaman yang ditinggal sebelum sempat dicatat di alamatnya. Dicatat begitu halamannya terbuka lagi. */
+const leave = () => {
+  if (late && late.id !== history.state?.id) try { sessionStorage.setItem("left", JSON.stringify({ run, id: late.id, path: late.path })); } catch (e) { console.warn(e); }
+  save();
+};
+const restore = () => {
+  const now = history.state, was = JSON.parse(sessionStorage.getItem("left"));
+  if (!was || now?.run !== was.run || now.id !== was.id) return;
+  sessionStorage.removeItem("left");
+  if (was.path !== here()) write("replaceState", now, was.path);
+};
+
 const does = {
   /** Halaman yang terbuka, atau alamatnya, berubah. */
   at({ id, at, path, title }) {
@@ -45,7 +57,7 @@ const does = {
       write("replaceState", { run, id, at, pos }, path);
     }
   },
-  turn(by) { history.go(by); },
+  turn(by) { save(); history.go(by); },
   /** Ada perubahan yang belum disimpan. */
   busy(on) { busy = on; },
   /** Browser sudah telanjur pindah, padahal pengguna belum setuju: kembali dulu. */
@@ -61,6 +73,8 @@ addEventListener("popstate", () => {
   // Alamat yang diketik sendiri belum punya catatan, dan selalu berada di depan.
   const to = history.state?.pos ?? pos + 1;
   if (!history.state) history.replaceState({ pos: to }, "", here());
+  leave();
+  restore();
   if (muted) { muted = false; pos = to; return; }
   back = to - pos;
   pos = to;
@@ -87,6 +101,7 @@ try {
   player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call() {}, post: (name, args) => does[name]?.(args) } });
   player.wasm.tilik_start(Number(location.port), location.hostname === "127.0.0.1", framed, /Mac|iPhone|iPad/.test(navigator.platform));
   player.runRust();
+  restore();
   arrive();
 } catch (e) {
   console.error(e);
