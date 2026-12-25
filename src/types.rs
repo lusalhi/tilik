@@ -233,15 +233,15 @@ pub fn json_float(n: f64) -> Value {
 /// terlalu panjang untuk JavaScript.
 pub fn json_decimal(s: &str) -> Value {
     let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
-    if frac.bytes().all(|b| b == b'0') {
-        if let Ok(n) = whole.parse::<i64>() {
-            return json_int(n);
-        }
+    if frac.bytes().all(|b| b == b'0')
+        && let Ok(n) = whole.parse::<i64>()
+    {
+        return json_int(n);
     }
-    if whole.trim_start_matches('-').len() <= 15 {
-        if let Ok(n) = s.parse::<f64>() {
-            return json_float(n);
-        }
+    if whole.trim_start_matches('-').len() <= 15
+        && let Ok(n) = s.parse::<f64>()
+    {
+        return json_float(n);
     }
     Value::String(s.to_string())
 }

@@ -862,10 +862,10 @@ fn catalog(c: &Connection) -> Res<Vec<RawTable>> {
         let Some(cell) = at.get(&(owner.clone(), table.clone())).and_then(|i| out[*i].cols.iter_mut().find(|x| x.name == *col)) else { continue };
         if kind == "P" {
             cell.pk = true;
-        } else if let Some([(to, to_col)]) = keys.get(&(r_owner.clone(), r_rule)).map(Vec::as_slice) {
-            if linked.insert((owner, table, col.clone())) {
-                cell.fk = Some((Some(if r_owner == me { String::new() } else { r_owner }), to.clone(), to_col.clone()));
-            }
+        } else if let Some([(to, to_col)]) = keys.get(&(r_owner.clone(), r_rule)).map(Vec::as_slice)
+            && linked.insert((owner, table, col.clone()))
+        {
+            cell.fk = Some((Some(if r_owner == me { String::new() } else { r_owner }), to.clone(), to_col.clone()));
         }
     }
     Ok(out)

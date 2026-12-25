@@ -426,11 +426,11 @@ impl<'a> Builder<'a> {
         }
         let parts = name.split_once('→').or_else(|| name.split_once("->")).or_else(|| name.split_once('.'));
         if let Some((left, right)) = parts {
-            if let Some(j) = self.joins.iter().find(|j| same(&j.key, left)) {
-                if let Some(r) = find(&j.rel, right) {
-                    let key = j.key.clone();
-                    return self.col(&ColRef { join: Some(key), ..r });
-                }
+            if let Some(j) = self.joins.iter().find(|j| same(&j.key, left))
+                && let Some(r) = find(&j.rel, right)
+            {
+                let key = j.key.clone();
+                return self.col(&ColRef { join: Some(key), ..r });
             }
             if let Rel::Table(t) = &self.rel {
                 let hit = t.fields.iter().find_map(|f| {
