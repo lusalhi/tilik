@@ -19,8 +19,8 @@ Stop
   Close the window, or press Cmd+Q.
 
 Updates
+  Choose GitHub, a folder, or off in Settings > Updates. Unless it is off,
   Tilik tells you when there is a new version, and you install it yourself.
-  Choose GitHub, a folder, or off in Settings > Updates.
 
 Your data
   Stored in ~/Library/Application Support/Tilik. To make a backup, close

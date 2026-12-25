@@ -25,6 +25,8 @@ pub struct News {
     pub checked: Option<String>,
     /// Versi yang gagal menyala, jadi yang lama dipakai lagi.
     pub back: Option<String>,
+    /// Berganti setiap kali Tilik dinyalakan.
+    pub run: i64,
 }
 impl News {
     fn busy(&self) -> bool {
@@ -58,8 +60,19 @@ impl Shell {
         }
     }
     /// Baca keadaannya, dan ikuti selama Tilik masih mencari atau mengunduh.
-    async fn follow(self) {
-        while let Ok(n) = get::<News>("/api/update").await {
+    pub async fn follow(self) {
+        let mut tries = 0;
+        loop {
+            let n = match get::<News>("/api/update").await {
+                Ok(n) => n,
+                // Satu jawaban yang gagal tidak boleh membuat tombolnya terus terlihat sibuk.
+                Err(_) if tries < 30 && untracked(|| self.news.with(|n| n.busy())) => {
+                    tries += 1;
+                    timer(Duration::from_secs(2)).await;
+                    continue;
+                }
+                Err(_) => return,
+            };
             let busy = n.busy();
             if untracked(|| self.news.with(|old| **old != n)) {
                 self.news.set(Rc::new(n));
@@ -101,9 +114,9 @@ impl Shell {
         self.leave(|sh| {
             work(async move {
                 match post::<Value>("/api/update", json!({ "do": "restart" })).await {
-                    Ok(_) => {
+                    Ok(v) => {
                         sh.guard.set(None);
-                        crate::frame::updating();
+                        crate::frame::updating(v["run"].as_i64());
                     }
                     Err(e) => sh.failed(&e),
                 }
@@ -130,7 +143,7 @@ pub fn updates(sh: Shell) -> View {
     let news = sh.news;
     let source = move || news.with(|n| n.source.clone());
     let says = move || SharedString::from(sh.boot.with(|b| news.with(|n| n.text(&b.version))));
-    let note = "GitHub is asked once a day, and nothing about you or your data is sent. A folder can be on this computer or on your network.";
+    let note = "GitHub is asked once a day, and none of your data is sent. A folder can be on this computer or on your network.";
     let all = [("github", "GitHub", ""), ("folder", "Folder", "folder"), ("off", "Off", "")].map(|(v, t, i)| (v.to_string(), t, i)).to_vec();
     let act = dynamic(move || {
         let n = news.get();

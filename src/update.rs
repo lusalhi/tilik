@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const NOW: &str = env!("CARGO_PKG_VERSION");
@@ -87,7 +87,8 @@ enum At {
 fn from_releases(all: &Value, site: &str) -> Option<(Version, At)> {
     all.as_array()?.iter().filter(|r| r["draft"] != true).filter_map(|r| {
         let tag = r["tag_name"].as_str()?;
-        let v = version(tag)?;
+        // Harus persis v1.2.3, karena halaman rilisnya dibuka dengan nama itu.
+        let v = version(tag).filter(|v| tag == format!("v{}", text(*v)))?;
         let name = format!("Tilik-{}{PACK}", text(v));
         let a = r["assets"].as_array()?.iter().find(|a| a["name"] == name.as_str() && a["state"] != "starter")?;
         let sha = a["digest"].as_str()?.strip_prefix("sha256:")?.to_ascii_lowercase();
@@ -101,7 +102,7 @@ fn from_folder(dir: &Path) -> Res<Option<(Version, At)>> {
     Ok(all.flatten().filter_map(|f| {
         let name = f.file_name();
         let v = version(name.to_str()?.strip_prefix("Tilik-")?.strip_suffix(PACK)?)?;
-        Some((v, At::File(f.path())))
+        f.path().is_file().then(|| (v, At::File(f.path())))
     }).max_by_key(|x| x.0))
 }
 
@@ -236,7 +237,8 @@ fn replaceable() -> bool {
 }
 
 /// Unduh atau salin paketnya, periksa, lalu simpan programnya sampai Tilik dinyalakan lagi.
-fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64)) -> Res<()> {
+/// wanted: masih diinginkan. Pengaturannya bisa diganti selama paketnya diunduh.
+fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64), wanted: &dyn Fn() -> bool) -> Res<()> {
     let (part, to) = (room(dir).join("part"), stage(dir, v));
     // Nama sementaranya tetap berakhiran .exe, karena di Windows programnya dijalankan dulu untuk diperiksa.
     let raw = room(dir).join(format!("tilik-new{}", std::env::consts::EXE_SUFFIX));
@@ -257,6 +259,9 @@ fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64
         }
         unpack(&part, &raw).map_err(|e| Fail::with("The update package is damaged or not complete yet.", e))?;
         proven(&raw, v).map_err(|e| Fail::with("The new version can't run on this computer, so it was not used.", e))?;
+        if !wanted() {
+            return Err(Fail::new("The update settings changed."));
+        }
         Ok(stubborn(|| fs::rename(&raw, &to))?)
     })();
     clear(dir, made.is_ok().then_some(to.as_path()));
@@ -268,9 +273,18 @@ fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64
 pub fn source(a: &App) -> String {
     a.store.setting("update").unwrap_or_else(|| DEFAULT.into())
 }
+/// Sumbernya, dan foldernya kalau dari folder.
+fn origin(a: &App) -> (String, Option<String>) {
+    let from = source(a);
+    let folder = a.store.setting("update_folder").filter(|_| from == "folder");
+    (from, folder)
+}
+/// Berbeda setiap kali Tilik dinyalakan. Halamannya memakainya supaya tahu jawabannya dari yang lama atau dari yang baru.
+static RUN: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp_millis());
 pub fn state(a: &App) -> Value {
     let mut v = json!(a.update.phase());
     let at = a.store.setting("update_checked").and_then(|s| s.parse().ok()).and_then(|s| chrono::DateTime::from_timestamp(s, 0));
+    v["run"] = json!(*RUN);
     v["source"] = json!(source(a));
     v["folder"] = json!(a.store.setting("update_folder"));
     v["checked"] = json!(at.map(|t| t.with_timezone(&a.tz()).format("%Y-%m-%dT%H:%M:%S").to_string()));
@@ -278,10 +292,11 @@ pub fn state(a: &App) -> Value {
     v
 }
 
-fn look(a: &App, from: &str) -> Res<Phase> {
+fn look(a: &App, from: &(String, Option<String>)) -> Res<Phase> {
     let hub = Hub::new("https://api.github.com", "https://github.com");
     let got = match from {
-        "folder" => from_folder(Path::new(&a.store.setting("update_folder").ok_or_else(|| Fail::new("Choose the update folder first."))?))?,
+        (_, Some(folder)) => from_folder(Path::new(folder))?,
+        (s, _) if s == "folder" => return Err(Fail::new("Choose the update folder first.")),
         _ => hub.newest()?,
     };
     let Some((v, at)) = got.filter(|(v, _)| *v > mine() && Some(*v) != failed(&a.dir)) else {
@@ -295,13 +310,18 @@ fn look(a: &App, from: &str) -> Res<Phase> {
     if !stage(&a.dir, v).is_file() {
         let tell = |percent| a.update.set(Phase::Getting { version: version.clone(), percent });
         tell(0);
-        prepare(&a.dir, v, &at, &hub.web, &tell)?;
+        prepare(&a.dir, v, &at, &hub.web, &tell, &|| origin(a) == *from)?;
     }
     Ok(Phase::Ready { version })
 }
 
 /// Diminta pengguna, jadi versi yang pernah gagal boleh dicoba lagi. Keadaannya langsung berubah, supaya halamannya tahu harus menunggu.
-pub fn begin(a: &Arc<App>) {
+/// changed: sumbernya baru diganti. Yang disiapkan dari sumber lama langsung dibuang, supaya tidak terpasang kalau Tilik ditutup sekarang.
+pub fn begin(a: &Arc<App>, changed: bool) {
+    if changed {
+        clear(&a.dir, None);
+        let _ = a.store.set_setting("update_found", "");
+    }
     let _ = fs::remove_file(room(&a.dir).join("failed"));
     let was = a.update.phase();
     a.update.set(Phase::Checking);
@@ -310,13 +330,17 @@ pub fn begin(a: &Arc<App>) {
 
 async fn check(a: Arc<App>, was: Phase) {
     let _turn = a.update.turn.lock().await;
-    let from = source(&a);
-    if from == "off" {
+    let from = origin(&a);
+    if from.0 == "off" {
         clear(&a.dir, None);
         return a.update.set(Phase::Idle);
     }
-    let me = a.clone();
-    let got = tokio::task::spawn_blocking(move || look(&me, &from)).await.unwrap_or_else(|e| Err(Fail::with("The update check stopped unexpectedly.", e)));
+    let (me, now) = (a.clone(), from.clone());
+    let got = tokio::task::spawn_blocking(move || look(&me, &now)).await.unwrap_or_else(|e| Err(Fail::with("The update check stopped unexpectedly.", e)));
+    if origin(&a) != from {
+        // Yang meminta sumber baru sudah menunggu giliran, jadi hasil dari sumber lama tidak ditampilkan.
+        return a.update.set(Phase::Checking);
+    }
     a.update.set(match got {
         Ok(p) => {
             let _ = a.store.set_setting("update_checked", &chrono::Utc::now().timestamp().to_string());
@@ -332,7 +356,7 @@ async fn check(a: Arc<App>, was: Phase) {
 
 /// GitHub ditanya paling sering sekali sehari. Folder diperiksa setiap jam.
 pub async fn watch(a: Arc<App>) {
-    if let Some(v) = a.store.setting("update_found").filter(|v| version(v).is_some_and(|v| v > mine())) {
+    if let Some(v) = a.store.setting("update_found").filter(|v| source(&a) != "off" && version(v).is_some_and(|v| v > mine())) {
         a.update.set(Phase::Found { version: v });
     }
     tokio::time::sleep(Duration::from_secs(10)).await;
@@ -413,7 +437,9 @@ fn keep(dir: &Path) -> Res<()> {
     if db.is_file() {
         // Yang masih di catatan WAL dipindahkan dulu, supaya satu berkas itu lengkap.
         let c = rusqlite::Connection::open(&db)?;
-        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        if c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0))? != 0 {
+            return Err(Fail::new("Another program is using Tilik's data."));
+        }
         drop(c);
         fs::copy(&db, dir.join(KEPT))?;
     }
@@ -430,16 +456,20 @@ fn bring_back(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Versi baru dianggap menyala kalau sudah membuka datanya dan menulis portnya.
-fn alive(c: &mut Child, port_file: &Path) -> bool {
-    let end = Instant::now() + Duration::from_secs(180);
+fn alive(c: &mut Child, port_file: &Path, limit: Duration) -> Result<(), &'static str> {
+    let end = Instant::now() + limit;
     loop {
         if port_file.is_file() {
-            return true;
+            return Ok(());
         }
         match c.try_wait() {
-            Ok(Some(s)) => return s.success(),
-            // Masih bekerja, misalnya menyesuaikan data yang besar. Dibiarkan, karena menghentikannya bisa merusak datanya.
-            _ if Instant::now() > end => return true,
+            Ok(Some(_)) => return Err("it stopped before it was ready"),
+            // Macet. Aman dihentikan, karena datanya dikembalikan dari salinannya.
+            _ if Instant::now() > end => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return Err("it took too long to start");
+            }
             _ => std::thread::sleep(Duration::from_millis(100)),
         }
     }
@@ -469,13 +499,11 @@ pub fn install(dir: &Path, held: File, lock: impl Fn() -> Option<File>) -> Resul
     desk::pass_focus();
     let child = Command::new(exe).args(std::env::args_os().skip(1)).arg("--updated").spawn();
     let why = match child {
-        Ok(mut c) => {
-            if alive(&mut c, &port_file) {
-                // Dari terminal, perintahnya baru selesai kalau Tilik ditutup. Di Windows terminalnya memang tidak pernah menunggu.
-                return Err(if cfg!(windows) { 0 } else { c.wait().ok().and_then(|s| s.code()).unwrap_or(1) });
-            }
-            "it stopped before it was ready".to_string()
-        }
+        Ok(mut c) => match alive(&mut c, &port_file, Duration::from_secs(180)) {
+            // Dari terminal, perintahnya baru selesai kalau Tilik ditutup. Di Windows terminalnya memang tidak pernah menunggu.
+            Ok(()) => return Err(if cfg!(windows) { 0 } else { c.wait().ok().and_then(|s| s.code()).unwrap_or(1) }),
+            Err(e) => e.to_string(),
+        },
         Err(e) => e.to_string(),
     };
     let held = (0..50).find_map(|i| {
@@ -539,7 +567,9 @@ mod tests {
         bare["assets"] = json!([]);
         let mut unsure = release("v7.0.0", "aa");
         unsure["assets"][0]["digest"] = Value::Null;
-        let all = json!([draft, bare, unsure, release("v0.9.0", "BB"), release("v0.10.0", "CC"), release("v1.0.0-beta", "dd")]);
+        let mut odd = release("v6.0.0", "aa");
+        odd["tag_name"] = json!("6.0.0");
+        let all = json!([draft, bare, unsure, odd, release("v0.9.0", "BB"), release("v0.10.0", "CC"), release("v1.0.0-beta", "dd")]);
         let (v, at) = from_releases(&all, "https://github.com").unwrap();
         assert_eq!(v, (0, 10, 0));
         assert_eq!(at, At::Web { url: format!("https://github.com/{REPO}/releases/download/v0.10.0/Tilik-0.10.0{PACK}"), sha: "cc".into(), size: 4 });
@@ -552,6 +582,7 @@ mod tests {
             fs::write(d.join(format!("Tilik-{n}{PACK}")), "x").unwrap();
         }
         fs::write(d.join("Tilik-9.0.0-Other.zip"), "x").unwrap();
+        fs::create_dir(d.join(format!("Tilik-9.0.0{PACK}"))).unwrap();
         assert_eq!(from_folder(&d).unwrap().unwrap().0, (0, 10, 0));
         assert!(from_folder(&d.join("gone")).is_err());
         fs::remove_dir_all(&d).unwrap();
@@ -578,9 +609,39 @@ mod tests {
         let mut hub = Hub::new(&site, &site);
         hub.web = ureq::Agent::config_builder().proxy(None).build().into();
         let (v, at) = hub.newest().unwrap().unwrap();
-        let e = prepare(&d, v, &at, &hub.web, &|_| ()).unwrap_err();
+        let e = prepare(&d, v, &at, &hub.web, &|_| (), &|| true).unwrap_err();
         assert!(e.message.contains("damaged"), "{e}");
         assert_eq!(fs::read_dir(room(&d)).unwrap().count(), 0, "nothing may be left behind");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_version_that_hangs_is_stopped() {
+        let d = dir("hang");
+        let start = || Command::new("sleep").arg("60").spawn().unwrap();
+        let mut c = start();
+        assert!(alive(&mut c, &d.join("tilik.port"), Duration::from_millis(300)).is_err());
+        assert!(c.try_wait().unwrap().is_some(), "it must not keep running");
+        fs::write(d.join("tilik.port"), "1").unwrap();
+        let mut c = start();
+        assert!(alive(&mut c, &d.join("tilik.port"), Duration::from_millis(300)).is_ok());
+        c.kill().unwrap();
+        c.wait().unwrap();
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn data_in_use_is_not_copied() {
+        let d = dir("busy");
+        let c = rusqlite::Connection::open(d.join("tilik.db")).unwrap();
+        c.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t(x); INSERT INTO t VALUES(1); BEGIN;").unwrap();
+        c.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0)).unwrap();
+        rusqlite::Connection::open(d.join("tilik.db")).unwrap().execute_batch("INSERT INTO t VALUES(2)").unwrap();
+        assert!(keep(&d).is_err());
+        assert!(!d.join(KEPT).exists());
+        drop(c);
+        keep(&d).unwrap();
         fs::remove_dir_all(&d).unwrap();
     }
 

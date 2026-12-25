@@ -192,7 +192,7 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
             return Err(Fail::new("The saved dashboard results could not be deleted, so this setting is still on."));
         }
         if k == "update" {
-            update::begin(&a);
+            update::begin(&a, true);
         }
         if k == "theme" {
             a.window.send(Cmd::Dark(match v.as_str() {
@@ -228,13 +228,13 @@ enum RenewIn {
 async fn update_do(State(a): Ax, Json(x): Json<RenewIn>) -> Out {
     match x {
         RenewIn::Check => {
-            update::begin(&a);
+            update::begin(&a, false);
         }
         RenewIn::Folder => match a.ask_path(What::Folder, a.store.setting("update_folder").map(PathBuf::from)).await? {
             Asked::At(p) => {
                 a.store.set_setting("update_folder", &p.to_string_lossy())?;
                 a.store.set_setting("update", "folder")?;
-                update::begin(&a);
+                update::begin(&a, true);
             }
             Asked::Cancelled => {}
             Asked::Unable(why) => return Err(Fail::with("A window for choosing a folder can't be opened on this computer.", why)),

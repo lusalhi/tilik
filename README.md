@@ -55,7 +55,7 @@ Choose where updates come from in **Settings > Updates**:
 - **Folder** looks in a folder on your computer or network, for computers without internet access. Put the package from the Releases page there without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.
 - **Off** never looks.
 
-Each update downloads the whole package, about 30 MB. Before a new version opens your data, Tilik copies `tilik.db`, which holds your questions, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
+Each update takes the whole package, about 30 MB, from GitHub or from your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your questions, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
 
 Tilik can't replace itself in a folder it may not write to, such as `Program Files`. It then only tells you about the new version. Versions up to 0.5.0 can't update themselves, so download the next one by hand.
 
@@ -148,7 +148,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 ## Privacy and security
 
 - **Local only.** Tilik listens on `127.0.0.1`, so other computers cannot reach it. It also refuses requests that do not come from its own page.
-- **One request to the internet.** Tilik asks GitHub for new versions once a day, and downloads them from there. Nothing about you or your data is sent. Turn it off in **Settings > Updates**.
+- **Updates use the internet.** Unless you choose a folder or turn updates off in **Settings > Updates**, Tilik asks GitHub for new versions once a day and downloads them from there. None of your data is sent. Like any website, GitHub sees your IP address, and that the request comes from Tilik.
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
 - **No login.** Anyone who can use your computer account can open Tilik.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.

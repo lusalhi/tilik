@@ -124,7 +124,8 @@ fn show(url: &str) {
 }
 
 async fn listen(want: Option<u16>, before: Option<u16>) -> Res<TcpListener> {
-    if let Some(p) = want {
+    // Port 0 berarti yang mana saja, jadi setelah dinyalakan ulang yang tadi boleh dipakai lagi.
+    if let Some(p) = want.filter(|p| *p != 0 || before.is_none()) {
         return TcpListener::bind(("127.0.0.1", p)).await.map_err(|e| Fail::with(format!("Port {p} can't be used."), e));
     }
     // Port yang tadi dipakai didahulukan, supaya halaman yang masih terbuka di browser tersambung lagi.

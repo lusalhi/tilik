@@ -7,7 +7,7 @@ Versi barunya dibuat dari berkas yang sama dengan mengganti nomornya, jadi tidak
 Dicoba tiga kali: lewat tombol restart, dengan menutup lalu membuka lagi, dan dengan versi yang rusak.
 Yang rusak menghapus pengaturan lalu berhenti saat membuka datanya, setelah lolos pemeriksaan pertamanya.
 """
-import io, json, os, re, shutil, socket, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
+import io, json, os, random, re, shutil, socket, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -16,9 +16,9 @@ BATAS = 90  # detik
 RUSAK = {b"UPDATE source SET status = 'new' WHERE status = 'syncing'": b"DELETE FROM setting", b"INSERT INTO setting(key, value) SELECT 'last_card'": b"INSERT INTO gone_01(key, value) SELECT 'last_card'"}
 
 
-def minta(port, jalur, isi=None):
+def minta(port, jalur, isi=None, cara=None):
     data = None if isi is None else json.dumps(isi).encode()
-    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{jalur}", data, {"X-Tilik": "1", "Content-Type": "application/json"}), timeout=30) as r:
+    with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{jalur}", data, {"X-Tilik": "1", "Content-Type": "application/json"}, method=cara), timeout=30) as r:
         return json.loads(r.read())
 
 
@@ -50,6 +50,19 @@ def bungkus(folder, versi, program):
             z.addfile(i, io.BytesIO(program))
 
 
+# Di luar jangkauan yang dibagikan sistem ke sambungan lain, supaya tidak direbut selagi Tilik dinyalakan ulang.
+PORT = iter(random.sample(range(20000, 30000), 1000))
+
+
+def kosong(port):
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
 def coba(nama, lama, versi, baru, program, induk):
     """Satu kali pembaruan, dari menyala sampai menyala lagi."""
     d = induk / nama
@@ -59,12 +72,11 @@ def coba(nama, lama, versi, baru, program, induk):
     exe = rumah / ("Tilik.exe" if WINDOWS else "tilik")
     exe.write_bytes(lama)
     exe.chmod(0o755)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = next(p for p in PORT if kosong(p))
     catatan = (d / "keluaran.txt").open("wb")
     nyala = lambda: subprocess.Popen([exe, "--no-browser", "--no-sample", "--port", str(port), "--data-dir", data], stdin=subprocess.DEVNULL, stdout=catatan, stderr=catatan)
     siap = lambda: minta(port, "/api/boot")
+    p = None
     try:
         p = nyala()
         tunggu("menyala", siap)
@@ -84,6 +96,11 @@ def coba(nama, lama, versi, baru, program, induk):
         bungkus(paket, baru, program)
         s = periksa("ready")
         assert s["state"] == "ready" and s["version"] == baru, s
+        # Yang sudah siap langsung dibuang kalau pembaruannya dimatikan, jadi tidak terpasang waktu Tilik dibuka lagi.
+        minta(port, "/api/settings", {"update": "off"}, "PUT")
+        assert not list((data / "update").iterdir()), "versi barunya masih menunggu dipasang"
+        minta(port, "/api/settings", {"update": "folder"}, "PUT")
+        assert periksa("ready")["state"] == "ready"
         if nama == "dibuka lagi":
             minta(port, "/api/quit", {})
             assert p.wait(20) == 0
@@ -114,6 +131,12 @@ def coba(nama, lama, versi, baru, program, induk):
             minta(port, "/api/quit", {})
         except OSError:
             pass
+        # Yang macet sebelum bisa menjawab tetap harus berhenti.
+        try:
+            p and p.wait(10)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
 
 
 def main():
