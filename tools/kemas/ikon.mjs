@@ -1,4 +1,4 @@
-// Buat ikon Windows (.ico), macOS (.icns), dan Linux (.png) dari web/favicon.svg.
+// Buat ikon Windows (.ico), macOS (.icns), dan Linux (.png) dari native/page/site/favicon.svg.
 // Pakai: node tools/kemas/ikon.mjs   (butuh Playwright)
 import { createRequire } from "module";
 import { readFileSync, writeFileSync } from "fs";
@@ -6,7 +6,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 const { chromium } = createRequire("/")("playwright");
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const svg = readFileSync(join(root, "web/favicon.svg"), "utf8");
+const svg = readFileSync(join(root, "native/page/site/favicon.svg"), "utf8");
 /** Sampai 24 piksel dipakai gambar yang pas dengan kisi piksel, supaya batangnya tidak kabur. */
 const kecil = readFileSync(join(root, "tools/kemas/ikon-kecil.svg"), "utf8");
 const b = await chromium.launch();

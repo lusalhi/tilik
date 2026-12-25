@@ -1,4 +1,4 @@
-//! Data dari mesin Tilik. Lewat API yang sama dengan antarmuka web, jadi keduanya selalu melihat hal yang sama.
+//! Data dari mesin Tilik.
 pub use crate::net::{Handed, Wire, choose_file, connect, dropped, upload};
 use crate::net::{base, reach};
 use serde::{Deserialize, Serialize};
@@ -116,7 +116,7 @@ pub struct SheetCol {
 pub fn escape(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
-/// Alamat satu halaman antarmuka web.
+/// Alamat satu halaman Tilik di browser.
 pub fn address(path: &str) -> String {
     base() + path
 }

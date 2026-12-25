@@ -1,4 +1,4 @@
-//! Dialog pertanyaan: simpan, riwayat versi, tambah ke dashboard, dan rincian satu baris. Pasangannya di web: dialogs.js.
+//! Dialog pertanyaan: simpan, riwayat versi, tambah ke dashboard, dan rincian satu baris.
 use crate::app::{Page, Shell};
 use crate::copies::WHY;
 use crate::data::{Card, Col, Fail, Res, get, post, put};

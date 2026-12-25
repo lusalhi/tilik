@@ -1,4 +1,4 @@
-//! Aturan warna sel di tabel: syaratnya dan pencocokannya. Pasangannya di web: rules.js.
+//! Aturan warna sel di tabel: syaratnya dan pencocokannya.
 use crate::data::Col;
 use crate::format::{Fmt, date, is_pct, num, number, show};
 use crate::look::*;

@@ -1,6 +1,5 @@
 /target
 /native/target
 /dist
-node_modules
 /native/page/target
 /native/page/dist

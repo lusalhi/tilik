@@ -1,4 +1,4 @@
-//! Variabel SQL: pengaturannya di panel kiri, dan isiannya di atas hasil. Pasangannya di web: params.js dan VarPanel di sql.js.
+//! Variabel SQL: pengaturannya di panel kiri, dan isiannya di atas hasil.
 use crate::app::Shell;
 use crate::ask::Desk;
 use crate::data::filled;

@@ -1,4 +1,4 @@
-//! Alat untuk menyusun dashboard: tab, kotak baru, pengaturan filter, dan tautan ke dashboard lain. Pasangannya di web: board.js dan jump.js.
+//! Alat untuk menyusun dashboard: tab, kotak baru, pengaturan filter, dan tautan ke dashboard lain.
 use crate::app::{Page, Shell};
 use crate::board::{Bench, UNITS, key, value_chip};
 use crate::data::{Board, Card, Tile, filled, get};

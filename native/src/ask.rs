@@ -1,4 +1,4 @@
-//! Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan. Pasangannya di web: ask.js.
+//! Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan.
 use crate::app::{Page, Shell, slim};
 use crate::shot;
 use crate::tile::{Hover, Seen, plotted, save};

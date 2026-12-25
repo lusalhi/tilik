@@ -72,5 +72,11 @@ try {
   arrive();
 } catch (e) {
   console.error(e);
-  if (!player) { document.getElementById("app").remove(); document.getElementById("old").hidden = false; }
+  if (!player) {
+    const old = document.getElementById("old"), out = old.querySelector("button");
+    document.getElementById("app").remove();
+    old.hidden = false;
+    out.hidden = !framed;
+    out.onclick = () => fetch("/api/window", { method: "POST", headers: { "X-Tilik": "1", "Content-Type": "application/json" }, body: '{"do":"browser"}' });
+  }
 }

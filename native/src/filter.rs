@@ -1,4 +1,4 @@
-//! Penyunting satu saringan, untuk jenis kolom apa pun. Pasangannya di web: filters.js.
+//! Penyunting satu saringan, untuk jenis kolom apa pun.
 use crate::app::Shell;
 use crate::data::{Fail, escape, get};
 use crate::format::{DAYS, MONTHS, iso, json_num, num, number, part, pieces, prefs, read_num, show, stamp};

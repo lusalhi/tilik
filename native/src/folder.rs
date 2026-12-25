@@ -185,7 +185,7 @@ pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
 fn badge(x: &Item) -> View {
     row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(NOOK).text_color(INK2).child(icon(sign(x), 17.0))
 }
-/// Daftar berbingkai. Garis pemisahnya milik baris di bawahnya, seperti di web.
+/// Daftar berbingkai. Garis pemisahnya milik baris di bawahnya.
 pub fn list(rows: Vec<View>) -> View {
     let n = rows.len();
     view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).children(rows.into_iter().enumerate().map(move |(i, r)| {

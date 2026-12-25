@@ -1,4 +1,4 @@
-//! Salinan hasil pertanyaan di komputer ini: keadaannya, umurnya, dan tombol untuk memperbaruinya. Pasangannya di web: copies.js.
+//! Salinan hasil pertanyaan di komputer ini: keadaannya, umurnya, dan tombol untuk memperbaruinya.
 use crate::app::{Page, Shell};
 use crate::data::{Copied, Used, del, get, post};
 use crate::format::{ago, count, when as clock};

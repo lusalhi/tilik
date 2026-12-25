@@ -1,4 +1,4 @@
-//! Gerakan kecil supaya perubahan di jendela terasa halus. Lamanya mengikuti yang di web.
+//! Gerakan kecil supaya perubahan di jendela terasa halus.
 //! Semuanya digerakkan oleh nsh, dan langsung selesai kalau sistemnya diminta mengurangi animasi.
 use crate::look::*;
 use crate::ui::p;

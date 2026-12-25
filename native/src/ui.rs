@@ -113,7 +113,7 @@ pub fn small(sign: &str, name: &'static str) -> View {
 pub fn job(make: impl Fn(&str) -> View, sign: &str, busy: bool, go: impl Fn() + 'static) -> View {
     if busy { make("").opacity(0.6).child(spinner(13.0)) } else { make(sign).on_press(go) }
 }
-/// Kotak isian satu baris. Bingkainya sama dengan yang di web.
+/// Kotak isian satu baris.
 pub fn typed(text: Signal<String>, hold: &'static str, first: bool, done: impl Fn() + 'static) -> View {
     boxed(line(text, hold, first).on_submit(move |_: &str| done()))
 }

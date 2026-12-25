@@ -1,4 +1,4 @@
-//! Dari titik yang diklik ke data di baliknya, atau ke dashboard lain. Pasangannya di web: model.js dan jump.js.
+//! Dari titik yang diklik ke data di baliknya, atau ke dashboard lain.
 use crate::data::{Card, Col, Picked, Res, filled};
 use crate::plot::Dot;
 use serde_json::{Map, Value, json};

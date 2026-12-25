@@ -1,4 +1,4 @@
-//! Menulis SQL: penyunting, pewarnaan, saran saat mengetik, dan daftar tabel. Pasangannya di web: sql.js.
+//! Menulis SQL: penyunting, pewarnaan, saran saat mengetik, dan daftar tabel.
 use crate::app::Page;
 use crate::ask::Desk;
 use crate::data::{Cited, Field, Item, Source, Table, post};
