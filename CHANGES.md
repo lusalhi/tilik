@@ -9,8 +9,11 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 - A pivot table can now have several groups across the top, and several values next to each other.
 - Groups inside groups get their own total, like "Cash total" under its channels. Turn it off with **Total for each group** in **Display**.
 
-**Goal lines**
-- A goal line can now take its number from another question: choose **Use a number from a question** in **Display**. The line moves when that number changes, also on dashboards.
+**Goals**
+- A goal can now take its number from another question: choose **Use a number from a question** in **Display**. It changes when that number changes, also on dashboards.
+- **Number** can have a goal too, and shows how close you are, like "82% of target". It turns green when you reach the goal, or red when a number that should stay low goes over it.
+- **Gauge** can take its highest value from another question.
+- Typing a goal line no longer stops after the first digit.
 
 ## 0.6.0
 

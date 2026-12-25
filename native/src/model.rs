@@ -501,6 +501,8 @@ pub struct Opts {
     pub stack: String,
     pub labels: String,
     pub goal: Option<(f64, String)>,
+    /// Batas atas meterannya diambil dari pertanyaan lain, tapi angkanya belum ada.
+    pub lost: bool,
     pub trendline: bool,
     pub zero: bool,
     pub missing: String,
@@ -766,16 +768,24 @@ impl Chart {
 
 /// Pertanyaan yang angkanya jadi garis target, dan kolomnya.
 pub fn wanted(viz: &Value) -> Option<Value> {
-    let (g, plot) = (&viz["goal"], viz["type"].as_str().is_none_or(|t| ["line", "area", "bar", "combo"].contains(&t)));
+    let (g, plot) = (&viz["goal"], viz["type"].as_str().is_none_or(|t| ["line", "area", "bar", "combo", "number", "gauge"].contains(&t)));
     (plot && g["card"].is_i64()).then(|| json!({ "card": g["card"], "col": g["col"] }))
 }
-/// Garis target dari pertanyaan lain ditulis sebagai angka biasa. Selama angkanya belum ada, garisnya tidak digambar.
+/// Target dari pertanyaan lain ditulis sebagai angka biasa. Selama angkanya belum ada, targetnya tidak digambar.
+/// Di meteran, target itu jadi batas atasnya.
 pub fn aimed(viz: &Value, t: Option<&Target>) -> Value {
     let mut v = viz.clone();
     if v["goal"]["card"].is_i64() {
         let name = v["goal"]["label"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let gauge = v["type"] == "gauge";
         match t.filter(|t| !t.value.is_null()) {
-            Some(t) => v["goal"] = json!({ "value": t.value, "label": name.unwrap_or_else(|| t.name.clone()) }),
+            Some(t) => {
+                v["goal"] = json!({ "value": t.value, "label": name.unwrap_or_else(|| t.name.clone()) });
+                if gauge {
+                    v["max"] = t.value.clone();
+                }
+            }
+            None if gauge => v["goal"] = json!({ "lost": true }),
             None => crate::query::unset(&mut v, "goal"),
         }
     }
@@ -816,6 +826,7 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
     let goal = get("goal").and_then(|g| Some((number(g.get("value")?)?, g.get("label").and_then(Value::as_str).unwrap_or_default().to_string())));
     let opts = Opts {
         formats, stack, goal,
+        lost: get("goal").is_some_and(|g| g["lost"] == true),
         labels: or(text("labels"), "auto"),
         missing: or(text("missing"), "line"),
         trendline: flag("trendline") == Some(true),
@@ -909,6 +920,12 @@ mod tests {
         let goal = |v: Value| chart(Rc::new(res.clone()), &card(v), "sasaran").opts.goal;
         assert_eq!(goal(v), Some((12.5, "Target 2026".into())));
         assert_eq!(goal(json!({ "type": "bar", "goal": { "card": 7, "label": "Batas" } })), Some((12.5, "Batas".into())));
+        // Di meteran, targetnya jadi batas atas. Tanpa angkanya, batas yang lama tidak dipakai diam-diam.
+        let v = json!({ "type": "gauge", "max": 9, "goal": { "card": 7 } });
+        let gauge = |v: &Value, value: Value| chart(monthly(3), &card(aimed(v, Some(&t(value)))), "meteran").opts;
+        let (had, none) = (gauge(&v, json!(200)), gauge(&v, Value::Null));
+        assert_eq!((had.max, had.goal, had.lost), (Some(200.0), Some((200.0, "Target 2026".into())), false));
+        assert_eq!((none.goal, none.lost), (None, true));
         // Target yang diketik tidak berubah.
         assert_eq!(goal(json!({ "type": "bar", "goal": { "value": 3 } })), Some((3.0, String::new())));
     }
