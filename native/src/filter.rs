@@ -190,7 +190,7 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
         let within = within.clone();
         spawn(async move {
             if !t.is_empty() {
-                _ = blocking(|| std::thread::sleep(Duration::from_millis(180))).await;
+                timer(Duration::from_millis(180)).await;
                 if turn.get_untracked() != n {
                     return;
                 }

@@ -184,7 +184,7 @@ impl Desk {
             let a = key.get();
             spawn(async move {
                 if d.ran.with_untracked(|r| !r.is_null()) {
-                    _ = blocking(|| std::thread::sleep(Duration::from_millis(90))).await;
+                    timer(Duration::from_millis(90)).await;
                 }
                 if key.with_untracked(|k| *k == a) {
                     d.run();

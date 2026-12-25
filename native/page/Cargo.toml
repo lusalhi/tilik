@@ -1,0 +1,30 @@
+[package]
+name = "tilik-page"
+version = "0.5.0"
+edition = "2024"
+description = "Tilik's window as a page in the browser."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tilik-native = { path = ".." }
+nsh-core = "=0.11.0"
+nsh-base = { version = "=0.11.0", default-features = false, features = ["editor"] }
+nsh-platform-web = { version = "=0.11.0", default-features = false, features = ["rust-parts", "editor"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Untuk mencoba: lebih besar, tapi jauh lebih cepat dibuat.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16

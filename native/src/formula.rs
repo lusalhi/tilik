@@ -149,7 +149,7 @@ impl Formula {
             seen.update(|s| s.busy = true);
             let probe = probe.clone();
             spawn(async move {
-                _ = blocking(|| std::thread::sleep(Duration::from_millis(260))).await;
+                timer(Duration::from_millis(260)).await;
                 if turn.get_untracked() != n {
                     return;
                 }

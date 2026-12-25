@@ -1,7 +1,6 @@
 //! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
 use crate::ask::{Draft, ask};
 use crate::board::{board, new_board};
-use crate::Order;
 use crate::copies::Renewed;
 use crate::data::{Boot, Copied, Fail, Item, Origin, Picked, Source, get, put};
 use crate::find::finder;
@@ -13,17 +12,15 @@ use crate::look::*;
 use crate::folder::{folder, trash};
 use crate::over::{Dialog, Menu, Panel, Toast, item, overlay, toasts};
 use crate::ui::*;
-use crate::frame::{close, zoom};
+use crate::frame::{close, obey, zoom};
 use crate::soft::*;
-use nsh_core::desktop::{WindowAttributes, WindowMode};
-use nsh_core::element::desktop::{WindowRef, current_window, window as app_window};
+use nsh_core::desktop::WindowAttributes;
+use nsh_core::element::desktop::{current_window, window as app_window};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -208,7 +205,7 @@ impl Shell {
                 Ok(true) => {}
                 Err(e) => return self.failed(&e),
             }
-            _ = blocking(|| std::thread::sleep(std::time::Duration::from_millis(1200))).await;
+            timer(std::time::Duration::from_millis(1200)).await;
         }
     }
     fn start(&self) {
@@ -224,7 +221,7 @@ impl Shell {
             // Pembukaan pertama: tunggu data contohnya selesai dibuat, lalu segarkan daftarnya.
             let fresh = wait;
             while wait {
-                _ = blocking(|| std::thread::sleep(std::time::Duration::from_secs(1))).await;
+                timer(std::time::Duration::from_secs(1)).await;
                 wait = get::<Boot>("/api/boot").await.is_ok_and(|b| b.preparing);
                 me.load_library();
             }
@@ -323,33 +320,6 @@ fn page(sh: Shell) -> impl IntoElement {
         .child(hints(sh.hint))
         .child(overlay(sh))
         .child(toasts(sh))
-}
-
-/// Perintah dari mesin dan dari jendelanya. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
-static ORDERS: LazyLock<(Sender<Order>, Mutex<Receiver<Order>>)> = LazyLock::new(|| {
-    let (to, from) = channel();
-    (to, Mutex::new(from))
-});
-pub fn tell(o: Order) {
-    let _ = ORDERS.0.send(o);
-}
-fn next() -> Option<Order> {
-    ORDERS.1.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
-}
-fn obey(me: WindowRef) {
-    spawn(async move {
-        while let Ok(Some(o)) = blocking(next).await {
-            match o {
-                Order::Focus => me.focus(),
-                Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
-                Order::Full => {
-                    let full = untracked(|| me.state()).is_some_and(|s| s.mode == WindowMode::FullScreen);
-                    me.set_mode(if full { WindowMode::Normal } else { WindowMode::FullScreen });
-                }
-                Order::Exit => close(),
-            }
-        }
-    });
 }
 
 #[component]

@@ -1,8 +1,13 @@
 //! Membuka jendelanya, menunggu sampai ditutup, dan mengatur besar isinya.
 //! `run_app` milik nsh tidak dipakai, karena besar isinya hanya bisa diganti lewat `AppView`, yang tidak diberikannya.
+use crate::Order;
 use crate::platform::{AppOptions, AppView, Root};
+use nsh_core::desktop::WindowMode;
+use nsh_core::element::desktop::WindowRef;
+use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{LazyLock, Mutex};
 
 /// Tingkat perbesaran, sama dengan di jendela web.
 const ZOOMS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
@@ -46,6 +51,33 @@ pub fn run(root: Root, mut options: AppOptions) -> Result<(), String> {
         view.load(root.into());
         Ok(view)
     })
+}
+
+/// Perintah dari mesin dan dari jendelanya. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
+static ORDERS: LazyLock<(Sender<Order>, Mutex<Receiver<Order>>)> = LazyLock::new(|| {
+    let (to, from) = channel();
+    (to, Mutex::new(from))
+});
+pub fn tell(o: Order) {
+    let _ = ORDERS.0.send(o);
+}
+fn next() -> Option<Order> {
+    ORDERS.1.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
+}
+pub fn obey(me: WindowRef) {
+    spawn(async move {
+        while let Ok(Some(o)) = blocking(next).await {
+            match o {
+                Order::Focus => me.focus(),
+                Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
+                Order::Full => {
+                    let full = untracked(|| me.state()).is_some_and(|s| s.mode == WindowMode::FullScreen);
+                    me.set_mode(if full { WindowMode::Normal } else { WindowMode::FullScreen });
+                }
+                Order::Exit => close(),
+            }
+        }
+    });
 }
 
 #[cfg(windows)]

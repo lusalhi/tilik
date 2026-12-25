@@ -19,7 +19,8 @@ use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use nsh_core::time::Instant;
+use std::time::Duration;
 
 // Kotak
 
