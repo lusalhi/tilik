@@ -241,7 +241,7 @@ impl Skin {
         let mut map = vec![
             (plain(INK), o.t.ink), (plain(INK2), o.t.sub), (plain(INK3), o.t.sub), (plain(EDGE), o.t.sub),
             (plain(LINE), o.t.line), (plain(LINE2), o.t.line), (plain(WASH), o.t.line), (plain(WELL), blend(page, o.t.line, 0.5)),
-            (plain(TILE), page), (plain(SPOT), glow),
+            (plain(TILE), page), (plain(SUM), blend(page, o.t.line, 0.5)), (plain(SPOT), glow),
             (plain(GHOST_BAR), o.soft), (plain(GHOST), blend(o.t.sub, page, 0.35)), (plain(REST), blend(o.t.sub, page, 0.35)),
         ];
         for (i, c) in all.iter().enumerate() {
@@ -298,57 +298,94 @@ impl Skin {
 pub struct Sheet {
     pub grid: Grid,
     pub size: Vec<f64>,
-    /// Ukuran huruf, tinggi judul, dan tinggi tiap baris.
+    /// Ukuran huruf, tinggi seluruh kepalanya, tinggi tiap tingkat di atas judul kolomnya, dan tinggi tiap baris.
     pub font: f64,
     pub head: f64,
+    pub level: f64,
     pub line: f64,
     /// Banyaknya baris yang muat, dan keterangan kalau ada yang tidak ikut.
     pub rows: usize,
     pub note: String,
 }
 pub const NOTE: f64 = 24.0;
+/// Lebar kolom yang ikut di tempat selebar w. Kalau tidak semuanya muat, tulisan boleh terpotong tapi angka tidak,
+/// karena "Rp 22…" bisa salah dibaca. Kolom paling kanan yang tidak muat ditinggalkan.
+fn spread(g: &Grid, font: f64, w: f64) -> Vec<f64> {
+    let mut size: Vec<f64> = g.size.iter().map(|s| s * font / 13.0).collect();
+    if size.iter().sum::<f64>() > w {
+        // Jarak antar kolom di slide lebih sempit daripada di tabel, dan kedua tepinya tanpa jarak.
+        const EDGE_ROOM: f64 = 8.0;
+        size.iter_mut().for_each(|s| *s -= 4.0);
+        size[0] -= EDGE_ROOM;
+        let least: Vec<f64> = size.iter().zip(&g.right).map(|(s, right)| if *right { *s } else { s.min(110.0) }).collect();
+        let mut used = 0.0;
+        let n = least.iter().take_while(|s| {
+            used += **s;
+            used <= w + EDGE_ROOM
+        }).count().max(1);
+        size.truncate(n);
+        let (had, more) = (least[..n].iter().sum::<f64>() - EDGE_ROOM, size.iter().zip(&least).map(|(s, l)| s - l).sum::<f64>());
+        let by = if more > 0.0 { ((w - had) / more).clamp(0.0, 1.0) } else { 0.0 };
+        size.iter_mut().zip(&least).for_each(|(s, l)| *s = l + (*s - l) * by);
+        size[n - 1] -= EDGE_ROOM;
+    }
+    let all = size.iter().sum::<f64>().max(1.0);
+    size.iter().map(|s| s / all * w).collect()
+}
 pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
-    let g = grid(c, 60);
+    let mut g = grid(c, 60);
     let natural: f64 = g.size.iter().sum::<f64>().max(1.0);
     let foot = !g.foot.is_empty() as usize;
+    let above = g.titles.first().map_or(1, Vec::len).max(1) as f64 - 1.0;
+    let tall = |f: f64| f * 1.3 + 10.0 + above * (f * 1.3 + 4.0);
     // Sebesar mungkin sampai 18. Mengecil sampai 12 kalau baris atau kolomnya banyak.
-    let fits = |f: f64| natural * f / 13.0 <= w && f * 1.3 + 10.0 + (g.all.min(g.rows.len()) + foot) as f64 * (f * 1.3 + 9.0) <= h;
+    let fits = |f: f64| natural * f / 13.0 <= w && tall(f) + (g.all.min(g.rows.len()) + foot) as f64 * (f * 1.3 + 9.0) <= h;
     let font = (0..=12).map(|i| 18.0 - i as f64 * 0.5).find(|f| fits(*f)).unwrap_or(12.0);
-    let (head, least) = (font * 1.3 + 10.0, font * 1.3 + 9.0);
+    let (head, level, least) = (tall(font), font * 1.3 + 4.0, font * 1.3 + 9.0);
     let room = |extra: f64| (((h - head - extra) / least).floor() - foot as f64).max(1.0) as usize;
-    let rows = if g.all <= room(0.0) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
-    let note = if rows < g.all { format!("{} of {} rows", num(rows as f64, 0, 0), num(g.all as f64, 0, 0)) } else { String::new() };
+    let (size, across) = (spread(&g, font, w), g.size.len());
+    let narrow = size.len() < across;
+    let rows = if g.all <= room(if narrow { NOTE } else { 0.0 }) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
+    let real = g.sums[..rows].iter().filter(|s| !**s).count();
+    let part = |n: usize, all: usize, what: &str| format!("{} of {} {what}", num(n as f64, 0, 0), num(all as f64, 0, 0));
+    let note = [(rows < g.all).then(|| part(real, g.data, "rows")), narrow.then(|| part(size.len(), across, "columns"))].into_iter().flatten().collect::<Vec<_>>().join("  \u{b7}  ");
     let line = ((h - head - if note.is_empty() { 0.0 } else { NOTE }) / (rows + foot).max(1) as f64).clamp(least, font * 1.3 + 17.0);
-    let all = natural.max(1.0);
-    let size = g.size.iter().map(|s| s / all * w).collect();
-    Sheet { grid: g, size, font, head, line, rows, note }
+    g.titles.truncate(size.len());
+    g.foot.truncate(size.len());
+    g.rows.iter_mut().for_each(|r| r.truncate(size.len()));
+    Sheet { grid: g, size, font, head, level, line, rows, note }
 }
 fn draw_sheet(s: &Sheet, w: f64) -> Sketch {
     let mut g = Sketch::default();
     let (n, f) = (s.size.len(), s.font);
     let mut x = 0.0;
-    let put = |g: &mut Sketch, k: usize, x: f64, (y, h): (f64, f64), t: &str, weight: u16, ink: AdaptiveColor, sign: &str| {
+    let put = |g: &mut Sketch, k: usize, x: f64, (y, h): (f64, f64), t: &str, weight: u16, ink: AdaptiveColor, sign: &str, right: bool| {
         // Kolom pertama dan terakhir rata dengan tepi elemennya.
         let (l, r) = (if k == 0 { 0.0 } else { 8.0 }, if k + 1 == n { 0.0 } else { 8.0 });
         let room = s.size[k] - l - r - if sign.is_empty() { 0.0 } else { f };
         let t = clip(t, room.max(1.0) / 1.0, weight, f);
-        let (at, side) = if s.grid.right[k] { (x + s.size[k] - r, Side::Right) } else { (x + l, Side::Left) };
+        let (at, side) = if right { (x + s.size[k] - r, Side::Right) } else { (x + l, Side::Left) };
         g.text(&t, at, base(y, h, f), weight, f, ink, side);
         if !sign.is_empty() {
             g.mark(sign, at - wide(&t, weight, f) - f, y + h / 2.0 - f * 0.44, f * 0.88, 2.6, ink);
         }
     };
     for k in 0..n {
-        put(&mut g, k, x, (0.0, s.head - 4.0), &s.grid.titles[k], 600, INK2, "");
+        let end = s.grid.titles[k].len() - 1;
+        for (l, t) in s.grid.titles[k].iter().enumerate() {
+            // Nama kelompok berdiri di kiri kolom-kolomnya.
+            let y = l as f64 * s.level;
+            put(&mut g, k, x, (y, if l < end { s.level } else { s.head - 4.0 - y }), t, 600, INK2, "", s.grid.right[k] && l == end);
+        }
         for (i, r) in s.grid.rows.iter().take(s.rows).enumerate() {
             let (c, y) = (&r[k], s.head + i as f64 * s.line);
             if let Some(bg) = c.bg {
                 g.rect(x, y, s.size[k], s.line, 0.0, bg);
             }
-            put(&mut g, k, x, (y, s.line), &c.text, if k == 0 { c.weight.max(650) } else { c.weight.max(500) }, c.ink, c.sign);
+            put(&mut g, k, x, (y, s.line), &c.text, if k == 0 { c.weight.max(650) } else { c.weight.max(500) }, c.ink, c.sign, s.grid.right[k]);
         }
         if let Some(t) = s.grid.foot.get(k) {
-            put(&mut g, k, x, (s.head + s.rows as f64 * s.line, s.line), t, 700, INK, "");
+            put(&mut g, k, x, (s.head + s.rows as f64 * s.line, s.line), t, 700, INK, "", s.grid.right[k]);
         }
         x += s.size[k];
     }
@@ -636,6 +673,38 @@ mod tests {
         assert!(s.head + s.rows as f64 * s.line + NOTE <= 300.5);
         assert!((s.size.iter().sum::<f64>() - 600.0).abs() < 0.01);
         assert_eq!(words(&figure(&c, 600.0, 300.0, &Skin::new(&dress().theme.over("bg"), "")))[0], "City");
+    }
+
+    #[test]
+    fn a_pivot_table_keeps_its_group_names_and_totals() {
+        let dim = |n: &str| json!({ "name": n, "label": n, "ty": "text", "role": "dim" });
+        let rows: Vec<Value> = ["Bali", "Solo"].iter().flat_map(|c| ["x", "y"].into_iter().flat_map(move |s| ["2025", "2026"].into_iter().map(move |y| json!([c, s, y, 1, 2])))).collect();
+        let sum = |n: &str| json!({ "name": n, "label": n, "ty": "int", "role": "metric" });
+        let res: Rc<Res> = Rc::new(serde_json::from_value(json!({ "cols": [dim("City"), dim("Shop"), dim("Year"), sum("Orders"), sum("Items")], "rows": rows })).unwrap());
+        let card = Card { viz: json!({ "type": "pivot", "across": 1 }), ask: json!({ "query": { "aggs": [{ "fn": "sum" }, { "fn": "sum" }] } }), ..Card::default() };
+        let c = Rc::new(chart(res, &card, "silang"));
+        let s = sheet(&c, 800.0, 420.0);
+        // Dua tingkat kepala. Dua toko di tiap kota, lalu jumlah kotanya.
+        assert_eq!((s.rows, s.grid.sums.clone(), s.grid.data, s.note.as_str()), (6, vec![false, false, true, false, false, true], 4, ""));
+        assert!((s.head - s.level - (s.font * 1.3 + 10.0)).abs() < 0.01);
+        assert_eq!(s.grid.titles[2..5], [["2025", "Orders"], ["", "Items"], ["2026", "Orders"]].map(|t| t.map(String::from).to_vec()));
+        assert!(words(&figure(&c, 800.0, 420.0, &Skin::new(&dress().theme.over("bg"), ""))).contains(&"Bali total".into()));
+        // Yang tidak muat dihitung tanpa baris jumlahnya.
+        let s = sheet(&c, 800.0, 170.0);
+        assert_eq!((s.rows, s.note.as_str()), (3, "2 of 4 rows"));
+    }
+
+    #[test]
+    fn a_wide_table_leaves_out_columns_but_never_cuts_a_number() {
+        let grid = |size: &[f64], right: &[bool]| Grid { titles: Vec::new(), size: size.to_vec(), right: right.to_vec(), rows: Vec::new(), foot: Vec::new(), all: 0, sums: Vec::new(), data: 0 };
+        // Semuanya muat: lebarnya dibagi rata menurut isinya.
+        assert_eq!(spread(&grid(&[100.0, 50.0], &[false, true]), 13.0, 300.0), [200.0, 100.0]);
+        // Tulisan panjang menyempit, angkanya tetap utuh.
+        assert_eq!(spread(&grid(&[400.0, 84.0, 92.0], &[false, true, true]), 13.0, 300.0), [140.0, 80.0, 80.0]);
+        // Tiga angka tidak muat, jadi yang terakhir tidak ikut.
+        let s = spread(&grid(&[120.0, 90.0, 90.0, 90.0], &[false, true, true, true]), 13.0, 300.0);
+        assert!(s.len() == 3 && s[1] >= 86.0 && (s.iter().sum::<f64>() - 300.0).abs() < 0.01, "{s:?}");
+        assert_eq!(spread(&grid(&[500.0, 90.0], &[true, true]), 13.0, 300.0), [300.0]);
     }
 
     #[test]

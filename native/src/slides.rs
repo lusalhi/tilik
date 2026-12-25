@@ -111,7 +111,10 @@ pub fn stroke() -> String {
 
 /// Kartu yang dipakai sebagai kotak dashboard, supaya filternya dihitung dengan cara yang sama.
 fn as_tile(card: &Card, id: i64, r: &Rules) -> Tile {
-    Tile { card: Some(card.clone()), card_id: Some(id), kind: "card".into(), opts: json!({ "maps": r.1.get(&id.to_string()).cloned().unwrap_or(json!({})) }), ..Tile::default() }
+    let mut card = card.clone();
+    // Jenis grafiknya bisa diganti di slide, jadi target dari peek lain dibaca apa pun jenis asalnya.
+    crate::query::unset(&mut card.viz, "type");
+    Tile { card: Some(card), card_id: Some(id), kind: "card".into(), opts: json!({ "maps": r.1.get(&id.to_string()).cloned().unwrap_or(json!({})) }), ..Tile::default() }
 }
 /// Pengenal tiap kartu dan filternya di seluruh slide, masing-masing sekali. Yang di slide `at` lebih dulu.
 fn wanted(d: &Deck, at: &str) -> Vec<(i64, Picked)> {
@@ -553,7 +556,7 @@ impl Show {
     /// Grafik sebuah kartu dengan tampilan ini. Yang sudah pernah dibuat dipakai lagi selama hasilnya sama.
     pub fn chart(&self, id: i64, picked: &Picked, over: &Value) -> Got {
         let Some(card) = self.card(id) else {
-            return Got::Fail("This question no longer exists.".into());
+            return Got::Fail("This peek no longer exists.".into());
         };
         let Some(key) = self.body(id, picked).map(|b| b.to_string()) else {
             return Got::Fail(format!("\"{}\" is in the trash.", card.name));
@@ -938,6 +941,13 @@ mod tests {
         let s = |id: &str, cards: &[i64], picked: &Picked| Slide { id: id.into(), els: cards.iter().map(|c| el(*c)).collect(), picked: picked.clone(), ..Slide::default() };
         let d = Deck { slides: vec![s("a", &[1, 2], &Picked::new()), s("b", &[2, 1], &Picked::new()), s("c", &[1], &picked)], ..Deck::default() };
         assert_eq!(wanted(&d, "c"), [(1, picked), (1, Picked::new()), (2, Picked::new())]);
+    }
+
+    #[test]
+    fn a_goal_from_another_peek_is_read_for_every_kind_of_chart() {
+        let card = Card { viz: json!({ "type": "table", "goal": { "card": 7, "col": "n" } }), ..Card::default() };
+        let r: Rules = Rules::default();
+        assert_eq!(asked(&as_tile(&card, 1, &r), &r.0, &Picked::new()).0["goal"], json!({ "card": 7, "col": "n" }));
     }
 
     #[test]

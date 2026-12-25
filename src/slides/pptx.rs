@@ -292,14 +292,14 @@ impl Canvas<'_, '_> {
         x += "</a:tblGrid>";
         let n = t.cols.len();
         let d = &self.book.dyes;
-        let mut line = |cells: &[Cell], h: f64, below: Option<(Ink, f64)>| {
+        let mut line = |cells: &[Cell], h: f64, below: Option<(Ink, f64)>, group: bool| {
             let _ = write!(x, r#"<a:tr h="{}">"#, size(h));
             for (k, c) in cells.iter().take(n).enumerate() {
                 let rule = |tag: &str, r: Option<(Ink, f64)>| match r {
                     Some((c, w)) => format!(r#"<a:{tag} w="{}">{}</a:{tag}>"#, size(w), d.solid(c.dim(dim))),
                     None => format!(r#"<a:{tag} w="0"><a:noFill/></a:{tag}>"#),
                 };
-                let side = if t.right.get(k) == Some(&true) { "r" } else { "l" };
+                let side = if t.right.get(k) == Some(&true) && !group { "r" } else { "l" };
                 let word = |tag: &str| format!(r#"<{tag} sz="{:.0}" b="{}" dirty="0">{}<a:latin typeface="+mn-lt"/></{tag}>"#, t.size * 100.0, c.bold as u8, d.solid(c.c.dim(dim)));
                 let said = if c.s.is_empty() { word("a:endParaRPr") } else { format!("<a:r>{}<a:t>{}</a:t></a:r>", word("a:rPr"), esc(&c.s)) };
                 let _ = write!(x, r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="{side}"/>{said}</a:p></a:txBody><a:tcPr marL="{}" marR="{}" marT="0" marB="0" anchor="ctr">{}{}{}{}{}</a:tcPr></a:tc>"#,
@@ -307,14 +307,17 @@ impl Canvas<'_, '_> {
             }
             x += "</a:tr>";
         };
-        line(&t.head, t.top, Some((t.ink, 2.0)));
+        for (l, r) in t.head.iter().enumerate() {
+            let group = l + 1 < t.head.len();
+            line(r, if group { t.level } else { t.top - t.level * l as f64 }, (!group).then_some((t.ink, 2.0)), group);
+        }
         for (i, r) in t.rows.iter().enumerate() {
             let left = t.rows.len() - i;
             line(r, t.line, match (t.total, left) {
                 (true, 1) => None,
                 (true, 2) => Some((t.edge, 1.0)),
                 _ => Some((t.thin, 1.0)),
-            });
+            }, false);
         }
         x += "</a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
         self.x += &x;
@@ -603,8 +606,8 @@ mod tests {
             ],
             "slides": [
                 { "back": { "a": "#ffffff" }, "kind": 0, "notes": "Say <hello>.\n\nThen wait.", "items": [text("Up & \"away\"\nnow", Some(0)), text("Loose \u{1}text", None), pic,
-                    { "t": "table", "x": 10, "y": 10, "w": 300, "h": 90, "table": { "cols": [200, 100], "right": [false, true], "head": [{ "s": "City", "c": "#555555" }, { "s": "Orders", "c": "#555555" }],
-                        "rows": [[{ "s": "Solo", "c": "#111111" }, { "s": "4", "c": "#111111", "bg": "#eeeeee" }], [{ "s": "Total", "c": "#111111", "bold": true }, { "s": "", "c": "#111111" }]], "total": true, "size": 14, "top": 30, "line": 30, "ink": "#111111", "edge": "#888888", "thin": "#cccccc" } },
+                    { "t": "table", "x": 10, "y": 10, "w": 300, "h": 90, "table": { "cols": [200, 100], "right": [false, true], "head": [[{ "s": "", "c": "#555555" }, { "s": "2026", "c": "#555555" }], [{ "s": "City", "c": "#555555" }, { "s": "Orders", "c": "#555555" }]],
+                        "rows": [[{ "s": "Solo", "c": "#111111" }, { "s": "4", "c": "#111111", "bg": "#eeeeee" }], [{ "s": "Total", "c": "#111111", "bold": true }, { "s": "", "c": "#111111" }]], "total": true, "size": 14, "top": 50, "level": 20, "line": 30, "ink": "#111111", "edge": "#888888", "thin": "#cccccc" } },
                     { "t": "chart", "x": 10, "y": 110, "w": 300, "h": 200, "alt": "Orders", "graph": { "form": "up", "cats": ["Jan", "Feb"], "size": 15, "ink": "#111111", "sub": "#555555", "line": "#dddddd", "page": "#ffffff", "series": [{ "name": "Orders", "form": "bar", "c": "#4355c9", "v": [1, 2], "code": "0" }] } },
                     { "t": "draw", "x": 100, "y": 50, "w": 200, "h": 100, "name": "Chart", "ops": [
                         { "k": "clip", "x": 0, "y": 0, "w": 200, "h": 100 },
@@ -677,6 +680,9 @@ mod tests {
         // Latar yang sama dengan jenis slidenya tidak ditulis lagi.
         assert!(!slide.contains("<p:bg>") && said(&all, "ppt/slideLayouts/slideLayout2.xml").contains("<a:gradFill"));
         assert!(slide.contains("Up &amp; &quot;away&quot;</a:t>") && slide.contains("<a:t>now</a:t>") && slide.contains("Loose text"));
+        // Nama kelompok punya barisnya sendiri di atas judul kolom, dan garis tebalnya di bawah judul kolom.
+        let rows: Vec<&str> = slide.split("<a:tr h=").skip(1).collect();
+        assert!(rows.len() == 4 && rows[0].contains(">2026<") && !rows[0].contains(r#"algn="r""#) && rows[1].contains(">Orders<") && rows[1].contains(r#"algn="r""#));
         // Warna template ditulis sebagai warna template.
         assert!(slide.contains(r#"<a:schemeClr val="tx1">"#) && slide.contains(r#"<a:schemeClr val="accent1">"#));
         assert!(said(&all, "ppt/theme/theme1.xml").contains(r#"<a:accent2><a:srgbClr val="FFB020"/></a:accent2>"#));

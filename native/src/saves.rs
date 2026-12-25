@@ -23,7 +23,7 @@ pub fn work(f: impl Future<Output = ()> + 'static) {
 
 /// Isi awal formulir simpan. folder kosong: folder yang terakhir dipakai.
 pub struct Meta {
-    /// "question" atau "dashboard".
+    /// "peek" atau "dashboard".
     pub what: &'static str,
     pub name: String,
     pub about: Option<String>,

@@ -1,6 +1,6 @@
 //! Kartu yang isinya satu angka: angka biasa, tren, dan meteran.
 use crate::data::Col;
-use crate::format::{Fmt, brief, date, number, running, show, show_n};
+use crate::format::{Fmt, brief, date, num, number, running, show, show_n};
 use crate::look::*;
 use crate::model::*;
 use crate::plot::*;
@@ -131,6 +131,37 @@ fn write(g: &mut Sketch, x: f64, bottom: f64, w: f64, fit: &Fit, note: Option<&N
     bottom - y
 }
 
+/// Angka dibanding targetnya: persennya, warnanya, nama targetnya, dan angka targetnya.
+struct Aim {
+    pc: String,
+    ink: AdaptiveColor,
+    name: String,
+    value: String,
+}
+/// Belum sampai tidak pernah dibulatkan jadi sampai: 99.6% ditulis 99%.
+fn aim(o: &Opts, v: Option<f64>, c: &Col) -> Option<Aim> {
+    let ((goal, name), v) = (o.goal.as_ref()?, v?);
+    let p = v / goal * 100.0;
+    let pc = if *goal <= 0.0 { String::new() } else if p > 0.0 && p < 1.0 { "<1%".into() } else { num((p + 1e-9).floor(), 0, 0) + "%" };
+    let ink = if o.down && v > *goal { DANGER } else if !o.down && v >= *goal { GOOD } else { INK };
+    Some(Aim { pc, ink, name: if name.is_empty() { "target".into() } else { name.clone() }, value: terse(*goal, c, o.fmt(c)) })
+}
+impl Aim {
+    /// Tulisan sesudah persennya, dari yang paling lengkap.
+    fn words(&self) -> [String; 3] {
+        let Aim { pc, name, value, .. } = self;
+        if pc.is_empty() { [format!("{name}: {value}"), value.clone(), String::new()] } else { [format!(" of {name}, {value}"), format!(" of {value}"), String::new()] }
+    }
+    /// Persennya tebal, sisanya biasa. mid: di tengah tempat selebar w.
+    fn write(&self, g: &mut Sketch, rest: [String; 3], w: f64, y: f64, size: f64, mid: bool) {
+        let first = wide(&self.pc, 650, size);
+        let rest = rest.into_iter().find(|t| first + wide(t, 450, size) <= w).unwrap_or_default();
+        let x = if mid { (w - first - wide(&rest, 450, size)) / 2.0 } else { 0.0 };
+        g.text(&self.pc, x, y, 650, size, self.ink, Side::Left);
+        g.text(&rest, x + first, y, 450, size, INK2, Side::Left);
+    }
+}
+
 fn glyph(kind: &str, c: &Col, o: &Opts) -> String {
     o.icon.clone().unwrap_or_else(|| match c.semantic.as_deref() {
         Some("money") => "money".into(),
@@ -216,8 +247,9 @@ fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool, page: bool) -> K
     let mut g = Sketch::default();
     let text = |n: Option<&Note>| n.and_then(|n| n.chip.as_ref()).map(|c| c.2.clone());
     let chip = text(note.as_ref());
+    let goal = aim(o, v, col).filter(|_| !meter);
     if page {
-        let big = roomy(&full, &short, w, h, if meter { 0.36 } else if note.is_some() { 0.34 } else { 0.42 });
+        let big = roomy(&full, &short, w, h, if meter { 0.36 } else if note.is_some() || goal.is_some() { 0.34 } else { 0.42 });
         let z = zoom(big.1);
         let line = 13.0 * z * 1.5;
         let mut y = crown(&mut g, 0.0, w, &big, note.as_ref().and_then(|n| n.chip.as_ref()), !meter);
@@ -233,13 +265,20 @@ fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool, page: bool) -> K
                 say(&mut g, &n.all, y);
                 y += line;
             }
+            if let Some(a) = &goal {
+                a.write(&mut g, a.words(), w, base(y, line, 13.0 * z), 13.0 * z, true);
+                y += line;
+            }
         } else {
             if let Some(n) = note.as_ref().filter(|n| n.chip.is_some()) {
                 say(&mut g, &n.all, y + 7.0);
                 y += 7.0 + line;
             }
             let bar = (9.0 + (big.1 - 28.0) * 0.24).clamp(9.0, 30.0).round() * 0.8;
-            y = gauge(&mut g, c, col, v, y + 7.0, w, bar, 7.0, z);
+            tube(&mut g, c, col, v, y + 7.0, w, bar);
+            y += 7.0 + bar + 7.0;
+            ends(&mut g, o, col, v, y, w, z);
+            y += 18.0 * z;
         }
         let mut out = Sketch::default();
         out.place(g, 0.0, ((h - y) / 2.0).max(0.0));
@@ -247,14 +286,20 @@ fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool, page: bool) -> K
     }
     let want = Want { w, h, full: &full, short: &short, chip: chip.as_deref(), part: None, max: 160.0 };
     if !meter {
-        let said = note.is_some();
-        let fit = fit(want, |z, _| if said { 3.0 + 19.5 * z } else { 0.0 });
-        write(&mut g, 0.0, h, w, &fit, note.as_ref());
+        // Kartu yang pendek melepas kalimat pembandingnya, bukan targetnya.
+        let both = lid(h) + 31.4 + 2.0 * (3.0 + 19.5) <= h;
+        let bare = note.map(|n| if goal.is_none() || both { n } else { Note { all: String::new(), ..n } });
+        let lines = [bare.as_ref().is_some_and(|n| !n.all.is_empty()), goal.is_some()].into_iter().filter(|x| *x).count() as f64;
+        let fit = fit(want, |z, _| lines * (3.0 + 19.5 * z));
+        let mut y = h;
+        if let Some(a) = &goal {
+            y -= 19.5 * fit.z;
+            a.write(&mut g, a.words(), w, base(y, 19.5 * fit.z, 13.0 * fit.z), 13.0 * fit.z, false);
+            y -= 3.0;
+        }
+        write(&mut g, 0.0, y, w, &fit, bare.as_ref());
         return Kpi { icon: glyph("number", col, o), sketch: g, ..Kpi::default() };
     }
-    let (lo, hi) = (o.min.unwrap_or(0.0), o.max.unwrap_or(100.0));
-    let p = v.map_or(0.0, |v| ((v - lo) / if hi == lo { 1.0 } else { hi - lo }).clamp(0.0, 1.0));
-    let hue = series(c.slots.get(&format!("m:{}", col.name)).copied().or(Some(0)));
     let thick = |s: f64| (9.0 + (s - 28.0) * 0.24).clamp(9.0, 30.0).round();
     // Kartu yang pendek melepas kalimat pembanding dulu, lalu angka batasnya. Batangnya selalu ada.
     let need = lid(h) + 31.4 + 23.0;
@@ -264,36 +309,53 @@ fn single(c: &Rc<Chart>, y: usize, w: f64, h: f64, meter: bool, page: bool) -> K
     let mut y = h;
     if limits {
         y -= 18.0 * z;
-        let (t, size) = (base(y, 18.0 * z, 12.0 * z), 12.0 * z);
-        g.text(&show(&Value::from(lo), col, f), 0.0, t, 450, size, INK2, Side::Left);
-        g.text(&o.label, w / 2.0, t, 450, size, INK2, Side::Middle);
-        g.text(&show(&Value::from(hi), col, f), w, t, 450, size, INK2, Side::Right);
+        ends(&mut g, o, col, v, y, w, z);
     }
     y -= 5.0 + bar;
-    let r = (bar / 2.0).min(8.0);
-    g.rect(0.0, y, w, bar, r, tint(hue));
-    g.fill(round(0.0, y, w * p, bar, [r; 4]), hue);
+    tube(&mut g, c, col, v, y, w, bar);
     let bare = note.map(|n| if told { n } else { Note { all: String::new(), ..n } });
     write(&mut g, 0.0, y - 9.0, w, &fit, bare.as_ref());
     Kpi { icon: glyph("gauge", col, o), sketch: g, ..Kpi::default() }
 }
 
-/// Batang meteran dan angka batasnya, dari y ke bawah. Hasilnya letak ujung bawahnya.
-#[allow(clippy::too_many_arguments)]
-fn gauge(g: &mut Sketch, c: &Rc<Chart>, col: &Col, v: Option<f64>, y: f64, w: f64, bar: f64, gap: f64, z: f64) -> f64 {
-    let (o, f) = (&c.opts, c.opts.fmt(col));
-    let (lo, hi) = (o.min.unwrap_or(0.0), o.max.unwrap_or(100.0));
-    let p = v.map_or(0.0, |v| ((v - lo) / if hi == lo { 1.0 } else { hi - lo }).clamp(0.0, 1.0));
+/// Batas meterannya: yang dipilih, targetnya, atau 0 sampai 100.
+fn bounds(o: &Opts) -> (f64, f64) {
+    (o.min.unwrap_or(0.0), o.max.or(o.goal.as_ref().map(|g| g.0)).unwrap_or(100.0))
+}
+/// Batang meteran. Tanpa batas atas, isinya tidak bisa digambar.
+fn tube(g: &mut Sketch, c: &Rc<Chart>, col: &Col, v: Option<f64>, y: f64, w: f64, bar: f64) {
+    let (lo, hi) = bounds(&c.opts);
+    let p = v.filter(|_| !c.opts.lost).map_or(0.0, |v| ((v - lo) / if hi == lo { 1.0 } else { hi - lo }).clamp(0.0, 1.0));
     let hue = series(c.slots.get(&format!("m:{}", col.name)).copied().or(Some(0)));
     let r = (bar / 2.0).min(8.0);
     g.rect(0.0, y, w, bar, r, tint(hue));
     g.fill(round(0.0, y, w * p, bar, [r; 4]), hue);
-    let (top, size) = (y + bar + gap, 12.0 * z);
-    let t = base(top, 18.0 * z, size);
-    g.text(&show(&Value::from(lo), col, f), 0.0, t, 450, size, INK2, Side::Left);
-    g.text(&o.label, w / 2.0, t, 450, size, INK2, Side::Middle);
-    g.text(&show(&Value::from(hi), col, f), w, t, 450, size, INK2, Side::Right);
-    top + 18.0 * z
+}
+/// Angka batasnya di bawah batang. Kalau batas atasnya sebuah target, persennya ikut ditulis.
+fn ends(g: &mut Sketch, o: &Opts, col: &Col, v: Option<f64>, y: f64, w: f64, z: f64) {
+    let (f, (lo, hi), size) = (o.fmt(col), bounds(o), 12.0 * z);
+    let y = base(y, 18.0 * z, size);
+    let goal = aim(o, v, col).filter(|a| !a.pc.is_empty() && o.goal.as_ref().is_some_and(|g| g.0 == hi));
+    let low = show(&Value::from(lo), col, f);
+    let high = if o.lost { "\u{2013}".into() } else { show(&Value::from(hi), col, f) };
+    let high = if goal.is_some() && wide(&high, 450, size) > w * 0.45 { brief(hi, col, f, 1) } else { high };
+    let end = wide(&high, 450, size) + 12.0;
+    g.text(&high, w, y, 450, size, INK2, Side::Right);
+    match goal {
+        // Batas bawah yang nol tidak perlu disebut.
+        Some(a) if lo == 0.0 => a.write(g, [format!(" of {}", a.name), String::new(), String::new()], w - end, y, size, false),
+        Some(a) => {
+            let side = end.max(wide(&low, 450, size) + 12.0);
+            let mut part = Sketch::default();
+            a.write(&mut part, [format!(" of {}", a.name), String::new(), String::new()], w - side * 2.0, y, size, true);
+            g.place(part, side, 0.0);
+            g.text(&low, 0.0, y, 450, size, INK2, Side::Left);
+        }
+        None => {
+            g.text(&low, 0.0, y, 450, size, INK2, Side::Left);
+            g.text(&o.label, w / 2.0, y, 450, size, INK2, Side::Middle);
+        }
+    }
 }
 
 struct Pt {
@@ -467,5 +529,22 @@ mod tests {
         let slim = fit(want(150.0), below);
         assert_eq!((slim.text.as_str(), slim.row), ("Rp 118.5M", Row::Under));
         assert!(fit(want(80.0), below).size < 28.0);
+    }
+
+    #[test]
+    fn a_number_says_how_close_it_is_to_its_goal() {
+        let col = Col { name: "n".into(), ty: "int".into(), ..Col::default() };
+        let of = |goal: f64, down: bool, v: f64| aim(&Opts { goal: Some((goal, String::new())), down, ..Opts::default() }, Some(v), &col).map(|a| (a.pc, a.ink)).unwrap();
+        assert_eq!(of(200.0, false, 164.0), ("82%".into(), INK));
+        assert_eq!(of(1000.0, false, 996.0), ("99%".into(), INK));
+        assert_eq!(of(50.0, false, 50.0), ("100%".into(), GOOD));
+        assert_eq!(of(1000.0, false, 4.0), ("<1%".into(), INK));
+        // Untuk biaya, target adalah batas yang tidak boleh lewat.
+        assert_eq!([of(50.0, true, 40.0), of(50.0, true, 60.0)], [("80%".into(), INK), ("120%".into(), DANGER)]);
+        // Target nol tidak punya persen.
+        assert_eq!(of(0.0, false, 5.0).0, "");
+        assert!(aim(&Opts::default(), Some(5.0), &col).is_none());
+        assert_eq!(bounds(&Opts { goal: Some((80.0, String::new())), ..Opts::default() }), (0.0, 80.0));
+        assert_eq!(bounds(&Opts { goal: Some((80.0, String::new())), max: Some(90.0), ..Opts::default() }), (0.0, 90.0));
     }
 }

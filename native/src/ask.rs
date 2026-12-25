@@ -3,7 +3,7 @@ use crate::app::{Page, Shell, slim};
 use crate::shot;
 use crate::tile::{Hover, Seen, plotted, save};
 use crate::copies::own;
-use crate::data::{Card, Cited, Col, Fail, Res, Schema, Wire, get, post, put, run_on};
+use crate::data::{Card, Cited, Col, Fail, Res, Schema, Target, Wire, get, post, put, run_on};
 use crate::display::display;
 use crate::drill::{pin, pinned, same_ref, ways};
 use crate::files::used_copies;
@@ -12,8 +12,9 @@ use crate::folder::sheet;
 use crate::format::{Fmt, count, num, number, show, when as clock};
 use crate::hunt::{columns, link, top};
 use crate::look::*;
-use crate::model::{Chart, chart, forget, is_kpi};
+use crate::model::{Chart, aimed, chart, forget, is_kpi, wanted};
 use crate::over::{Go, Row, away, item, risky};
+use crate::pivot::{kept, pivot_panel};
 use crate::plot::Dot;
 use crate::query::list;
 use crate::query::*;
@@ -73,11 +74,19 @@ pub struct Desk {
     ran: Signal<Value>,
     /// Yang sedang tergambar.
     shown: Signal<Option<Rc<Chart>>>,
+    /// Pertanyaan yang diminta jadi garis target, dan jawaban terakhirnya.
+    want: Memo<Option<Value>>,
+    pub target: Signal<Option<(Value, Rc<Target>)>>,
+    /// Permintaan target yang terakhir. Jawaban dari permintaan sebelumnya diabaikan.
+    asks: Signal<u32>,
     fail: Signal<Option<Fail>>,
     pub busy: Signal<bool>,
     turn: Signal<u32>,
     wire: Signal<Rc<RefCell<Wire>>>,
     pub panel: Signal<bool>,
+    /// Panel kiri terbuka, dan sedang menampilkan baris, kolom, dan nilainya.
+    pub side: Signal<bool>,
+    pub cross: Signal<bool>,
     pub seen: Seen,
     /// Tempat hasilnya di layar.
     room: Signal<(f64, f64)>,
@@ -141,8 +150,8 @@ impl Desk {
         let wire = Rc::new(RefCell::new(Wire::default()));
         let d = Desk {
             sh, ask, viz, vars, hand, pen: component_ref(), used: signal(Rc::default()), book, groups, card, old, changed,
-            past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
-            wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
+            past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), want: computed(move || viz.with(wanted)), target: signal_with(None, SignalEquals::Never), asks: signal(0), fail: signal(None), busy: signal(false), turn: signal(0),
+            wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), side: signal(SIDE.get() && !untracked(slim)), cross: signal(CROSS.get()), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
         };
         spawn(sh.read_copies());
         sh.on_renewed(move |r| d.res.with(|x| x.as_ref().is_some_and(|x| r.has(&x.copies))), move |_| d.run());
@@ -193,6 +202,16 @@ impl Desk {
         });
         // Sinyalnya sudah tidak ada saat halamannya dibersihkan, jadi sambungannya dipegang langsung.
         cleanup(move || wire.borrow().cut());
+        effect(move || {
+            let want = d.want.get();
+            // Target yang dibuang tidak disimpan, supaya angkanya dibaca lagi kalau dipasang lagi.
+            if want.is_none() && d.target.with_untracked(|t| t.is_some()) {
+                d.target.set(None);
+            }
+            if want.is_some() && d.target.with_untracked(|t| t.as_ref().map(|t| &t.0) != want.as_ref()) {
+                d.aim();
+            }
+        });
         // Gambarnya baru diganti kalau hasilnya memang milik pertanyaan yang sekarang, supaya bentuk lama tidak berkedip.
         effect(move || {
             let (res, viz, peek) = (d.res.get(), viz.get(), d.peek.get());
@@ -202,6 +221,7 @@ impl Desk {
                 return if hand.get_untracked() { d.shown.set(None) };
             };
             let viz = if peek { json!({ "type": "table", "formats": viz["formats"], "widths": viz["widths"], "rules": viz["rules"] }) } else { viz };
+            let viz = d.target.with(|t| aimed(&viz, t.as_ref().filter(|t| d.want.with(|w| w.as_ref() == Some(&t.0))).map(|t| &*t.1)));
             // Lebar kolom sudah berubah di layar saat digeser.
             let bare = |v: &Value| {
                 let mut v = v.clone();
@@ -312,8 +332,35 @@ impl Desk {
         self.remember();
         batch(|| {
             if swap {
-                self.viz.update(|v| if fresh { *v = json!({}) } else { ["type", "x", "y", "by", "colors"].iter().for_each(|k| unset(v, k)) });
+                let old = self.query();
+                self.viz.update(|v| {
+                    if fresh {
+                        return *v = json!({});
+                    }
+                    // Tabel silang yang disusun sendiri tetap tabel silang selama masih ada kelompoknya.
+                    let mine = v["across"].as_u64().map(|k| kept(&old, &q, k as usize)).filter(|_| list(&q, "groups").iter().any(|g| list(&old, "groups").iter().any(|o| same_ref(&o["col"], &g["col"]))));
+                    let stay = mine.is_some() && v["type"] == "pivot";
+                    ["type", "x", "y", "by", "colors"].iter().filter(|k| **k != "type" || !stay).for_each(|k| unset(v, k));
+                    match mine {
+                        Some(k) => v["across"] = k.into(),
+                        None => unset(v, "across"),
+                    }
+                });
             }
+            self.ask.set(json!({ "query": q }));
+        });
+    }
+    /// Susunan tabel silang yang baru. across: banyaknya kelompok terakhir yang jadi kolom.
+    pub fn set_cross(&self, q: Value, across: usize) {
+        self.remember();
+        batch(|| {
+            self.peek.set(false);
+            self.viz.update(|v| {
+                ["type", "x", "y", "by", "colors", "pivotCol", "across"].iter().for_each(|k| unset(v, k));
+                if !list(&q, "groups").is_empty() {
+                    (v["type"], v["across"]) = ("pivot".into(), across.into());
+                }
+            });
             self.ask.set(json!({ "query": q }));
         });
     }
@@ -446,6 +493,11 @@ impl Desk {
         let (d, a, vars, n) = (*self, self.ask.with_untracked(tidy), self.vars.get_untracked(), self.turn.get_untracked() + 1);
         self.wire.with_untracked(|w| w.borrow().cut());
         let wire = Wire::default();
+        // Pertanyaan yang sama dijalankan lagi untuk mengambil angka terbaru, jadi targetnya ikut dibaca lagi.
+        // SQL hanya jalan kalau diminta, jadi targetnya selalu ikut.
+        if self.ran.with_untracked(|r| *r == a || !r.is_null() && self.hand.get_untracked()) {
+            self.aim();
+        }
         batch(|| {
             d.turn.set(n);
             d.wire.with_untracked(|w| *w.borrow_mut() = wire.clone());
@@ -473,6 +525,17 @@ impl Desk {
                     }
                 }
             });
+        });
+    }
+    /// Baca angka untuk garis target dari pertanyaannya.
+    fn aim(&self) {
+        let (d, n, Some(want)) = (*self, self.asks.get_untracked() + 1, self.want.get_untracked()) else { return };
+        d.asks.set(n);
+        self.work(async move {
+            let got = post::<Target>("/api/goal", want.clone()).await.unwrap_or_else(|e| Target { error: Some(e.message), ..Target::default() });
+            if d.asks.get_untracked() == n && d.want.with_untracked(|w| w.as_ref() == Some(&want)) {
+                d.target.set(Some((want, Rc::new(got))));
+            }
         });
     }
     pub fn stop(&self) {
@@ -568,7 +631,7 @@ impl Desk {
         let (d, card) = (*self, self.card.get_untracked());
         let name = card.as_ref().map_or_else(|| untracked(|| self.title()), |c| format!("{} (copy)", c.name));
         let keep = (!self.local()).then_some(false);
-        save_form(self.sh, "Save question", Meta { what: "question", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id), keep }, move |m, keep| {
+        save_form(self.sh, "Save peek", Meta { what: "peek", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id), keep }, move |m, keep| {
             d.work(async move {
                 match d.store(m, None).await {
                     Ok(()) => {
@@ -716,7 +779,7 @@ impl Desk {
             if !old {
                 let c = c.clone();
                 let keep = (own || !local).then_some(own);
-                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "question", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id), keep }, move |m, keep| d.meta(m, keep))));
+                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "peek", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id), keep }, move |m, keep| d.meta(m, keep))));
             }
             rows.push(item("folder", "Move", move || d.sh.move_to(&m)));
             if !old && !local && !own {
@@ -992,7 +1055,7 @@ pub fn ask(sh: Shell, draft: Draft) -> View {
     let load = Rc::new(load);
     view().flex_1().min_h(p(0.0)).child(dynamic(move || match got.get() {
         None => loading(),
-        Some(Err(e)) if e.code == 404 => empty("search", "Question not found", "It may have been deleted.").child(button(Kind::Soft, "", "Open collection").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))),
+        Some(Err(e)) if e.code == 404 => empty("search", "Peek not found", "It may have been deleted.").child(button(Kind::Soft, "", "Open Library").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))),
         Some(Err(e)) => sheet().child(problem(&e, Some({
             let load = load.clone();
             Box::new(move || load())
@@ -1005,20 +1068,22 @@ pub fn ask(sh: Shell, draft: Draft) -> View {
 /// Pertanyaan baru: pilih datanya dulu.
 fn start(sh: Shell) -> View {
     view().w(move || p((window().width.0 as f64 - 48.0).min(672.0))).self_center().pt(p(28.0)).flex_1().min_h(p(0.0))
-        .child(say("New question", 700, 23.0, 28.75).letter_spacing(p(-0.46)))
-        .child(say("Pick the data you want to look at. It can be a table or the result of another question.", 450, 14.0, 21.0).text_color(INK2).mt(p(4.0)).mb(p(16.0)))
+        .child(say("New peek", 700, 23.0, 28.75).letter_spacing(p(-0.46)))
+        .child(say("Pick the data you want to look at. It can be a table or the result of another peek.", 450, 14.0, 21.0).text_color(INK2).mt(p(4.0)).mb(p(16.0)))
         .child(view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).overflow_hidden().child(sources(sh, None, None, (untracked(|| window().height.0 as f64) - 270.0).max(240.0), move |db, source| sh.swap(Page::query(json!({ "query": { "db": db, "source": source } }), json!({}))))))
         .child(row().justify_center().mt(p(16.0)).child(link("sql", "Write SQL instead", move || sh.swap(Page::sql(None)))))
 }
 
 thread_local! {
     static SIDE: Cell<bool> = const { Cell::new(true) };
+    static CROSS: Cell<bool> = const { Cell::new(false) };
     /// Database yang terakhir dipakai.
     static LAST: Cell<i64> = const { Cell::new(0) };
 }
 
 fn desk(d: Desk) -> View {
-    let side = signal(SIDE.get() && !untracked(slim));
+    let side = d.side;
+    effect(move || CROSS.set(d.cross.get()));
     // Di jendela sempit panelnya melayang di atas grafik, jadi mulai dari tertutup dan tidak mengubah kebiasaan di jendela lebar.
     let small = computed(slim);
     effect(move || side.set(SIDE.get() && !small.get()));
@@ -1044,16 +1109,18 @@ fn desk(d: Desk) -> View {
         view().flex_1().min_h(p(0.0))
             .child(dynamic(move || {
                 let n = count.get();
-                let all = vec![(Side::Tables, "Tables".to_string()), (Side::Questions, "Questions".into()), (Side::Vars, if n > 0 { format!("Variables ({n})") } else { "Variables".into() })];
+                let all = vec![(Side::Tables, "Tables".to_string()), (Side::Peeks, "Peeks".into()), (Side::Vars, if n > 0 { format!("Variables ({n})") } else { "Variables".into() })];
                 view().px(p(12.0)).py(p(11.0)).flex_none().border_b(p(1.0)).border_b_color(LINE2).child(sides(tab, all))
             }))
             .child(dynamic(move || match tab.get() {
                 Side::Tables => sql::tree(d),
-                Side::Questions => sql::questions(d),
+                Side::Peeks => sql::peeks(d),
                 Side::Vars => vars::panel(d),
             }))
     } else {
-        view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))))
+        view().flex_1().min_h(p(0.0))
+            .child(view().px(p(12.0)).py(p(11.0)).flex_none().border_b(p(1.0)).border_b_color(LINE2).child(sides(d.cross, vec![(false, "Steps".to_string()), (true, "Pivot table".into())])))
+            .child(dynamic(move || if d.cross.get() { pivot_panel(d).into_element() } else { scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))).into_element() }))
     }));
     let right = move || frame().fade(160.0).w(p(312.0)).flex_none()
         .child(row().justify_between().pl(p(16.0)).pr(p(10.0)).pt(p(12.0)).pb(p(4.0)).flex_none().child(head2("Display")).child(tool("Close", 34.0, icon("x", 16.0)).on_press(move || {
@@ -1080,11 +1147,11 @@ fn desk(d: Desk) -> View {
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
     Tables,
-    Questions,
+    Peeks,
     Vars,
 }
-fn sides(now: Signal<Side>, all: Vec<(Side, String)>) -> View {
-    let spots: Vec<(Side, ElementRef)> = all.iter().map(|x| (x.0, element_ref())).collect();
+fn sides<T: Copy + PartialEq + 'static>(now: Signal<T>, all: Vec<(T, String)>) -> View {
+    let spots: Vec<(T, ElementRef)> = all.iter().map(|x| (x.0, element_ref())).collect();
     let refs = spots.clone();
     row().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label("Panel").child(pill(move || refs.iter().find(|s| s.0 == now.get()).map(|s| s.1))).children(all.into_iter().zip(spots).map(|((v, name), spot)| {
         row().element_ref(&spot.1).h(p(28.0)).px(p(8.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(name.clone())
@@ -1261,7 +1328,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_column_shows_how_the_question_sorts_it() {
+    fn a_column_shows_how_the_peek_sorts_it() {
         let col = |name: &str, role: &str, of: Option<&str>| Col { name: name.into(), role: Some(role.into()), of: of.map(String::from), r: json!({ "field": 1 }), ..Col::default() };
         let cols = [col("city", "dim", None), col("n", "metric", None), col("n2", "change", Some("n"))];
         let q = |sort: Value| json!({ "groups": [{ "col": { "field": 1 } }], "aggs": [{ "fn": "count" }], "sort": [sort] });

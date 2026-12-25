@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn only_our_own_pages_stay_in_the_window() {
         let p = plan();
-        for u in ["http://localhost:7373", "http://localhost:7373/", "http://localhost:7373/ask/new#abc", "http://localhost:7373?window=1", "about:blank"] {
+        for u in ["http://localhost:7373", "http://localhost:7373/", "http://localhost:7373/peek/new#abc", "http://localhost:7373?window=1", "about:blank"] {
             assert!(p.ours(u), "{u}");
         }
         for u in ["http://localhost:73730/", "http://localhost:7373.evil.example/", "http://localhost:7373@evil.example/", "https://example.com/", "file:///etc/passwd", "http://127.0.0.1:7373/", "javascript:alert(1)"] {

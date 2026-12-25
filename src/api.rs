@@ -1,5 +1,5 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
-use crate::app::{App, Extra, Held};
+use crate::app::{Answer, App, Extra, Goal, Held};
 use crate::copies::{Copy, free_label};
 use crate::decks::{self, Deck, Template};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
@@ -120,6 +120,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/fields/{id}/values", get(field_values))
         .route("/api/run", post(run))
         .route("/api/last", post(last))
+        .route("/api/goal", post(goal))
         .route("/api/sql", post(sql))
         .route("/api/check", post(check))
         .route("/api/export", post(export_file))
@@ -541,6 +542,14 @@ struct RunIn {
     /// Diminta kartu dashboard: simpan hasilnya untuk `last`.
     #[serde(default)]
     keep: bool,
+    #[serde(default)]
+    goal: Option<Goal>,
+}
+impl RunIn {
+    fn key(&self, a: &App) -> String {
+        let key = a.key(&self.ask, &self.extra);
+        self.goal.as_ref().map_or(key.clone(), |g| format!("{key}{}", json!(g)))
+    }
 }
 
 fn json_text(body: impl Into<Body>) -> Response {
@@ -549,8 +558,15 @@ fn json_text(body: impl Into<Body>) -> Response {
 
 async fn run(State(a): Ax, Json(r): Json<RunIn>) -> Result<Response, Fail> {
     // Dicatat sebelum kuerinya berjalan: sumber atau pengaturannya bisa diganti selama menunggu jawabannya.
-    let kept = r.keep.then(|| (a.last.mark(), a.key(&r.ask, &r.extra)));
-    let out = a.run(&r.ask, &r.extra).await?;
+    let kept = r.keep.then(|| (a.last.mark(), r.key(&a)));
+    let aim = async {
+        match &r.goal {
+            Some(g) => Some(a.target(g).await),
+            None => None,
+        }
+    };
+    let (out, goal) = tokio::join!(a.run(&r.ask, &r.extra), aim);
+    let out = Answer { goal, ..out? };
     let text = serde_json::to_string(&out).map_err(|e| Fail::with("The result could not be read.", e))?;
     let Some((mark, key)) = kept.filter(|_| a.remembers()) else { return Ok(json_text(text)) };
     let body = Bytes::from(text);
@@ -575,7 +591,7 @@ async fn last(State(a): Ax, Json(x): Json<LastIn>) -> Result<Response, Fail> {
         let on = a.remembers();
         let one = |v: Value| -> Option<String> {
             let r: RunIn = serde_json::from_value(v).ok()?;
-            let k = a.last.get(&a.key(&r.ask, &r.extra))?;
+            let k = a.last.get(&r.key(&a))?;
             Some(format!("{{\"at\":\"{}\",\"res\":{}}}", k.at, k.body))
         };
         let all: Vec<String> = x.items.into_iter().map(|v| if on { one(v) } else { None }.unwrap_or_else(|| "null".into())).collect();
@@ -589,6 +605,10 @@ async fn sql(State(a): Ax, Json(r): Json<RunIn>) -> Out {
 }
 
 /// Periksa pertanyaan tanpa menjalankannya: kolom hasil atau pesan kesalahan.
+async fn goal(State(a): Ax, Json(g): Json<Goal>) -> Out {
+    Ok(Json(json!(a.target(&g).await)))
+}
+
 async fn check(State(a): Ax, Json(r): Json<RunIn>) -> Out {
     Ok(Json(match &r.ask {
         Ask::Native(n) => {
@@ -973,7 +993,7 @@ fn target(app: &App, source: i64, s: &CommitSheet) -> Res<Option<String>> {
     let meta = app.store.meta();
     let t = meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?;
     if copy_of(app, t)?.is_some() {
-        return Err(Fail::new(format!("\"{}\" is a copy of a question, so a file can't be saved into it. Pick another table.", t.label)));
+        return Err(Fail::new(format!("\"{}\" is a copy of a peek, so a file can't be saved into it. Pick another table.", t.label)));
     }
     Ok(Some(t.name.clone()))
 }
@@ -1212,7 +1232,7 @@ fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
         };
         for c in refs {
             if c == id {
-                return Err(Fail::new("This question would use itself as its source."));
+                return Err(Fail::new("This peek would use itself as its source."));
             }
             if !seen.insert(c) {
                 continue;

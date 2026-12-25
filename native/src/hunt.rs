@@ -31,7 +31,7 @@ pub struct Section {
     pub items: Vec<Entry>,
 }
 #[derive(Clone)]
-enum Line {
+pub enum Line {
     Title(String, String),
     Item(Entry),
 }
@@ -45,7 +45,7 @@ impl Line {
     }
 }
 /// Yang cocok dengan semua kata yang diketik. Paling banyak 400, supaya tetap ringan.
-fn sift(all: &[Section], q: &str) -> Vec<Line> {
+pub fn sift(all: &[Section], q: &str) -> Vec<Line> {
     let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
     let (mut out, mut left) = (Vec::new(), 400);
     for s in all {

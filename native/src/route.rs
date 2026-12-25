@@ -1,4 +1,4 @@
-//! Alamat tiap halaman, dipakai saat Tilik dibuka di browser. Bentuknya sama sejak versi pertama, jadi penanda lama tetap bisa dibuka.
+//! Alamat tiap halaman, dipakai saat Tilik dibuka di browser. Sampai versi 0.6, /peek bernama /ask dan /library bernama /collection. Keduanya masih dibaca, jadi penanda lama tetap bisa dibuka.
 use crate::app::{Page, Stay};
 use crate::data::{Picked, escape};
 use serde_json::{Value, json};
@@ -24,8 +24,8 @@ pub fn path_of(page: &Page, stay: &Stay) -> String {
         Page::Template(None) => "/slides/template/new".into(),
         Page::Template(Some(id)) => format!("/slides/template/{id}"),
         Page::Summary(id) => format!("/summary/{id}{}", kept()),
-        Page::Folder(None) => "/collection".into(),
-        Page::Folder(Some(id)) => format!("/collection/{id}"),
+        Page::Folder(None) => "/library".into(),
+        Page::Folder(Some(id)) => format!("/library/{id}"),
         Page::Trash => "/trash".into(),
         Page::Data => "/data".into(),
         Page::Source(id) => format!("/data/{id}"),
@@ -34,10 +34,10 @@ pub fn path_of(page: &Page, stay: &Stay) -> String {
         Page::Ask(draft) => {
             let d = draft.borrow();
             let at = match d["id"].as_i64() {
-                Some(id) => format!("/ask/{id}"),
-                None if d["ask"].is_object() => "/ask/new".into(),
+                Some(id) => format!("/peek/{id}"),
+                None if d["ask"].is_object() => "/peek/new".into(),
                 None if d["sql"] == true => return d["db"].as_i64().map_or("/sql".into(), |db| format!("/sql?db={db}")),
-                None => return "/ask".into(),
+                None => return "/peek".into(),
             };
             let own: serde_json::Map<String, Value> = ["ask", "viz", "vars"].into_iter().filter(|k| !d[*k].is_null()).map(|k| (k.to_string(), d[k].clone())).collect();
             if own.is_empty() { at } else { format!("{at}#{}", pack(&own.into())) }
@@ -57,8 +57,8 @@ pub fn page_of(path: &str) -> Option<(Page, Stay)> {
         ["data"] => Page::Data,
         ["data", n] => Page::Source(id(n)?),
         ["table", n] => Page::Table(id(n)?),
-        ["collection"] => Page::Folder(None),
-        ["collection", n] => Page::Folder(Some(id(n)?)),
+        ["library" | "collection"] => Page::Folder(None),
+        ["library" | "collection", n] => Page::Folder(Some(id(n)?)),
         ["trash"] => Page::Trash,
         ["settings"] => Page::Settings,
         ["dashboard", "new"] => Page::NewBoard,
@@ -69,8 +69,8 @@ pub fn page_of(path: &str) -> Option<(Page, Stay)> {
         ["slides", "template", n] => Page::Template(Some(id(n)?)),
         ["slides", n] => Page::Slides(id(n)?),
         ["sql"] => Page::sql(query.iter().find(|(k, _)| k == "db").and_then(|(_, v)| id(v))),
-        ["ask"] => Page::query(Value::Null, Value::Null),
-        ["ask", n] => {
+        ["peek" | "ask"] => Page::query(Value::Null, Value::Null),
+        ["peek" | "ask", n] => {
             let had = unpack(hash).unwrap_or_default();
             // Hanya isinya yang dibaca. SQL dari sebuah tautan tidak pernah jalan sendiri.
             let mut d = json!({});
@@ -127,17 +127,17 @@ mod tests {
 
     #[test]
     fn every_page_comes_back_from_its_address() {
-        for p in ["/", "/data", "/data/3", "/table/12", "/collection", "/collection/4", "/trash", "/settings", "/dashboard/new", "/dashboard/3", "/summary/9", "/slides/new", "/slides/new?dashboard=3", "/slides/4", "/slides/template/new", "/slides/template/2", "/sql", "/sql?db=2", "/ask", "/ask/7", "/dashboard/3?a1=%5B%22Bandung%20%26%20co%22%5D&_tab=t2"] {
+        for p in ["/", "/data", "/data/3", "/table/12", "/library", "/library/4", "/trash", "/settings", "/dashboard/new", "/dashboard/3", "/summary/9", "/slides/new", "/slides/new?dashboard=3", "/slides/4", "/slides/template/new", "/slides/template/2", "/sql", "/sql?db=2", "/peek", "/peek/7", "/dashboard/3?a1=%5B%22Bandung%20%26%20co%22%5D&_tab=t2"] {
             let (page, stay) = page_of(p).unwrap();
             assert_eq!(path_of(&page, &Stay { turned: stay.tab.clone(), ..stay }), p);
         }
-        for p in ["/nowhere", "/data/x", "/ask/1/2", "/dashboard/", "/slides", "/slides/x"] {
+        for p in ["/nowhere", "/data/x", "/peek/1/2", "/dashboard/", "/slides", "/slides/x"] {
             assert!(page_of(p).is_none_or(|(p, _)| p == Page::Home), "{p}");
         }
     }
 
     #[test]
-    fn a_question_keeps_its_unsaved_contents() {
+    fn a_peek_keeps_its_unsaved_contents() {
         for text in ["SELECT 1", "SELECT 'caf\u{e9} \u{1f600}'", "ab", "abc"] {
             let was = json!({ "id": 5, "ask": { "native": { "db": 1, "sql": text } }, "viz": { "kind": "bar" } });
             let (page, _) = page_of(&path_of(&Page::draft(was.clone()), &Stay::default())).unwrap();
@@ -148,13 +148,19 @@ mod tests {
     #[test]
     fn a_link_never_runs_sql_by_itself() {
         let hash = pack(&json!({ "ask": { "native": { "db": 1, "sql": "SELECT 1" } }, "run": true, "again": true, "id": 9 }));
-        assert_eq!(page_of(&format!("/ask/new#{hash}")).unwrap().0, Page::draft(json!({ "ask": { "native": { "db": 1, "sql": "SELECT 1" } } })));
+        assert_eq!(page_of(&format!("/peek/new#{hash}")).unwrap().0, Page::draft(json!({ "ask": { "native": { "db": 1, "sql": "SELECT 1" } } })));
         // Alamat yang rusak menjadi pertanyaan kosong.
-        assert_eq!(page_of("/ask/new#!!").unwrap().0, Page::draft(json!({})));
+        assert_eq!(page_of("/peek/new#!!").unwrap().0, Page::draft(json!({})));
     }
 
     #[test]
-    fn addresses_from_the_old_interface_still_open() {
+    fn old_addresses_still_open() {
+        for (old, new) in [("/ask", "/peek"), ("/ask/7", "/peek/7"), ("/collection", "/library"), ("/collection/4", "/library/4")] {
+            let (page, stay) = page_of(old).unwrap();
+            assert_eq!(path_of(&page, &stay), new);
+        }
+        let hash = pack(&json!({ "ask": { "native": { "db": 1, "sql": "SELECT 1" } } }));
+        assert_eq!(page_of(&format!("/ask/new#{hash}")).unwrap().0, page_of(&format!("/peek/new#{hash}")).unwrap().0);
         // Dibuat oleh btoa() di antarmuka lama.
         assert_eq!(unpack("eyJhc2siOnsibmF0aXZlIjp7ImRiIjoxfX19"), Some(json!({ "ask": { "native": { "db": 1 } } })));
     }

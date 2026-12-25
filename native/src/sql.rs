@@ -528,7 +528,7 @@ struct Ref {
     gone: bool,
 }
 /// Daftar pertanyaan tersimpan yang bisa disisipkan ke SQL. Yang sedang dipakai ada di atas.
-pub fn questions(d: Desk) -> View {
+pub fn peeks(d: Desk) -> View {
     let (q, open) = (signal(String::new()), signal(None::<i64>));
     let (seen, me) = (signal(HashMap::<i64, Cited>::new()), Owner::current());
     let look = computed(move || q.with(|q| q.trim().to_lowercase()));
@@ -536,7 +536,7 @@ pub fn questions(d: Desk) -> View {
     // Pertanyaan lain yang belum punya salinan tidak tampil di sini, jadi caranya diberitahukan.
     let more = computed(move || d.sh.files() == Some(d.db()) && d.sh.library.with(|l| l.iter().flat_map(|l| l.iter()).any(|x| x.kind == "card" && x.trashed_at.is_none() && x.source_id != Some(d.db()) && x.copied_at.is_none())));
     let help = |t: &str| say(t.to_string(), 450, 13.0, 19.5).text_color(INK2);
-    let how = move || more.get().then(|| help("To use a question from another database here, open it and choose \u{201c}Keep a copy on this computer\u{201d} from its menu."));
+    let how = move || more.get().then(|| help("To use a peek from another database here, open it and choose \u{201c}Keep a copy on this computer\u{201d} from its menu."));
     let toggle = move |id: i64| {
         let on = open.get_untracked() != Some(id);
         open.set(on.then_some(id));
@@ -558,7 +558,7 @@ pub fn questions(d: Desk) -> View {
     let one = move |c: &Ref, engine: &str| {
         let id = c.id;
         if c.gone {
-            return bad(format!("Question #{id} no longer exists."));
+            return bad(format!("Peek #{id} no longer exists."));
         }
         let (on, over, name, put) = (open.get() == Some(id), signal(false), c.name.clone(), c.name.clone());
         let more = d.used.with(|u| u.iter().find(|u| u.id == id && (u.cols.is_some() || u.error.is_some())).cloned()).or_else(|| seen.with(|m| m.get(&id).cloned()));
@@ -574,16 +574,16 @@ pub fn questions(d: Desk) -> View {
                     let tip = if k.label.is_empty() || k.label == k.name { "Click to insert".into() } else { format!("{}. Click to insert", k.label) };
                     leaf(mark(k.semantic.as_deref(), &k.ty), &k.name, String::new(), move || d.put_in(&put)).tooltip(hint(&tip))
                 }).collect::<Vec<_>>())
-                .child(row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Open this question").on_press(move || d.sh.go(Page::card(id)))
-                    .child(icon("expand", 13.0).text_color(INK3)).child(say("Open this question", 450, 13.0, 19.5)))))
+                .child(row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Open this peek").on_press(move || d.sh.go(Page::card(id)))
+                    .child(icon("expand", 13.0).text_color(INK3)).child(say("Open this peek", 450, 13.0, 19.5)))))
     };
     let title = |t: &str| say(t.to_string(), 650, 12.0, 18.0).text_color(INK2).px(p(10.0)).pt(p(8.0)).pb(p(4.0));
     let none = computed(move || all.with(Vec::is_empty) && d.used.with(|u| u.is_empty()));
     view().flex_1().min_h(p(0.0)).child(dynamic(move || if none.get() {
-        view().p(p(17.0)).gap(p(8.0)).child(help("No saved questions on this database yet.")).child(help("Save a question first. Its result can then be used here like a table.")).children(how())
+        view().p(p(17.0)).gap(p(8.0)).child(help("No saved peeks on this database yet.")).child(help("Save a peek first. Its result can then be used here like a table.")).children(how())
     } else {
         view().flex_1().min_h(p(0.0))
-            .child(row().h(p(43.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(line(q, "Search saved questions", false)))
+            .child(row().h(p(43.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(line(q, "Search saved peeks", false)))
             .child(scroll().flex_1().child(dynamic(move || {
                 let (w, engine) = (look.get(), d.book.with(|b| b.as_ref().map_or(String::new(), |b| b.source.engine.clone())));
                 let hit = |name: &str| name.to_lowercase().contains(&w);
@@ -591,8 +591,8 @@ pub fn questions(d: Desk) -> View {
                 let top: Vec<View> = used.iter().filter(|c| if c.gone { w.is_empty() } else { hit(&c.name) }).map(|c| one(&Ref { id: c.id, name: c.name.clone(), copied: c.copied_at.clone(), gone: c.gone }, &engine)).collect();
                 let rest: Vec<View> = all.with(|l| l.iter().filter(|c| hit(&c.name) && !used.iter().any(|u| u.id == c.id)).take(300).map(|c| one(c, &engine)).collect());
                 let (split, empty) = (!top.is_empty() && !rest.is_empty(), top.is_empty() && rest.is_empty());
-                view().p(p(5.0)).when(!top.is_empty(), |v| v.child(title("Used in this SQL")).children(top)).when(split, |v| v.child(title("Other questions"))).children(rest)
-                    .when(empty, |v| v.child(help("No matching questions.").p(p(12.0)))).children(how().map(|t| t.p(p(12.0))))
+                view().p(p(5.0)).when(!top.is_empty(), |v| v.child(title("Used in this SQL")).children(top)).when(split, |v| v.child(title("Other peeks"))).children(rest)
+                    .when(empty, |v| v.child(help("No matching peeks.").p(p(12.0)))).children(how().map(|t| t.p(p(12.0))))
             })))
     }))
 }
@@ -707,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_is_written_with_a_name_the_database_accepts() {
+    fn a_peek_is_written_with_a_name_the_database_accepts() {
         let put = |name: &str, before: &str, after: &str| put_card(12, name, "duckdb", before, after);
         assert_eq!(put("Omzet per Cabang (2024)", "", " \n"), "SELECT *\nFROM {{#12-omzet-per-cabang-2024}} AS omzet_per_cabang_2024");
         assert_eq!(put("Omzet", "SELECT * FROM omzet JOIN ", " ON 1 = 1"), "{{#12-omzet}} AS omzet_2");
@@ -722,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn a_question_is_offered_after_its_mark() {
+    fn a_peek_is_offered_after_its_mark() {
         let (a, b) = (card(5, "Omzet per cabang"), card(12, "Biaya per cabang"));
         let all = [&a, &b];
         let get = |sql: &str, at: usize| suggest_cards(sql, at, &all, "duckdb").map(|(from, to, l)| (from, to, l.iter().map(|i| (i.label.to_string(), i.insert_text.clone().unwrap().to_string())).collect::<Vec<_>>()));
@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn columns_of_a_used_question_are_offered() {
+    fn columns_of_a_used_peek_are_offered() {
         let b = book("duckdb");
         let col = |n: &str| crate::data::Col { name: n.into(), ty: "int".into(), ..Default::default() };
         let used = [Cited { id: 12, cols: Some(vec![col("total"), col("Total Paid")]), ..Cited::default() }];
@@ -756,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn only_questions_the_database_can_read_are_listed() {
+    fn only_peeks_the_database_can_read_are_listed() {
         let mut far = card(2, "Far");
         far.source_id = Some(9);
         let mut copied = card(3, "Copied");

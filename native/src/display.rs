@@ -1,10 +1,11 @@
 //! Panel pengaturan tampilan: bentuk, sumbu, warna, dan format nilainya.
 use crate::ask::Desk;
-use crate::data::{Card, Col, Res};
+use crate::data::{Card, Col, Res, Target, post};
+use crate::edit::saved;
 use crate::format::{Fmt, is_pct, json_num, prefs, read_num};
 use crate::hunt::link;
 use crate::look::*;
-use crate::model::{additive, blocked, chart, extra, forget, is_key, is_kpi, roles, shape_of, timely, together};
+use crate::model::{additive, blocked, chart, extra, forget, is_key, is_kpi, roles, shape_of, timely, together, wanted};
 use crate::over::select;
 use crate::query::{list, unset};
 use crate::rules;
@@ -54,7 +55,7 @@ pub fn display(d: Desk) -> View {
         for k in ["widths", "min", "max", "colors", "goal", "formats", "rules"] {
             unset(&mut v, k);
         }
-        v["goal"] = d.viz.with(|v| v["goal"].is_object()).into();
+        v["goal"] = d.viz.with(|v| json!([v["goal"]["card"], v["goal"]["col"]]));
         v
     });
     let (fmt, rule) = (signal(None::<String>), signal(None::<usize>));
@@ -156,19 +157,7 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
             l.push(pick(d, "Times with no data", viz["missing"].as_str().unwrap_or_default().into(), vec![(String::new(), "Zero for sums, connected for the rest".into()), ("gap".into(), "Leave a gap".into())], move |v| d.show(json!({ "missing": if v.is_empty() { Value::Null } else { v.into() } }))));
         }
         if plot {
-            let goal = move || d.viz.get_untracked()["goal"].clone();
-            let mut two = row().items_start().gap(p(12.0)).child(number(d, "Goal line", "None", viz["goal"]["value"].as_f64(), move |n| {
-                let mut g = crate::ask::plain(&goal());
-                d.show(json!({ "goal": n.map_or(Value::Null, |n| { g["value"] = n; g }) }));
-            }).flex_1());
-            if viz["goal"].is_object() {
-                two = two.child(live("Goal name", "Target", viz["goal"]["label"].as_str().unwrap_or_default(), move |t| {
-                    let mut g = crate::ask::plain(&goal());
-                    g["label"] = t.into();
-                    d.show(json!({ "goal": g }));
-                }).flex_1());
-            }
-            l.push(two);
+            l.extend(goal(d, viz, "Goal line"));
         }
         out.push(section("Display", l));
     }
@@ -197,18 +186,46 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
     if !hues.is_empty() {
         out.push(colors(d, hues, viz["paint"].is_object()));
     }
-    let compared = res.versus.is_some() && is(&["table", "number", "gauge", "row", "line", "area", "bar"]);
+    let compared = kind == "gauge" && viz["goal"]["card"].is_i64() || res.versus.is_some() && is(&["table", "number", "gauge", "row", "line", "area", "bar"]);
     if kind == "trend" || shift || rises || compared || viz["head"] != false && plot && !duo && clocked(x) {
-        out.push(section("Good direction", vec![seg("Good direction", move || d.viz.with(|v| v["good"] == "down"), vec![(false, "Up", "arrowUp"), (true, "Down", "arrowDown")], move |down| d.show(json!({ "good": if down { "down" } else { "up" } })))]));
+        out.push(section("Good direction", vec![direction(d)]));
     }
     if kind == "gauge" {
-        let one = |name: &'static str, k: &'static str, or: f64| number(d, name, "", viz[k].as_f64().or(Some(or)), move |n| d.show(json!({ k: n }))).flex_1();
-        out.push(section("Bounds", vec![row().items_start().gap(p(12.0)).child(one("Lowest", "min", 0.0)).child(one("Highest", "max", 100.0))]));
+        let one = |name: &'static str, k: &'static str, or: f64| number(d, name, "", viz[k].as_f64().or(Some(or)), move |n| d.show(json!({ k: n })));
+        // Batas atas dari pertanyaan lain menggantikan yang diketik.
+        out.push(section("Bounds", if viz["goal"]["card"].is_i64() {
+            std::iter::once(one("Lowest", "min", 0.0)).chain(goal(d, viz, "Highest")).collect()
+        } else {
+            vec![row().items_start().gap(p(12.0)).child(one("Lowest", "min", 0.0).flex_1()).child(one("Highest", "max", viz["goal"]["value"].as_f64().unwrap_or(100.0)).flex_1()), aim_link(d)]
+        }));
+    }
+    if kind == "number" {
+        let (mut l, some) = (goal(d, viz, "Number to reach"), aimed_at(d));
+        if !compared {
+            l.push(view().child(dynamic(move || some.get().then(|| seg_field("Good direction", direction(d))))));
+        }
+        out.push(section("Goal", l));
     }
     if is(&["heat", "pivot"]) && !r.dims.is_empty() {
         let now = viz["pivotCol"].as_str().map_or_else(|| name(r.dims.last().copied()), String::from);
-        let across = pick(d, "Columns across", now, named(cols, r.dims.clone()), move |v| d.show(json!({ "pivotCol": v })));
-        out.push(if kind == "heat" { section("Heatmap", vec![across]) } else { section("Pivot table", vec![across, flag(d, "Color cells by value", "heat", true)]) });
+        let across = if kind == "pivot" && !d.hand.get_untracked() {
+            row().child(small("pivot", "Arrange rows and columns").on_press(move || {
+                glide();
+                batch(|| {
+                    d.side.set(true);
+                    d.cross.set(true);
+                });
+            }))
+        } else {
+            pick(d, "Columns across", now, named(cols, r.dims.clone()), move |v| d.show(json!({ "pivotCol": v, "across": null })))
+        };
+        out.push(if kind == "heat" {
+            section("Heatmap", vec![across])
+        } else {
+            // Tanpa kelompok di dalam kelompok, tidak ada yang bisa dijumlahkan per kelompok.
+            let some = made.cross().0.len() > 1 && made.measures().iter().any(|&i| viz["totals"].as_bool().unwrap_or(additive(&ask, cols, i)));
+            section("Pivot table", [Some(across), some.then(|| flag(d, "Total for each group", "subtotals", true)), Some(flag(d, "Color cells by value", "heat", true))].into_iter().flatten().collect())
+        });
     }
     if kind == "table" {
         let boxes = cols.iter().map(|c| {
@@ -224,7 +241,11 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
             out.push(section("Cell colors", vec![painter(d, res.clone(), rule)]));
         }
     }
-    let shown: Vec<usize> = if kind == "table" { (0..cols.len()).collect() } else { r.ys.clone() };
+    let shown: Vec<usize> = match kind.as_str() {
+        "table" => (0..cols.len()).collect(),
+        "pivot" => made.measures(),
+        _ => r.ys.clone(),
+    };
     out.push(section("Value format", vec![formats(d, res.clone(), shown, open)]));
     out
 }
@@ -311,12 +332,114 @@ fn colors(d: Desk, all: Vec<(String, String, usize)>, own: bool) -> View {
     }))))])
 }
 
+// Target dari pertanyaan lain
+
+/// Naik atau turun yang dianggap bagus.
+fn direction(d: Desk) -> View {
+    seg("Good direction", move || d.viz.with(|v| v["good"] == "down"), vec![(false, "Up", "arrowUp"), (true, "Down", "arrowDown")], move |down| d.show(json!({ "good": if down { "down" } else { "up" } })))
+}
+/// Isian target: angka yang diketik, atau angka dari pertanyaan lain. name: tulisan di atas angkanya.
+fn goal(d: Desk, viz: &Value, name: &'static str) -> Vec<View> {
+    let (now, far) = (move || crate::ask::plain(&d.viz.get_untracked()["goal"]), viz["goal"]["card"].is_i64());
+    let mut two = if far { view().gap(p(12.0)).child(aim(d, name)) } else { row().items_start().gap(p(12.0)).child({
+        let text = signal(viz["goal"]["value"].as_f64().map_or(String::new(), written));
+        // Angka yang berubah tanpa diketik, misalnya karena dibatalkan, ditulis lagi di isiannya.
+        effect(move || {
+            let v = d.viz.with(|v| v["goal"]["value"].as_f64());
+            if text.with_untracked(|t| read_num(t).is_ok_and(|n| n != v)) {
+                text.set(v.map_or(String::new(), written));
+            }
+        });
+        typed(name, "None", text, move |n| {
+            let mut g = now();
+            d.show(json!({ "goal": n.map_or(Value::Null, |n| { g["value"] = n; g }) }));
+        }).flex_1()
+    }) };
+    // Muncul begitu targetnya ada, tanpa membuat ulang isian angka yang sedang diketik.
+    let some = aimed_at(d);
+    two = two.child(dynamic(move || some.get().then(|| {
+        let text = now()["label"].as_str().unwrap_or_default().to_string();
+        live("Goal name", if far { "Same as the peek" } else { "Target" }, &text, move |t| {
+            let mut g = now();
+            g["label"] = t.into();
+            d.show(json!({ "goal": g }));
+        }).when(!far, |v| v.flex_1())
+    })));
+    vec![two, if far { aim_more(d) } else { aim_link(d) }]
+}
+fn aimed_at(d: Desk) -> Memo<bool> {
+    computed(move || d.viz.with(|v| v["goal"].is_object()))
+}
+fn aim_link(d: Desk) -> View {
+    let me = element_ref();
+    let open = { let me = me.clone(); move || choose(d, &me) };
+    view().flex_row().mt(p(-4.0)).child(link("target", "Use a number from a peek", open).element_ref(&me))
+}
+/// Pertanyaan yang angkanya jadi target. Diklik untuk menggantinya.
+fn aim(d: Desk, name: &'static str) -> View {
+    let (me, id) = (element_ref(), d.viz.with_untracked(|v| v["goal"]["card"].as_i64()));
+    let said = move || {
+        let known = d.target.with(|t| t.as_ref().filter(|t| t.0["card"].as_i64() == id).map(|t| t.1.name.clone())).filter(|n| !n.is_empty());
+        SharedString::from(known.or_else(|| d.sh.library.with(|l| l.iter().flat_map(|l| l.iter()).find(|x| x.kind == "card" && Some(x.id) == id).map(|x| x.name.clone()))).unwrap_or_default())
+    };
+    let open = { let me = me.clone(); move || choose(d, &me) };
+    field(name, row().h(p(36.0)).pl(p(11.0)).pr(p(3.0)).gap(p(4.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3))
+        .child(row().element_ref(&me).flex_1().min_w(p(0.0)).h(p(34.0)).gap(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Choose another peek").on_press(open)
+            .child(icon("target", 15.0).text_color(INK3)).child(say(said, 550, 14.0, 21.0).text_color(INK).truncate().flex_1()))
+        .child(tool("Remove goal", 28.0, icon("x", 14.0)).on_press(move || d.show(json!({ "goal": null })))))
+}
+/// Kolomnya kalau angkanya lebih dari satu, dan keterangan tentang angkanya.
+fn aim_more(d: Desk) -> View {
+    view().child(dynamic(move || {
+        let t = d.target.with(|t| t.as_ref().filter(|t| d.viz.with_untracked(wanted).as_ref() == Some(&t.0)).map(|t| t.1.clone()))?;
+        let note = match (&t.error, t.many) {
+            (Some(e), _) => Some((e.clone(), DANGER)),
+            (_, true) => Some(("This peek has several rows. The goal uses the first one.".to_string(), INK2)),
+            _ => None,
+        };
+        let cols = (t.cols.len() > 1).then(|| pick(d, "Number to use", t.col.clone().unwrap_or_default(), t.cols.clone(), move |c| {
+            let mut g = crate::ask::plain(&d.viz.get_untracked()["goal"]);
+            g["col"] = c.into();
+            d.show(json!({ "goal": g }));
+        }));
+        Some(view().gap(p(8.0)).children(cols).children(note.map(|(t, ink)| say(t, 450, 12.5, 18.75).text_color(ink))))
+    }))
+}
+/// Pilih pertanyaannya. Yang tidak punya angka tidak jadi dipakai.
+fn choose(d: Desk, me: &ElementRef) {
+    let (sh, me) = (d.sh, me.clone());
+    d.work(async move {
+        if sh.library.with_untracked(Option::is_none) {
+            sh.read_library().await;
+        }
+        let mine = d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id));
+        sh.panel_by(&me, 340.0, move || saved(sh, mine, None, move |id| d.work(async move {
+            let t = match post::<Target>("/api/goal", json!({ "card": id })).await {
+                Ok(t) => t,
+                Err(e) => return sh.failed(&e),
+            };
+            if let (None, Some(e)) = (&t.col, &t.error) {
+                return sh.toast(format!("{} can't be the goal. {e}", t.name), true, None);
+            }
+            let mut g = crate::ask::plain(&d.viz.get_untracked()["goal"]);
+            unset(&mut g, "value");
+            (g["card"], g["col"]) = (id.into(), t.col.clone().into());
+            batch(|| {
+                d.target.set(Some((json!({ "card": id, "col": t.col }), Rc::new(t))));
+                d.show(json!({ "goal": g }));
+            });
+        })));
+    });
+}
+
 // Isian yang langsung berlaku saat diketik
 
 /// Kotak angka. Selama isinya belum terbaca sebagai angka, tidak ada yang berubah.
 fn number(_: Desk, name: &'static str, hold: &'static str, now: Option<f64>, set: impl Fn(Option<Value>) + 'static) -> View {
-    let text = signal(now.map_or(String::new(), written));
-    field(name, boxed(line(text, hold, false).on_change(move |t: &str| {
+    typed(name, hold, signal(now.map_or(String::new(), written)), set)
+}
+fn typed(name: &'static str, hold: &'static str, text: Signal<String>, set: impl Fn(Option<Value>) + 'static) -> View {
+    field(name, boxed(bound(text, hold, false).on_change(move |t: &str| {
         text.set(t.to_string());
         if let Ok(n) = read_num(t) {
             set(n.map(json_num));

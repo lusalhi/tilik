@@ -1,8 +1,8 @@
 //! Dari hasil kueri menjadi sumbu, deret, dan kalimat utama.
-use crate::data::{Card, Col, Res, Versus};
+use crate::data::{Card, Col, Res, Target, Versus};
 use crate::format::{Fmt, MONTHS, between, brief, date, iso, next_bucket, num, number, pieces, prefs, running, show, show_n, stamp};
 use crate::look::COLORS;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -501,6 +501,8 @@ pub struct Opts {
     pub stack: String,
     pub labels: String,
     pub goal: Option<(f64, String)>,
+    /// Batas atas meterannya diambil dari pertanyaan lain, tapi angkanya belum ada.
+    pub lost: bool,
     pub trendline: bool,
     pub zero: bool,
     pub missing: String,
@@ -688,7 +690,8 @@ pub fn blocked(kind: &str, res: &Res) -> Option<&'static str> {
         "combo" if p.nums.iter().filter(|&&i| Some(i) != p.x).count() < 2 => Some("Needs two measures, for example revenue and number of orders."),
         "combo" | "waterfall" => (p.dims.len() > 1 && grouped).then_some("Needs exactly one group."),
         "box" => (p.dims.len() < 2 && grouped).then_some("Needs two groups, for example city and month. Each box shows how much the second one varies."),
-        "pivot" | "heat" | "flow" => (p.dims.len() < 2).then_some("Needs two groups."),
+        "pivot" => None,
+        "heat" | "flow" => (p.dims.len() < 2).then_some("Needs two groups."),
         _ => None,
     }
 }
@@ -746,10 +749,55 @@ impl Chart {
         let (dims, name) = (&self.pick.dims, self.text("pivotCol"));
         dims.iter().copied().find(|&i| self.res.cols[i].name == name).unwrap_or(dims[dims.len() - 1])
     }
+    /// Kelompok yang jadi baris, dan yang jadi kolom, di tabel silang.
+    pub fn cross(&self) -> (Vec<usize>, Vec<usize>) {
+        let dims = &self.pick.dims;
+        match self.viz["across"].as_u64() {
+            Some(k) => {
+                let (rows, cols) = dims.split_at(dims.len().saturating_sub(k as usize));
+                (rows.to_vec(), cols.to_vec())
+            }
+            None if dims.len() < 2 => (dims.clone(), Vec::new()),
+            None => {
+                let one = self.across();
+                (dims.iter().copied().filter(|i| *i != one).collect(), vec![one])
+            }
+        }
+    }
+    /// Ukuran yang ditulis di tabel silang: yang dipilih, atau semuanya.
+    pub fn measures(&self) -> Vec<usize> {
+        if self.viz["y"].is_array() { self.pick.ys.clone() } else { self.pick.nums.iter().copied().filter(|i| !self.pick.dims.contains(i)).collect() }
+    }
+}
+
+/// Pertanyaan yang angkanya jadi garis target, dan kolomnya.
+pub fn wanted(viz: &Value) -> Option<Value> {
+    let (g, plot) = (&viz["goal"], viz["type"].as_str().is_none_or(|t| ["line", "area", "bar", "combo", "number", "gauge"].contains(&t)));
+    (plot && g["card"].is_i64()).then(|| json!({ "card": g["card"], "col": g["col"] }))
+}
+/// Target dari pertanyaan lain ditulis sebagai angka biasa. Selama angkanya belum ada, targetnya tidak digambar.
+/// Di meteran, target itu jadi batas atasnya.
+pub fn aimed(viz: &Value, t: Option<&Target>) -> Value {
+    let mut v = viz.clone();
+    if v["goal"]["card"].is_i64() {
+        let name = v["goal"]["label"].as_str().filter(|s| !s.is_empty()).map(String::from);
+        let gauge = v["type"] == "gauge";
+        match t.filter(|t| !t.value.is_null()) {
+            Some(t) => {
+                v["goal"] = json!({ "value": t.value, "label": name.unwrap_or_else(|| t.name.clone()) });
+                if gauge {
+                    v["max"] = t.value.clone();
+                }
+            }
+            None if gauge => v["goal"] = json!({ "lost": true }),
+            None => crate::query::unset(&mut v, "goal"),
+        }
+    }
+    v
 }
 
 pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
-    let (viz, ask, cols) = (&card.viz, &card.ask, &res.cols);
+    let (viz, ask, cols) = (&aimed(&card.viz, res.goal.as_ref()), &card.ask, &res.cols);
     let kind = shape_of(&res, viz);
     let get = |k: &str| viz.get(k);
     let text = |k: &str| get(k).and_then(Value::as_str).unwrap_or_default().to_string();
@@ -782,6 +830,7 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
     let goal = get("goal").and_then(|g| Some((number(g.get("value")?)?, g.get("label").and_then(Value::as_str).unwrap_or_default().to_string())));
     let opts = Opts {
         formats, stack, goal,
+        lost: get("goal").is_some_and(|g| g["lost"] == true),
         labels: or(text("labels"), "auto"),
         missing: or(text("missing"), "line"),
         trendline: flag("trendline") == Some(true),
@@ -852,7 +901,6 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn res(v: Value) -> Rc<Res> {
         Rc::new(serde_json::from_value(v).unwrap())
@@ -863,6 +911,30 @@ mod tests {
     }
     fn card(viz: Value) -> Card {
         Card { viz, ask: json!({ "query": { "aggs": [{ "fn": "sum" }] } }), ..Card::default() }
+    }
+
+    #[test]
+    fn a_goal_from_another_peek_waits_for_its_number() {
+        let v = json!({ "type": "bar", "goal": { "card": 7, "col": "n" } });
+        assert_eq!(wanted(&v), Some(json!({ "card": 7, "col": "n" })));
+        assert_eq!(wanted(&json!({ "goal": { "value": 5 } })), None);
+        assert_eq!(wanted(&json!({ "type": "table", "goal": { "card": 7 } })), None);
+        let t = |value: Value| Target { name: "Target 2026".into(), value, ..Target::default() };
+        assert_eq!(aimed(&v, None), json!({ "type": "bar" }));
+        assert_eq!(aimed(&v, Some(&t(Value::Null))), json!({ "type": "bar" }));
+        let mut res = (*monthly(3)).clone();
+        res.goal = Some(t(json!("12.5")));
+        let goal = |v: Value| chart(Rc::new(res.clone()), &card(v), "sasaran").opts.goal;
+        assert_eq!(goal(v), Some((12.5, "Target 2026".into())));
+        assert_eq!(goal(json!({ "type": "bar", "goal": { "card": 7, "label": "Batas" } })), Some((12.5, "Batas".into())));
+        // Di meteran, targetnya jadi batas atas. Tanpa angkanya, batas yang lama tidak dipakai diam-diam.
+        let v = json!({ "type": "gauge", "max": 9, "goal": { "card": 7 } });
+        let gauge = |v: &Value, value: Value| chart(monthly(3), &card(aimed(v, Some(&t(value)))), "meteran").opts;
+        let (had, none) = (gauge(&v, json!(200)), gauge(&v, Value::Null));
+        assert_eq!((had.max, had.goal, had.lost), (Some(200.0), Some((200.0, "Target 2026".into())), false));
+        assert_eq!((none.goal, none.lost), (None, true));
+        // Target yang diketik tidak berubah.
+        assert_eq!(goal(json!({ "type": "bar", "goal": { "value": 3 } })), Some((3.0, String::new())));
     }
 
     #[test]

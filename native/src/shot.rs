@@ -132,7 +132,7 @@ pub fn tile(t: &Tile, chart: Option<&Rc<Chart>>, fail: Option<&str>, age: &Age, 
         g.text(l, 16.0, if tiny { base(17.0 + i as f64 * 14.0, 14.0, size) } else { base(13.5, 21.0, size) }, 650, size, INK, Side::Left);
     }
     match (body, fail) {
-        _ if card.trashed => say(&mut g, "This question is in the trash"),
+        _ if card.trashed => say(&mut g, "This peek is in the trash"),
         (Some((body, at)), _) => g.inside(body.sketch, at, (0.0, 0.0)),
         (None, Some(why)) => say(&mut g, why),
         _ => {}

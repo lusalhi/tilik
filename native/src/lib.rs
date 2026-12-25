@@ -39,6 +39,7 @@ mod over;
 mod pack;
 mod pane;
 mod picks;
+mod pivot;
 mod plot;
 mod query;
 mod recipe;

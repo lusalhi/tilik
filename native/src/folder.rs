@@ -61,7 +61,7 @@ pub fn places(lib: &[Item], skip: Option<i64>) -> Vec<(Option<i64>, String)> {
             }
         }
     }
-    let mut out = vec![(None, "Collection (top level)".to_string())];
+    let mut out = vec![(None, "Library (top level)".to_string())];
     walk(lib, None, skip, 1, &mut out);
     out
 }
@@ -214,11 +214,11 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
                 sh.menu_under(e, 34.0, 34.0, true, sh.acts(&x, move || sh.go(Page::Folder(up))));
             }));
         }
-        let note = if id.is_none() { "All saved questions, dashboards, and slides." } else { "" };
-        Some(view().when(id.is_some(), |v| v.child(crumbs(sh, std::iter::once(("Collection".to_string(), Page::Folder(None))).chain(ups[..ups.len().saturating_sub(1)].iter().map(|f| (f.name.clone(), Page::Folder(Some(f.id))))).collect()))).child(title(me.as_ref().map_or("Collection", |x| &x.name), note, tools)))
+        let note = if id.is_none() { "All saved peeks, dashboards, and slides." } else { "" };
+        Some(view().when(id.is_some(), |v| v.child(crumbs(sh, std::iter::once(("Library".to_string(), Page::Folder(None))).chain(ups[..ups.len().saturating_sub(1)].iter().map(|f| (f.name.clone(), Page::Folder(Some(f.id))))).collect()))).child(title(me.as_ref().map_or("Library", |x| &x.name), note, tools)))
     });
     let find = row().h(p(40.0)).px(p(13.0)).gap(p(9.0)).mb(p(12.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3)
-        .child(icon("search", 16.0)).child(line(q, "Search the whole collection", false));
+        .child(icon("search", 16.0)).child(line(q, "Search the whole library", false));
     let rows = dynamic(move || {
         let Some(lib) = sh.library.get() else { return loading() };
         let look = q.with(|q| !q.trim().is_empty());
@@ -226,7 +226,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
         if all.is_empty() {
             return match look {
                 true => empty("search", "No matches", ""),
-                false => empty("folder", "Nothing here yet", "Questions, dashboards, and slides you save here will appear in this list.").child(button(Kind::Main, "", "Create a question").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
+                false => empty("folder", "Nothing here yet", "Peeks, dashboards, and slides you save here will appear in this list.").child(button(Kind::Main, "", "Take a peek").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
             };
         }
         list(all.into_iter().map(|x| {
@@ -245,7 +245,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
         }).collect())
     });
     let lost = move || id.is_some() && sh.library.with(|l| l.as_ref().is_some_and(|l| path(l, id).last().is_none_or(|f| f.trashed_at.is_some())));
-    view().flex_1().child(dynamic(move || lost().then(|| empty("folder", "This folder doesn't exist", "").child(button(Kind::Soft, "", "Open Collection").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))))))
+    view().flex_1().child(dynamic(move || lost().then(|| empty("folder", "This folder doesn't exist", "").child(button(Kind::Soft, "", "Open Library").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))))))
         .child(scroll().flex_1().child(sheet().child(head).child(find).child(rows)))
 }
 
@@ -286,7 +286,7 @@ pub fn trash(sh: Shell) -> View {
                     .child(tool("Delete forever", 28.0, icon("trash", 14.0)).on_press(move || purge(vec![gone.clone()])))
             }).collect())
         };
-        view().child(crumbs(sh, vec![("Collection".into(), Page::Folder(None))])).child(title("Trash", "You can restore items at any time until they are deleted forever.", tools)).child(body)
+        view().child(crumbs(sh, vec![("Library".into(), Page::Folder(None))])).child(title("Trash", "You can restore items at any time until they are deleted forever.", tools)).child(body)
     }))))
 }
 
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn a_folder_cannot_move_into_itself() {
         let lib = [it("folder", 1, "A", None), it("folder", 2, "B", Some(1)), it("folder", 3, "C", None)];
-        assert_eq!(places(&lib, Some(1)), [(None, "Collection (top level)".to_string()), (Some(3), "\u{2003}C".to_string())]);
+        assert_eq!(places(&lib, Some(1)), [(None, "Library (top level)".to_string()), (Some(3), "\u{2003}C".to_string())]);
         assert_eq!(path(&lib, Some(2)).iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
         assert!(path(&lib, None).is_empty());
     }

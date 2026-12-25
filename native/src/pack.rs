@@ -4,7 +4,7 @@ use crate::deck::{Dress, El, From, Kind, Layer, Link, Slide, T, kind_layers, lay
 use crate::graph::{drawing, graph, ink, strokes};
 use crate::hue::{Rgb, Theme, hex, solid};
 use crate::look::*;
-use crate::model::{Chart, blocked};
+use crate::model::Chart;
 use crate::sketch::{Op, Side, Sketch};
 use crate::slides::heading;
 use crate::stage::{Got, NOTE, Skin, Stage, Type, element, lay, rows_of, sheet, slide, stamp};
@@ -155,7 +155,7 @@ impl Pack<'_> {
                 Got::Chart(c) => {
                     let skin = Skin::new(&t.over(l.below), &e.c);
                     let alt = if e.alt.is_empty() { e.card.map(|c| (self.called)(c)).unwrap_or_default() } else { e.alt.clone() };
-                    let all = if e.table() && !c.res.rows.is_empty() { table(&c, e, &skin, &alt) } else { graph(&c, e.w, e.h, &skin, &alt).unwrap_or_else(|| vec![drawn(l, s, "Chart", &alt)]) };
+                    let all = if matches!(c.opts.kind.as_str(), "table" | "pivot") && !c.res.rows.is_empty() { table(&c, e, &skin, &alt) } else { graph(&c, e.w, e.h, &skin, &alt).unwrap_or_else(|| vec![drawn(l, s, "Chart", &alt)]) };
                     all.into_iter().map(|mut i| {
                         (i["x"], i["y"]) = (json!(i["x"].as_f64().unwrap_or(0.0) + e.x), json!(i["y"].as_f64().unwrap_or(0.0) + e.y));
                         dim(e, &mut i);
@@ -278,9 +278,6 @@ fn text(l: &Layer, s: &Stage, spot: Option<u32>, ask: bool) -> Option<Value> {
 }
 /// Tabel yang tetap tabel, dengan keterangan di bawahnya kalau tidak semua barisnya muat.
 fn table(c: &Rc<Chart>, e: &El, skin: &Skin, alt: &str) -> Vec<Value> {
-    if c.opts.kind == "pivot" && blocked("pivot", &c.res).is_some() {
-        return Vec::new();
-    }
     let s = sheet(c, e.w, e.h);
     let n = s.size.len();
     let cell = |k: usize, t: &str, weight: u16, color, bg: Option<_>, sign: &str| {
@@ -292,14 +289,14 @@ fn table(c: &Rc<Chart>, e: &El, skin: &Skin, alt: &str) -> Vec<Value> {
         let room = s.size[k] - if k == 0 { 0.0 } else { 8.0 } - if k + 1 == n { 0.0 } else { 8.0 } - wide(sign, weight, s.font);
         json!({ "s": format!("{sign}{}", clip(t, room.max(1.0), weight, s.font)), "bold": weight >= 600, "c": ink(skin.dye(color, true)), "bg": bg.map(|b| ink(skin.dye(b, false))) })
     };
-    let head: Vec<Value> = s.grid.titles.iter().enumerate().map(|(k, t)| cell(k, t, 600, INK2, None, "")).collect();
+    let head: Vec<Vec<Value>> = (0..s.grid.titles.first().map_or(0, Vec::len)).map(|l| s.grid.titles.iter().enumerate().map(|(k, t)| cell(k, &t[l], 600, INK2, None, "")).collect()).collect();
     let mut rows: Vec<Vec<Value>> = s.grid.rows.iter().take(s.rows).map(|r| r.iter().enumerate().map(|(k, f): (usize, &Face)| cell(k, &f.text, if k == 0 { f.weight.max(650) } else { f.weight.max(500) }, f.ink, f.bg, f.sign)).collect()).collect();
     if !s.grid.foot.is_empty() {
         rows.push(s.grid.foot.iter().enumerate().map(|(k, t)| cell(k, t, 700, INK, None, "")).collect());
     }
     let tall = s.head + s.line * rows.len() as f64;
     let mut out = vec![json!({ "t": "table", "x": 0.0, "y": 0.0, "w": e.w, "h": tall, "alt": alt, "table": {
-        "cols": s.size, "right": s.grid.right, "head": head, "rows": rows, "total": !s.grid.foot.is_empty(), "size": s.font, "top": s.head, "line": s.line,
+        "cols": s.size, "right": s.grid.right, "head": head, "rows": rows, "total": !s.grid.foot.is_empty(), "size": s.font, "top": s.head, "level": s.level, "line": s.line,
         "ink": ink(skin.dye(INK, false)), "edge": ink(skin.dye(EDGE, false)), "thin": ink(skin.dye(LINE, false)),
     } })];
     if !s.note.is_empty() {
@@ -383,6 +380,20 @@ mod tests {
         assert!(last.is_some());
         let names: Vec<&str> = x["slides"][0]["items"].as_array().unwrap().iter().map(|i| i["t"].as_str().unwrap()).collect();
         assert_eq!(names.contains(&"pic"), x["slides"][0]["bare"].as_bool().unwrap(), "{names:?}");
+    }
+
+    #[test]
+    fn a_table_stays_a_table_when_only_its_peek_says_so() {
+        let res: Rc<crate::data::Res> = Rc::new(serde_json::from_value(json!({ "cols": [{ "name": "c", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }], "rows": [["Solo", 4], ["Bali", 9]] })).unwrap());
+        let of = |kind: &str| {
+            let c = Rc::new(crate::model::chart(res.clone(), &crate::data::Card { viz: json!({ "type": kind }), ..Default::default() }, "isi"));
+            let s = Slide { els: vec![El { t: T::Chart, card: Some(1), w: 400.0, h: 300.0, ..El::default() }], ..Slide::default() };
+            let d = Dress::tilik("nila");
+            let v = Pack { name: String::new(), dress: &d, every: &[], slides: vec![&s], notes: false, stamp: None, chart: &|_, _| Got::Chart(c.clone()), live: &|_, _| None, called: &|_| "Orders".into() }.pptx();
+            v["slides"][0]["items"].as_array().unwrap().iter().map(|i| i["t"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!([of("table"), of("pivot"), of("gauge")], [["table"], ["table"], ["draw"]].map(|t| t.map(String::from).to_vec()));
+        assert!(of("bar").contains(&"chart".into()));
     }
 
     #[test]

@@ -5,10 +5,11 @@ use crate::data::Card;
 use crate::deck::{El, From, H, Run, T, W, nine};
 use crate::display::SHAPES;
 use crate::edit::{shared_columns, slug};
+use crate::graph::native;
 use crate::hue::{HEADS, NAMED, Rgb, Typeface, ends, face_name, flip_blend, read, solid, with_end};
 use crate::hunt::{columns, link, tap};
 use crate::look::*;
-use crate::model::{Chart, blocked, shape_of};
+use crate::model::{Chart, blocked, shape_of, wanted};
 use crate::over::{Row, item, select};
 use crate::picks;
 use crate::query::Pick;
@@ -296,11 +297,16 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
             })
         })));
     if !s.tpl && !matches!(e.t, T::Hole) {
+        // Tergantung grafik yang sekarang tampil: sebuah tabel, grafik yang dikenal PowerPoint, atau yang lain.
+        let kept = move |e: &El| match e.card.map(|c| s.chart(c, &s.here.with(|h| h.picked.clone()), &e.viz)) {
+            Some(Got::Chart(c)) if matches!(c.opts.kind.as_str(), "table" | "pivot") => "In PowerPoint this stays a table that can be edited.",
+            Some(Got::Chart(c)) if !native(&c) => "In PowerPoint this is drawn with shapes, so its data can't be edited there.",
+            _ => "In PowerPoint this stays a chart with its data, so the reader can edit it.",
+        };
         let said = move || el.with(|e| match e.t {
             T::Pic if from == From::Every => "In PowerPoint this sits on the slide master, so you change it in one place.",
             T::Pic => "In PowerPoint this stays a picture.",
-            T::Chart if e.table() => "In PowerPoint this stays a table that can be edited.",
-            T::Chart => "In PowerPoint this stays a chart with its data, so the reader can edit it.",
+            T::Chart => kept(e),
             T::Text => "In PowerPoint this stays text. Its numbers are written as they are on the day you export.",
             T::Art => "In PowerPoint these stay shapes, in one group.",
             _ => "In PowerPoint this stays a shape that can be edited.",
@@ -391,7 +397,7 @@ fn data(s: Show, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 's
     let me = element_ref();
     let at = me;
     let card = computed(move || el.with(|e| e.card).and_then(|c| s.card(c)));
-    let name = move || card.with(|c| c.as_ref().map_or("This question no longer exists".to_string(), |c| c.name.clone()));
+    let name = move || card.with(|c| c.as_ref().map_or("This peek no longer exists".to_string(), |c| c.name.clone()));
     let pick = set.clone();
     let source = sec("Data")
         .child(row().element_ref(&me).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label("Data")
@@ -400,7 +406,7 @@ fn data(s: Show, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 's
                 let pick = pick.clone();
                 picks::questions(s, &at, move |id| pick("", &|e| (e.card, e.viz) = (Some(id), Value::Null)));
             }))
-        .child(when(move || el.with(|e| e.card.is_some()), move || row().child(link("external", "Open the question", move || if let Some(id) = el.with_untracked(|e| e.card) {
+        .child(when(move || el.with(|e| e.card.is_some()), move || row().child(link("external", "Open the peek", move || if let Some(id) = el.with_untracked(|e| e.card) {
             s.sh.go(Page::card(id));
         }))));
     let made = computed(move || {
@@ -425,7 +431,7 @@ fn data(s: Show, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 's
         Some(sec("Chart").child(shapes(s, &c, &kind, put.clone())).children(flags(&c, &kind).into_iter().map(|(name, key, or)| {
             let (on, put) = (if key == "labels" { viz["labels"] != "none" } else { viz[key].as_bool().unwrap_or(or) }, put.clone());
             flag(name, move || on, move |on| put(key, if key == "labels" { if on { "auto" } else { "none" }.into() } else { on.into() }))
-        })))
+        })).when_some(c.res.goal.as_ref().filter(|_| wanted(&viz).is_some()).and_then(|g| g.error.clone()), |v, e| v.child(note("alert", format!("No goal: {e}"), false))))
     }));
     vec![source, looks]
 }

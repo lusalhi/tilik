@@ -700,7 +700,7 @@ impl App {
         let meta = self.store.meta();
         let t = meta.tables.get(&id).filter(|t| Some(t.db_id) == self.files()).cloned().ok_or_else(|| Fail::not_found("The table"))?;
         if self.store.copies()?.iter().any(|c| c.name.as_ref() == Some(&t.name)) {
-            return Err(Fail::new("This table is a copy of a question, not a file."));
+            return Err(Fail::new("This table is a copy of a peek, not a file."));
         }
         Ok(t)
     }

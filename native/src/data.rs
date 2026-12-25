@@ -206,6 +206,21 @@ pub struct Res {
     pub ms: Option<f64>,
     /// Salinan dan berkas yang dibacanya.
     pub copies: Vec<Used>,
+    /// Angka garis targetnya, kalau diambil dari pertanyaan lain.
+    pub goal: Option<Target>,
+}
+/// Angka dari pertanyaan lain untuk garis target. Tanpa `value`, alasannya ada di `error`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Target {
+    pub name: String,
+    pub value: Value,
+    pub col: Option<String>,
+    /// Kolom angka yang bisa dipilih: nama dan tulisannya.
+    pub cols: Vec<(String, String)>,
+    /// Barisnya lebih dari satu. Yang dipakai baris pertama.
+    pub many: bool,
+    pub error: Option<String>,
 }
 /// Salinan atau berkas yang dibaca sebuah hasil. `file` hanya terisi kalau asalnya berkas.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -455,6 +470,9 @@ pub fn asked(t: &Tile, params: &[Value], picked: &Picked) -> (Value, Vec<String>
         }
     }
     let mut body = json!({ "ask": card.ask, "filters": filters, "vars": vars });
+    if let Some(g) = crate::model::wanted(&card.viz) {
+        body["goal"] = g;
+    }
     if let Some(u) = unit {
         body["unit"] = u;
     }

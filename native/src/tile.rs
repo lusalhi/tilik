@@ -216,7 +216,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                 let go = go.clone();
                 rows.push(item("board", format!("Open \u{201c}{name}\u{201d}"), move || go(&Dot::default(), None)));
             }
-            rows.push(item("expand", if card.id.is_none() || b.id.is_none() { "Open as question" } else { "Open question" }, open.clone()));
+            rows.push(item("expand", if card.id.is_none() || b.id.is_none() { "Open as peek" } else { "Open peek" }, open.clone()));
             if card.ask["query"].is_object() {
                 let ask = merged(&card, &body());
                 rows.push(item("sql", "View SQL", move || {
@@ -268,6 +268,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         let open = open.clone();
         move |w: Option<f64>, tiny: bool| {
             let missed = state.with(|s| s.missed.join(", "));
+            let aim = state.with(|s| s.chart.as_ref().and_then(|c| c.res.goal.as_ref()?.error.clone())).unwrap_or_default();
             let kpi = w.is_none();
             let (menu, open) = (menu.clone(), open.clone());
             let more = move |e: &PressEvent| menu(e, kpi);
@@ -278,7 +279,8 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
             let seen = move || look.get();
             let line = row().flex_grow(1.0).flex_shrink(1.0).min_w(p(0.0)).gap(p(if kpi { 6.0 } else { 7.0 })).when_some(w, |v, w| v.max_w(p(w)));
             let about = |v: View| v.when(!info.is_empty(), |v| v.child(view().text_color(INK3).tooltip(hint(&info)).child(icon("info", 14.0))))
-                .when(!missed.is_empty(), |v| v.child(view().text_color(WARN).tooltip(hint(&format!("Not affected by: {missed}"))).child(icon("eyeOff", 14.0))));
+                .when(!missed.is_empty(), |v| v.child(view().text_color(WARN).tooltip(hint(&format!("Not affected by: {missed}"))).child(icon("eyeOff", 14.0))))
+                .when(!aim.is_empty(), |v| v.child(view().accessible(true).label(format!("No goal: {aim}")).text_color(WARN).tooltip(hint(&format!("No goal: {aim}"))).child(icon("target", 14.0))));
             if edit {
                 let me = element_ref();
                 let pen = tool("Title and click", 28.0, icon("pencil", 14.0)).element_ref(&me).on_press(move || title_panel(b, k, &me));
@@ -321,7 +323,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         }
         let flat = !card.trashed && s.chart.as_deref().is_some_and(flat);
         let body = match (&s.chart, &s.error) {
-            _ if card.trashed => empty("", "This question is in the trash", "").child(button(Kind::Bare, "", "Open trash").on_press(move || sh.go(Page::Trash))),
+            _ if card.trashed => empty("", "This peek is in the trash", "").child(button(Kind::Bare, "", "Open trash").on_press(move || sh.go(Page::Trash))),
             (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),
             (None, None) => loading(),
             // Tabel memakai seluruh lebar kartunya.

@@ -195,7 +195,7 @@ fn asked(s: Show, want: &str, go: Rc<dyn Fn(i64)>, foot: Option<View>) -> View {
         let (go, id) = (go.clone(), x.id);
         Entry { more: x.description.clone().unwrap_or_default(), ..Entry::new(sign(x), x.name.clone(), move || go(id)) }
     }).collect();
-    hunt(plain(items), "Find a question", "No questions yet. Save a question first, then use it here.", 340.0, foot)
+    hunt(plain(items), "Find a peek", "No peeks yet. Save a peek first, then use it here.", 340.0, foot)
 }
 pub fn questions(s: Show, me: &ElementRef, on: impl Fn(i64) + Clone + 'static) {
     s.sh.panel_by(me, 316.0, move || {
@@ -242,7 +242,7 @@ pub fn data(s: Show, me: &ElementRef) {
                 Entry::new("number", x.name.clone(), move || lone.set(Some((id, name.clone()))))
             }).collect();
             let parts = [Section { title: "Charts and tables".into(), sub: String::new(), items: charts }, Section { title: "Numbers".into(), sub: String::new(), items: nums }];
-            view().child(hunt(parts.into_iter().chain(known(s, &take)).collect(), "Find a question", "No questions yet. Save a question first, then use it here.", 400.0, None))
+            view().child(hunt(parts.into_iter().chain(known(s, &take)).collect(), "Find a peek", "No peeks yet. Save a peek first, then use it here.", 400.0, None))
         }))
     });
 }
@@ -296,7 +296,7 @@ fn one_card(s: Show, id: i64, name: String, back: Go, take: TakeFact) -> View {
         }
         let picked = s.here.with(|h| h.picked.clone());
         match s.chart(id, &picked, &Value::Null) {
-            Got::Chart(c) => hunt(plain(listed(id, &name, facts(&c), &take)), "Find a number", "This question has no numbers.", 300.0, None),
+            Got::Chart(c) => hunt(plain(listed(id, &name, facts(&c), &take)), "Find a number", "This peek has no numbers.", 300.0, None),
             Got::Wait => loading().h(p(120.0)),
             Got::Fail(e) => view().px(p(14.0)).py(p(12.0)).child(note("alert", e, false)),
         }
@@ -314,7 +314,7 @@ fn numbers(s: Show, take: TakeFact) -> View {
             let one = (x.id, x.name.clone());
             Entry::new(sign(&x), x.name.clone(), move || open.set(Some(one.clone())))
         }).collect();
-        all.push(Section { title: "From a question".into(), sub: String::new(), items: more });
+        all.push(Section { title: "From a peek".into(), sub: String::new(), items: more });
         view().child(hunt(all, "Find a number", "No matches.", 340.0, Some(view().px(p(9.0)).py(p(6.0)).child(about("The number follows your data. Click it later to change how it is written.")))))
     }))
 }
@@ -415,7 +415,7 @@ pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
         }),
         item("text", "Edit the text", move || s.start(&one)),
         item("lock", "Keep this number as it is", move || plain(Run::word(&was))),
-        item("external", "Open the question", move || sh.go(Page::card(card))),
+        item("external", "Open the peek", move || sh.go(Page::card(card))),
     ]);
     sh.pop(x, y, false, rows);
 }

@@ -137,12 +137,15 @@ pub struct Cell {
 pub struct Table {
     pub cols: Vec<f64>,
     pub right: Vec<bool>,
-    pub head: Vec<Cell>,
+    /// Kepalanya, dari atas ke bawah. Yang terakhir judul kolomnya, di atasnya nama kelompok.
+    pub head: Vec<Vec<Cell>>,
     pub rows: Vec<Vec<Cell>>,
     /// Baris terakhir adalah jumlahnya.
     pub total: bool,
     pub size: f64,
+    /// Tinggi seluruh kepalanya, dan tinggi tiap baris nama kelompok di dalamnya.
     pub top: f64,
+    pub level: f64,
     pub line: f64,
     pub ink: Ink,
     pub edge: Ink,

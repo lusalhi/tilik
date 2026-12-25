@@ -9,7 +9,7 @@
 
 **Local data analytics, built in Rust.**
 
-Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik is open source and runs on your own computer.
+Connect a database or drop in a spreadsheet, take a peek without writing SQL, and put what you find on a dashboard. Tilik is open source and runs on your own computer.
 
 [![License: MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-4355c9)](#license)
 ![Windows, macOS and Linux](https://img.shields.io/badge/runs%20on-Windows%20%7C%20macOS%20%7C%20Linux-17191c)
@@ -55,7 +55,7 @@ Choose where updates come from in **Settings > Updates**:
 - **Folder** looks in a folder on your computer or network, for computers without internet access. Put the package from the Releases page there without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.
 - **Off** never looks.
 
-Each update takes the whole package, about 30 MB, from GitHub or from your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your questions, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
+Each update takes the whole package, about 30 MB, from GitHub or from your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your peeks, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
 
 Tilik can't replace itself in a folder it may not write to, such as `Program Files`. It then only tells you about the new version. Versions up to 0.5.0 can't update themselves, so download the next one by hand.
 
@@ -81,20 +81,20 @@ The first time it opens, Tilik creates sample data for a made-up coffee shop, so
 
 ## Features
 
-### Ask questions without SQL
+### Take a peek without SQL
 
-Pick a table, then filter, summarize and group it. Join tables, add formula columns, and click any bar or point to see what is behind it. You can always view the SQL that Tilik wrote.
+A **peek** is one look at your data: a chart, a table or a number that you can save, open again and put on a dashboard. Pick a table, then filter, summarize and group it. Join tables, add formula columns, and click any bar or point to see what is behind it. To build a pivot table, drag columns into rows, columns, values or filters, like in a spreadsheet. You can always view the SQL that Tilik wrote.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/question-dark.png">
-  <img src="docs/images/question-light.png" alt="The question builder, showing monthly revenue split by sales channel">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/peek-dark.png">
+  <img src="docs/images/peek-light.png" alt="The peek builder, showing monthly revenue split by sales channel">
 </picture>
 
 ### Or write the SQL yourself
 
 The editor completes table and column names. Write `{{name}}` to add an input anyone can change, and wrap a part in `[[ ]]` to make it optional.
 
-Build on a question you already saved: pick it from the Questions tab, or type `{{#` and its name. It works like a table, follows the latest version of that question, and can be joined with other tables and questions of the same database. For questions from another database, see below.
+Build on a peek you already saved: pick it from the Peeks tab, or type `{{#` and its name. It works like a table, follows the latest version of that peek, and can be joined with other tables and peeks of the same database. For peeks from another database, see below.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-dark.png">
@@ -103,13 +103,13 @@ Build on a question you already saved: pick it from the Questions tab, or type `
 
 ### Combine a database with your own files
 
-Tick **Keep a copy on this computer** when you save a question, and its result also becomes a table next to your uploaded files. You can then join rows from Oracle, PostgreSQL, MySQL, SQLite or DuckDB with an Excel sheet, or with each other, with or without SQL.
+Tick **Keep a copy on this computer** when you save a peek, and its result also becomes a table next to your uploaded files. You can then join rows from Oracle, PostgreSQL, MySQL, SQLite or DuckDB with an Excel sheet, or with each other, with or without SQL.
 
 You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it. If an update fails, the older copy stays in use. Nothing is ever written to the original database.
 
 ### Keep files up to date
 
-Tilik remembers where a file came from. When the file changes, **Update from file** reads it again with the same sheet, column names and types, and your questions keep working. If a column is gone or no longer looks the same, Tilik tells you before it replaces anything.
+Tilik remembers where a file came from. When the file changes, **Update from file** reads it again with the same sheet, column names and types, and your peeks keep working. If a column is gone or no longer looks the same, Tilik tells you before it replaces anything.
 
 **Import from folder** combines the files that share the same columns into one table, and adds a column with the file name. Extra columns in some of the files are ignored. Add next month's file to the folder, update, and its rows are included. When several files share another layout, you can save those as a second table. Anything else is left out and listed with the reason.
 
@@ -131,17 +131,17 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 
 ### And the rest
 
-- **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time.
+- **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time. Goals for charts, numbers and gauges can be typed or taken from another peek.
 - **Compare with the past:** put a result next to the previous period, the step before (such as the previous month), or the same time last year, with the change in percent. A period that is still running is compared up to the same point.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, split into tabs, filter every card at once, let one filter narrow the choices of another, refresh on a timer, and show full screen.
 - **From one dashboard to another:** a click on a card can open another dashboard, with the clicked value and the current filters already filled in.
 - **Quick to open:** a dashboard shows its last results right away, then updates them. If the database can't be reached, the last results stay visible, marked with their age. Point at the status next to the title to see which cards are still updating or could not be updated.
 - **Automatic summaries:** one click turns a table into a dashboard.
-- **Version history:** look at earlier versions of a question, dashboard or slides, and go back to one. Tilik keeps up to 50 of each.
+- **Version history:** look at earlier versions of a peek, dashboard or slides, and go back to one. Tilik keeps up to 50 of each.
 - **Copy as image:** one click puts a chart, a table or a whole dashboard on the clipboard, ready to paste into a chat or a slide.
 - **Export:** results as Excel, CSV or JSON.
-- **Collection:** folders, stars, search and a trash you can restore from.
+- **Library:** folders, stars, search and a trash you can restore from.
 - **Light and dark themes,** with chart colors that color-blind readers can tell apart.
 
 ## Supported data
@@ -157,7 +157,7 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 | Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file |
 | Folders of these files | Up to 2,000 files at a time, with or without subfolders |
 
-Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. To remember a file's location, choose it with the **Choose file** button. A file that you drag in doesn't say where it is, so Tilik asks once, the first time you update it. On Linux, the window for choosing files needs `zenity` or `kdialog`. Copies of questions are kept there too, up to 5 million rows each.
+Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. To remember a file's location, choose it with the **Choose file** button. A file that you drag in doesn't say where it is, so Tilik asks once, the first time you update it. On Linux, the window for choosing files needs `zenity` or `kdialog`. Copies of peeks are kept there too, up to 5 million rows each.
 
 ## Privacy and security
 
@@ -166,11 +166,11 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
 - **No login.** Anyone who can use your computer account can open Tilik.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.
-- **Copies are kept on this computer.** Tilik copies a question only when you ask for it. The copy stays in `my-files.duckdb`, which is not encrypted, until you delete it, permanently delete the question, or remove its data source.
+- **Copies are kept on this computer.** Tilik copies a peek only when you ask for it. The copy stays in `my-files.duckdb`, which is not encrypted, until you delete it, permanently delete the peek, or remove its data source.
 - **A sent file holds only what it shows.** A PowerPoint or PDF file carries the numbers on its slides, not the rows behind them. Pictures and fonts that you add to slides are copied into the data folder.
 - **Passwords are not encrypted.** Database passwords are saved as plain text in the data folder. Protect that folder like any other secret.
 
-Your questions, dashboards, slides and uploads are stored here. To make a backup, close Tilik and copy the folder.
+Your peeks, dashboards, slides and uploads are stored here. To make a backup, close Tilik and copy the folder.
 
 | System | Data folder |
 | --- | --- |
@@ -227,7 +227,7 @@ cargo test --manifest-path native/Cargo.toml
 | Folder | Contents |
 | --- | --- |
 | `src/` | The engine: web API (axum), import, export and storage |
-| `src/query/` | Turns questions and formulas into SQL |
+| `src/query/` | Turns peeks and formulas into SQL |
 | `src/drivers/` | PostgreSQL, MySQL, Oracle, SQLite and DuckDB connections |
 | `src/slides/` | Writes slides to PowerPoint and PDF, and reads PowerPoint templates |
 | `src/window/` | Opens the app window on Windows, macOS and Linux |

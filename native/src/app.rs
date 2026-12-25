@@ -141,14 +141,14 @@ impl Shell {
             Page::Board(id, _) => named("board", *id),
             Page::Ask(d) => match d.borrow()["id"].as_i64() {
                 Some(id) => named("card", id),
-                None => Some("New question".into()),
+                None => Some("New peek".into()),
             },
             Page::Folder(Some(id)) => named("folder", *id),
             Page::NewBoard => Some("New dashboard".into()),
             Page::Slides(id) => named("deck", *id),
             Page::NewSlides(_) => Some("New slides".into()),
             Page::Template(_) => Some("Slide template".into()),
-            Page::Folder(None) => Some("Collection".into()),
+            Page::Folder(None) => Some("Library".into()),
             Page::Trash => Some("Trash".into()),
             Page::Settings => Some("Settings".into()),
             Page::Summary(_) => Some("Summary".into()),
@@ -341,12 +341,12 @@ fn bar(sh: Shell) -> View {
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
     let fresh = move |e: &PressEvent| {
-        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard)), item("layers", "Slides", move || sh.go(Page::NewSlides(None))), Row::Line, item("folderPlus", "Folder", move || sh.name_folder(None, None)), item("upload", "Upload file", move || crate::upload::pick(sh))]);
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Peek", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard)), item("layers", "Slides", move || sh.go(Page::NewSlides(None))), Row::Line, item("folderPlus", "Folder", move || sh.name_folder(None, None)), item("upload", "Upload file", move || crate::upload::pick(sh))]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
         .when(framed(), |v| v.child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1))))
         .child(row().mr(move || p(if slim() { 2.0 } else { 14.0 })).cursor_pointer().accessible(true).label("Tilik, go to home").on_press(move || sh.go(Page::Home)).child(logo()))
-        .child(row().gap(p(2.0)).child(link("home", "Home", Page::Home)).child(link("database", "Data", Page::Data)).child(link("folder", "Collection", Page::Folder(None))))
+        .child(row().gap(p(2.0)).child(link("home", "Home", Page::Home)).child(link("database", "Data", Page::Data)).child(link("folder", "Library", Page::Folder(None))))
         .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
             .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say(if apple() { "\u{2318}K" } else { "Ctrl K" }, 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
