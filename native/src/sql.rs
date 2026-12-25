@@ -1,7 +1,8 @@
 //! Menulis SQL: penyunting, pewarnaan, saran saat mengetik, dan daftar tabel. Pasangannya di web: sql.js.
+use crate::app::Page;
 use crate::ask::Desk;
-use crate::data::{Source, Table};
-use crate::format::num;
+use crate::data::{Cited, Field, Item, Source, Table, post};
+use crate::format::{ago, num};
 use crate::look::*;
 use crate::over::select;
 use crate::query::{Book, mark};
@@ -10,7 +11,9 @@ use nsh_base::text_view::PartStyle;
 use nsh_base::editor::*;
 use nsh_core::element::{StyleRefinement, TouchClaim, set_tokens, tokens};
 use nsh_core::prelude::*;
+use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -186,6 +189,88 @@ fn holes(sql: &str) -> Vec<(u32, Range<u32>)> {
     out
 }
 
+// Pertanyaan tersimpan di dalam SQL: `{{#12-omzet-per-cabang}}`. Hanya nomornya yang dibaca, sisanya keterangan untuk pembaca.
+
+/// Huruf dan angkanya saja, dipotong di batas kata kalau kepanjangan.
+fn slug(name: &str, sep: char, most: usize) -> String {
+    let all = name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(&sep.to_string());
+    if all.chars().count() <= most {
+        return all;
+    }
+    let cut: String = all.chars().take(most + 1).collect();
+    cut.rfind(sep).map_or(cut.as_str(), |i| &cut[..i]).chars().take(most).collect()
+}
+fn hole(id: i64, name: &str) -> String {
+    let s = slug(name, '-', 48);
+    format!("{{{{#{id}{}{s}}}}}", if s.is_empty() { "" } else { "-" })
+}
+/// Nama pendek untuk ditulis setelah rujukannya. MySQL dan PostgreSQL lama mewajibkannya. all: kata yang sudah ada di SQL-nya.
+fn nick(id: i64, name: &str, engine: &str, all: &[Word]) -> String {
+    let mut s = slug(name, '_', 28);
+    let fine = s.starts_with(|c: char| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !fine || has(TAKEN, &s) || has("group groups lateral qualify returning row rows", &s) || ["current_", "session_", "system_", "local_", "utc_"].iter().any(|w| s.starts_with(w)) {
+        s = format!("q{id}");
+    }
+    let free = |s: &str| !all.iter().any(|w| w.text.eq_ignore_ascii_case(s));
+    let out = std::iter::once(s.clone()).chain((2..).map(|i| format!("{s}_{i}"))).find(|s| free(s)).unwrap_or_default();
+    format!("{}{out}", if engine == "oracle" { " " } else { " AS " })
+}
+/// Teks yang disisipkan untuk satu pertanyaan, tergantung apa yang sudah tertulis di depan dan di belakang kursornya.
+fn put_card(id: i64, name: &str, engine: &str, before: &str, after: &str) -> String {
+    let near = words(before);
+    if near.is_empty() && words(after).is_empty() {
+        return format!("SELECT *\nFROM {}{}", hole(id, name), nick(id, name, engine, &[]));
+    }
+    // Di dalam IN (...) dan sejenisnya, dan setelah AS, tidak boleh diberi nama lagi.
+    let last = near.iter().rev().find(|w| w.quoted || w.text != "(");
+    if last.is_some_and(|w| ["in", "as", "exists", "any", "all"].iter().any(|k| w.is(k))) {
+        return hole(id, name);
+    }
+    hole(id, name) + &nick(id, name, engine, &near.into_iter().chain(words(after)).collect::<Vec<_>>())
+}
+/// Pertanyaan yang bisa dipakai di database ini. Di "My files", pertanyaan dari database lain dibaca lewat salinannya.
+fn usable(all: &[Item], db: i64, files: bool, except: Option<i64>) -> Vec<&Item> {
+    let mut out: Vec<&Item> = all.iter().filter(|x| x.kind == "card" && x.trashed_at.is_none() && Some(x.id) != except && (x.source_id == Some(db) || files && x.copied_at.is_some())).collect();
+    out.sort_by_cached_key(|x| x.name.to_lowercase());
+    out
+}
+/// Pertanyaan yang dipakai, dibaca seperti tabel: menurut nomornya, dan menurut nama yang diberikan di dalam WITH.
+fn asked(all: &[Word], used: &[Cited]) -> Vec<Table> {
+    let table = |name: String, c: &Cited| Table { id: -c.id, name, fields: c.cols.iter().flatten().map(|k| Field { name: k.name.clone(), db_type: k.ty.clone(), ..Field::default() }).collect(), ..Table::default() };
+    let find = |w: &Word| used.iter().find(|c| w.quoted && w.text.strip_prefix('#').is_some_and(|n| n == c.id.to_string()));
+    let named = all.iter().enumerate().filter_map(|(i, w)| {
+        let c = find(w)?;
+        let mut before = all[..i].iter().rev().skip_while(|w| w.is("not") || w.is("materialized"));
+        before.next().filter(|w| w.is("as"))?;
+        Some(table(before.next().filter(|w| w.name())?.text.clone(), c))
+    });
+    used.iter().map(|c| table(format!("#{}", c.id), c)).chain(named).collect()
+}
+/// Rujukan pertanyaan yang sedang diketik di letak ini: awalnya, ujungnya, dan yang sudah tertulis setelah tanda #.
+fn typing(sql: &str, at: usize) -> Option<(usize, usize, &str)> {
+    let line = sql.get(..at)?.rsplit('\n').next()?;
+    let inside = &line[line.rfind("{{")? + 2..];
+    let typed = inside.trim_start().strip_prefix('#').filter(|t| !t.contains(['{', '}']))?;
+    // Kurung tutupnya bisa sudah ada, karena ikut ditulis penyuntingnya.
+    let end = sql[at..].find(['{', '}', '\n']).filter(|e| sql[at + e..].starts_with("}}")).map_or(at, |e| at + e + 2);
+    Some((at - inside.len() - 2, end, typed))
+}
+/// Pertanyaan yang cocok dengan rujukan yang sedang diketik. at: awal kata terakhirnya. Kata itu sendiri disaring penyuntingnya.
+fn suggest_cards(sql: &str, at: usize, cards: &[&Item], engine: &str) -> Option<(usize, usize, Vec<EditorCompletionItem>)> {
+    let (from, to, typed) = typing(sql, at)?;
+    let look = typed.to_lowercase();
+    let look: Vec<&str> = look.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let items = cards.iter().map(|c| (c, format!("{} {}", c.name, c.id))).filter(|(_, t)| {
+        let t = t.to_lowercase();
+        look.iter().all(|w| t.contains(w))
+    }).map(|(c, t)| {
+        let mut i = offer(&c.name, put_card(c.id, &c.name, engine, &sql[..from], &sql[to..]), &format!("#{}", c.id), 0);
+        i.filter_text = Some(t.into());
+        i
+    });
+    Some((from, to, items.collect()))
+}
+
 // Saran
 
 /// Satu kata atau tanda di dalam SQL. quoted: ditulis di dalam tanda kutip, jadi pasti sebuah nama.
@@ -202,7 +287,7 @@ impl Word {
         self.quoted || self.text.starts_with(|c: char| c.is_alphabetic() || c == '_') && !has(KEYS, &self.text)
     }
 }
-/// Semua kata, tanpa komentar dan isi teks.
+/// Semua kata, tanpa komentar dan isi teks. Pertanyaan yang disebut ditulis sebagai nomornya: `#12`.
 fn words(sql: &str) -> Vec<Word> {
     let (mut out, mut rest) = (Vec::new(), sql);
     while let Some(c) = rest.chars().next() {
@@ -212,7 +297,11 @@ fn words(sql: &str) -> Vec<Word> {
         } else if rest.starts_with("/*") {
             skip("*/", 2)
         } else if rest.starts_with("{{") {
-            skip("}}", 2)
+            let n = skip("}}", 2);
+            if let Some(t) = rest[2..n].trim_start().strip_prefix('#') {
+                out.push(Word { text: format!("#{}", &t[..t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len())]), quoted: true });
+            }
+            n
         } else if c == '\'' {
             skip("'", 1)
         } else if c == '"' || c == '`' {
@@ -234,7 +323,7 @@ fn words(sql: &str) -> Vec<Word> {
     out
 }
 /// Tabel yang disebut di dalam SQL, beserta nama pendek yang dipakai untuknya.
-fn cited<'a>(all: &[Word], tables: &'a [Table]) -> Vec<(String, &'a Table)> {
+fn cited<'a>(all: &[Word], tables: &[&'a Table]) -> Vec<(String, &'a Table)> {
     let mut out: Vec<(String, &Table)> = Vec::new();
     for (i, w) in all.iter().enumerate() {
         let from = all[..i].iter().rev().find(|w| w.text != "." && !w.name());
@@ -242,7 +331,7 @@ fn cited<'a>(all: &[Word], tables: &'a [Table]) -> Vec<(String, &'a Table)> {
             continue;
         }
         let home_ = (i > 1 && all[i - 1].text == ".").then(|| &all[i - 2].text);
-        let Some(t) = tables.iter().find(|t| t.name.eq_ignore_ascii_case(&w.text) && home_.is_none_or(|s| t.schema.as_ref().is_some_and(|h| h.eq_ignore_ascii_case(s)))) else { continue };
+        let Some(t) = tables.iter().copied().find(|t| t.name.eq_ignore_ascii_case(&w.text) && home_.is_none_or(|s| t.schema.as_ref().is_some_and(|h| h.eq_ignore_ascii_case(s)))) else { continue };
         let next = all.get(i + 1 + all.get(i + 1).is_some_and(|w| w.is("as")) as usize).filter(|w| w.name());
         out.push((next.map_or(t.name.clone(), |w| w.text.clone()), t));
     }
@@ -255,14 +344,15 @@ fn offer(label: &str, put: String, note: &str, rank: u8) -> EditorCompletionItem
     i.sort_text = Some(format!("{rank}{label}").into());
     i
 }
-/// Yang bisa ditulis di letak ini. at: awal kata yang sedang diketik.
-fn suggest(sql: &str, at: usize, b: &Book) -> Vec<EditorCompletionItem> {
+/// Yang bisa ditulis di letak ini. at: awal kata yang sedang diketik. cards: pertanyaan yang sedang dipakai.
+fn suggest(sql: &str, at: usize, b: &Book, cards: &[Cited]) -> Vec<EditorCompletionItem> {
     let before = sql.get(..at).unwrap_or(sql);
-    if before.split('\n').fold(Mode::Plain, |m, l| paint(l, m, &mut Paint::new())) != Mode::Plain {
+    if before.ends_with('#') || before.split('\n').fold(Mode::Plain, |m, l| paint(l, m, &mut Paint::new())) != Mode::Plain {
         return Vec::new();
     }
     let (e, all, near) = (b.source.engine.as_str(), words(sql), words(before));
-    let used = cited(&all, &b.tables);
+    let extra = asked(&all, cards);
+    let used = cited(&all, &extra.iter().chain(&b.tables).collect::<Vec<_>>());
     let fields = |t: &Table| t.fields.iter().map(|f| offer(&spoken(e, &f.name), quote(e, &f.name), &f.db_type, 0)).collect::<Vec<_>>();
     if let [.., owner, dot] = near.as_slice()
         && dot.is(".") && before.ends_with('.')
@@ -281,6 +371,7 @@ fn suggest(sql: &str, at: usize, b: &Book) -> Vec<EditorCompletionItem> {
         }
     }
     out.extend(used.iter().filter(|(n, t)| *n != t.name).map(|(n, t)| offer(n, n.clone(), &t.name, 1)));
+    out.extend(extra.iter().filter(|t| !t.name.starts_with('#')).map(|t| offer(&t.name, t.name.clone(), "", 1)));
     out.extend(b.tables.iter().take(2000).map(|t| offer(&spoken(e, &t.name), full(e, t), home(t).unwrap_or(""), 1)));
     out.extend([KEYS, FIXED, TYPES].iter().flat_map(|l| l.split(' ')).map(|k| offer(k, k.into(), "", 2)));
     out
@@ -360,11 +451,22 @@ pub fn pane(d: Desk) -> View {
             mark
         }).collect::<Vec<_>>()))
         .on_change(move |t: &SharedString| d.write(t.to_string()))
-        .completion(true).completion_trigger_characters(vec![SharedString::from(".")])
+        .completion(true).completion_trigger_characters(vec![SharedString::from("."), SharedString::from("#")])
         .on_completion_request(move |e: &EditorCompletionRequest| {
             let Some(api) = d.pen.api::<EditorApi>() else { return };
-            let t = api.value();
-            let items = d.book().map_or(Vec::new(), |b| suggest(&t, byte_at(&t, e.query_start), &b));
+            let (t, Some(b)) = (api.value(), untracked(|| d.book())) else { return api.present_completions(e.id, Vec::new(), None) };
+            let at = byte_at(&t, e.query_start);
+            let cards = mine(d, |all| suggest_cards(&t, at, all, &b.source.engine));
+            let items = match cards {
+                Some((from, to, mut items)) => {
+                    // Seluruh rujukannya diganti, termasuk yang sudah diketik setelah tanda #.
+                    let spot = |i: usize| api.offset_to_position(t[..i].encode_utf16().count() as u32);
+                    let range = EditorRange::new(spot(from), spot(to.max(byte_at(&t, e.offset))));
+                    items.iter_mut().for_each(|i| i.range = Some(range));
+                    items
+                }
+                None => suggest(&t, at, &b, &d.used.get_untracked()),
+            };
             api.present_completions(e.id, items, None);
         });
     view().flex_none().border_b(p(1.0)).border_b_color(LINE)
@@ -384,6 +486,99 @@ pub fn pane(d: Desk) -> View {
                     tall.set(to);
                 }))
             .child(view().absolute().right(p(3.0)).bottom(p(3.0)).pointer_events(PointerEvents::None).text_color(INK3).child(svg(nsh_core::element::ImageSrc::svg_markup(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-width="1"><path d="M0 8 8 0M4 8l4-4"/></svg>"#)).w(p(8.0)).h(p(8.0)))))
+}
+
+/// Kerjakan dengan daftar pertanyaan yang bisa dipakai di halaman ini.
+fn mine<T>(d: Desk, f: impl FnOnce(&[&Item]) -> T) -> T {
+    let (db, id) = (d.db(), d.card.with(|c| c.as_ref().and_then(|c| c.id)));
+    let files = d.sh.files() == Some(db);
+    d.sh.library.with(|l| f(&usable(l.as_deref().map_or(&[], Vec::as_slice), db, files, id)))
+}
+/// Sisipkan satu pertanyaan di tempat kursornya.
+fn put_in(d: Desk, id: i64, name: &str) {
+    let Some(api) = d.pen.api::<EditorApi>() else { return };
+    let t = api.value();
+    let spot = |at: EditorPosition| byte_at(&t, api.position_to_offset(at));
+    let (a, b) = api.selections().last().map_or((t.len(), t.len()), |s| (spot(s.anchor), spot(s.head)));
+    let engine = untracked(|| d.book()).map_or(String::new(), |b| b.source.engine.clone());
+    d.put_in(&put_card(id, name, &engine, &t[..a.min(b)], &t[a.max(b)..]));
+}
+/// Satu pertanyaan di panel: yang dipakai di SQL-nya, atau yang bisa disisipkan.
+#[derive(Clone, PartialEq)]
+struct Ref {
+    id: i64,
+    name: String,
+    copied: Option<String>,
+    gone: bool,
+}
+/// Daftar pertanyaan tersimpan yang bisa disisipkan ke SQL. Yang sedang dipakai ada di atas.
+pub fn questions(d: Desk) -> View {
+    let (q, open) = (signal(String::new()), signal(None::<i64>));
+    let (seen, me) = (signal(HashMap::<i64, Cited>::new()), Owner::current());
+    let look = computed(move || q.with(|q| q.trim().to_lowercase()));
+    let all = computed(move || mine(d, |l| l.iter().map(|x| Ref { id: x.id, name: x.name.clone(), copied: x.copied_at.clone(), gone: false }).collect::<Vec<_>>()));
+    // Pertanyaan lain yang belum punya salinan tidak tampil di sini, jadi caranya diberitahukan.
+    let more = computed(move || d.sh.files() == Some(d.db()) && d.sh.library.with(|l| l.iter().flat_map(|l| l.iter()).any(|x| x.kind == "card" && x.trashed_at.is_none() && x.source_id != Some(d.db()) && x.copied_at.is_none())));
+    let help = |t: &str| say(t.to_string(), 450, 13.0, 19.5).text_color(INK2);
+    let how = move || more.get().then(|| help("To use a question from another database here, open it and choose \u{201c}Keep a copy on this computer\u{201d} from its menu."));
+    let toggle = move |id: i64| {
+        let on = open.get_untracked() != Some(id);
+        open.set(on.then_some(id));
+        if !on || d.used.with_untracked(|u| u.iter().any(|c| c.id == id && c.cols.is_some())) {
+            return;
+        }
+        let ask = json!({ "ask": { "native": { "db": untracked(|| d.db()), "sql": format!("{{{{#{id}}}}}") } } });
+        d.work(async move {
+            let got = match post::<Value>("/api/check", ask).await {
+                Ok(v) => serde_json::from_value(v["cards"][0].clone()).unwrap_or_default(),
+                Err(e) => Cited { id, error: Some(e.message), ..Cited::default() },
+            };
+            if me.is_live() {
+                seen.update(|m| _ = m.insert(id, got));
+            }
+        });
+    };
+    let bad = |t: String| view().flex_row().items_start().gap(p(7.0)).px(p(10.0)).py(p(5.0)).text_color(WARN).child(view().pt(p(3.0)).child(icon("alert", 13.0))).child(say(t, 450, 13.0, 19.5).flex_1());
+    let one = move |c: &Ref, engine: &str| {
+        let id = c.id;
+        if c.gone {
+            return bad(format!("Question #{id} no longer exists."));
+        }
+        let (on, over, name, put) = (open.get() == Some(id), signal(false), c.name.clone(), c.name.clone());
+        let more = d.used.with(|u| u.iter().find(|u| u.id == id && (u.cols.is_some() || u.error.is_some())).cloned()).or_else(|| seen.with(|m| m.get(&id).cloned()));
+        view().child(row().on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false))
+            .child(row().flex_1().min_w(p(0.0)).min_h(p(30.0)).px(p(10.0)).py(p(4.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(move || toggle(id))
+                .child(icon(if on { "chevDown" } else { "chevRight" }, 13.0).text_color(INK3))
+                .child(view().flex_1().min_w(p(0.0)).child(say(name, 550, 13.0, 19.5)).when_some(c.copied.as_deref(), |v, at| v.child(say(format!("Copied {}", ago(at)), 450, 12.0, 18.0).text_color(INK3))))
+                .child(say(format!("#{id}"), 450, 12.0, 18.0).text_color(INK3).flex_none()))
+            .child(tool("Insert into the SQL", 26.0, icon("plus", 13.0)).opacity(move || if over.get() { 1.0f32 } else { 0.0 }).on_press(move || put_in(d, id, &put))))
+            .when(on, |v| v.child(view().pl(p(17.0)).pb(p(5.0)).children(more.as_ref().and_then(|m| m.error.clone()).map(bad))
+                .children(more.iter().flat_map(|m| m.cols.iter().flatten()).map(|k| {
+                    let put = quote(engine, &k.name);
+                    let tip = if k.label.is_empty() || k.label == k.name { "Click to insert".into() } else { format!("{}. Click to insert", k.label) };
+                    leaf(mark(k.semantic.as_deref(), &k.ty), &k.name, String::new(), move || d.put_in(&put)).tooltip(hint(&tip))
+                }).collect::<Vec<_>>())
+                .child(row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Open this question").on_press(move || d.sh.go(Page::card(id)))
+                    .child(icon("expand", 13.0).text_color(INK3)).child(say("Open this question", 450, 13.0, 19.5)))))
+    };
+    let title = |t: &str| say(t.to_string(), 650, 12.0, 18.0).text_color(INK2).px(p(10.0)).pt(p(8.0)).pb(p(4.0));
+    let none = computed(move || all.with(Vec::is_empty) && d.used.with(|u| u.is_empty()));
+    view().flex_1().min_h(p(0.0)).child(dynamic(move || if none.get() {
+        view().p(p(17.0)).gap(p(8.0)).child(help("No saved questions on this database yet.")).child(help("Save a question first. Its result can then be used here like a table.")).children(how())
+    } else {
+        view().flex_1().min_h(p(0.0))
+            .child(row().h(p(43.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(line(q, "Search saved questions", false)))
+            .child(scroll().flex_1().child(dynamic(move || {
+                let (w, engine) = (look.get(), d.book.with(|b| b.as_ref().map_or(String::new(), |b| b.source.engine.clone())));
+                let hit = |name: &str| name.to_lowercase().contains(&w);
+                let used = d.used.get();
+                let top: Vec<View> = used.iter().filter(|c| if c.gone { w.is_empty() } else { hit(&c.name) }).map(|c| one(&Ref { id: c.id, name: c.name.clone(), copied: c.copied_at.clone(), gone: c.gone }, &engine)).collect();
+                let rest: Vec<View> = all.with(|l| l.iter().filter(|c| hit(&c.name) && !used.iter().any(|u| u.id == c.id)).take(300).map(|c| one(c, &engine)).collect());
+                let (split, empty) = (!top.is_empty() && !rest.is_empty(), top.is_empty() && rest.is_empty());
+                view().p(p(5.0)).when(!top.is_empty(), |v| v.child(title("Used in this SQL")).children(top)).when(split, |v| v.child(title("Other questions"))).children(rest)
+                    .when(empty, |v| v.child(help("No matching questions.").p(p(12.0)))).children(how().map(|t| t.p(p(12.0))))
+            })))
+    }))
 }
 
 /// Daftar tabel dan kolom yang bisa diklik untuk disisipkan.
@@ -439,10 +634,10 @@ mod tests {
     fn book(engine: &str) -> Book {
         let f = |id: i64, name: &str| Field { id, name: name.into(), db_type: "VARCHAR".into(), ..Field::default() };
         let t = |id: i64, name: &str, schema: Option<&str>, fields: Vec<Field>| Table { id, name: name.into(), label: name.into(), schema: schema.map(String::from), fields, ..Table::default() };
-        Book::new(Schema { source: Source { engine: engine.into(), ..Source::default() }, tables: vec![t(1, "orders", Some("public"), vec![f(1, "city"), f(2, "Total Paid")]), t(2, "staff", Some("hr"), vec![f(3, "name")])] })
+        Book::new(Schema { source: Source { engine: engine.into(), ..Source::default() }, copies: Vec::new(), tables: vec![t(1, "orders", Some("public"), vec![f(1, "city"), f(2, "Total Paid")]), t(2, "staff", Some("hr"), vec![f(3, "name")])] })
     }
     fn labels(sql: &str, b: &Book) -> Vec<String> {
-        suggest(sql, sql.len(), b).iter().map(|i| i.label.to_string()).collect()
+        suggest(sql, sql.len(), b, &[]).iter().map(|i| i.label.to_string()).collect()
     }
 
     #[test]
@@ -482,8 +677,74 @@ mod tests {
         for quiet in ["SELECT 'fr", "-- fr", "SELECT {{na", "SELECT \"fr", "SELECT 1."] {
             assert_eq!(labels(quiet, &b), Vec::<String>::new(), "{quiet}");
         }
-        let put = |sql: &str| suggest(sql, sql.len(), &b).iter().filter_map(|i| i.insert_text.clone()).map(|t| t.to_string()).collect::<Vec<_>>();
+        let put = |sql: &str| suggest(sql, sql.len(), &b, &[]).iter().filter_map(|i| i.insert_text.clone()).map(|t| t.to_string()).collect::<Vec<_>>();
         assert_eq!(put("SELECT  FROM orders"), ["\"Total Paid\"", "hr.staff"]);
+    }
+
+    fn card(id: i64, name: &str) -> Item {
+        Item { kind: "card".into(), id, name: name.into(), source_id: Some(1), ..Item::default() }
+    }
+
+    #[test]
+    fn a_question_is_written_with_a_name_the_database_accepts() {
+        let put = |name: &str, before: &str, after: &str| put_card(12, name, "duckdb", before, after);
+        assert_eq!(put("Omzet per Cabang (2024)", "", " \n"), "SELECT *\nFROM {{#12-omzet-per-cabang-2024}} AS omzet_per_cabang_2024");
+        assert_eq!(put("Omzet", "SELECT * FROM omzet JOIN ", " ON 1 = 1"), "{{#12-omzet}} AS omzet_2");
+        assert_eq!(put("Omzet", "WITH a AS ", ""), "{{#12-omzet}}");
+        assert_eq!(put("Omzet", "SELECT * FROM x WHERE id IN (", ")"), "{{#12-omzet}}");
+        // Nama yang tidak boleh dipakai, atau bukan huruf biasa, diganti nomornya.
+        for (name, want) in [("Order", "{{#12-order}} AS q12"), ("2024 sales", "{{#12-2024-sales}} AS q12"), ("\u{58f2}\u{4e0a}", "{{#12-\u{58f2}\u{4e0a}}} AS q12"), ("!!", "{{#12}} AS q12"), ("Current user", "{{#12-current-user}} AS q12")] {
+            assert_eq!(put(name, "SELECT * FROM ", ""), want);
+        }
+        assert_eq!(put_card(12, "Omzet", "oracle", "SELECT * FROM ", ""), "{{#12-omzet}} omzet");
+        assert_eq!([slug("satu dua tiga empat lima", '_', 12), slug("abcdefgh", '_', 4)], ["satu_dua", "abcd"]);
+    }
+
+    #[test]
+    fn a_question_is_offered_after_its_mark() {
+        let (a, b) = (card(5, "Omzet per cabang"), card(12, "Biaya per cabang"));
+        let all = [&a, &b];
+        let get = |sql: &str, at: usize| suggest_cards(sql, at, &all, "duckdb").map(|(from, to, l)| (from, to, l.iter().map(|i| (i.label.to_string(), i.insert_text.clone().unwrap().to_string())).collect::<Vec<_>>()));
+        let sql = "SELECT * FROM {{#}} x";
+        let (from, to, items) = get(sql, 17).unwrap();
+        assert_eq!((&sql[from..to], items.len()), ("{{#}}", 2));
+        assert_eq!(items[0], ("Omzet per cabang".into(), "{{#5-omzet-per-cabang}} AS omzet_per_cabang".into()));
+        // Kata sebelumnya ikut menyaring, dan nomornya juga bisa dicari.
+        let sql = "SELECT * FROM {{ #cabang om";
+        assert_eq!(get(sql, 25).map(|x| (&sql[x.0..x.1], x.2.len())), Some(("{{ #cabang ", 2)));
+        assert_eq!(get("{{#omzet ", 9).map(|x| x.2.len()), Some(1));
+        assert_eq!(get("{{#12 ", 6).map(|x| x.2[0].0.clone()), Some("Biaya per cabang".into()));
+        for quiet in ["{{#5}} ", "{{name", "a # b", "{{#5\n"] {
+            assert!(get(quiet, quiet.len()).is_none(), "{quiet}");
+        }
+        assert!(suggest("SELECT a#", 9, &book("duckdb"), &[]).is_empty());
+    }
+
+    #[test]
+    fn columns_of_a_used_question_are_offered() {
+        let b = book("duckdb");
+        let col = |n: &str| crate::data::Col { name: n.into(), ty: "int".into(), ..Default::default() };
+        let used = [Cited { id: 12, cols: Some(vec![col("total"), col("Total Paid")]), ..Cited::default() }];
+        let get = |sql: &str, at: &str| suggest(sql, sql.find(at).unwrap() + at.len(), &b, &used).iter().map(|i| i.label.to_string()).collect::<Vec<_>>();
+        assert_eq!(get("SELECT o. FROM {{#12-omzet}} AS o", "o."), ["total", "Total Paid"]);
+        assert_eq!(get("WITH a AS MATERIALIZED {{ #12 }} SELECT a. FROM a", "SELECT a."), ["total", "Total Paid"]);
+        assert_eq!(get("WITH a AS {{#12}} SELECT z. FROM a z", "z."), ["total", "Total Paid"]);
+        let all = get("WITH a AS {{#12}} SELECT  FROM {{#12}}", "SELECT ");
+        assert_eq!(all[..3], ["total", "Total Paid", "a"]);
+        assert!(!all.iter().any(|l| l.starts_with('#')));
+    }
+
+    #[test]
+    fn only_questions_the_database_can_read_are_listed() {
+        let mut far = card(2, "Far");
+        far.source_id = Some(9);
+        let mut copied = card(3, "Copied");
+        (copied.source_id, copied.copied_at) = (Some(9), Some("2024-01-01 00:00:00".into()));
+        let mut gone = card(4, "Gone");
+        gone.trashed_at = Some("x".into());
+        let all = [card(1, "Mine"), far, copied, gone];
+        let ids = |files, except| usable(&all, 1, files, except).iter().map(|x| x.id).collect::<Vec<_>>();
+        assert_eq!((ids(false, None), ids(true, None), ids(true, Some(1))), (vec![1], vec![3, 1], vec![3]));
     }
 
     #[test]

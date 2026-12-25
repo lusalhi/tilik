@@ -1,5 +1,6 @@
 //! Dialog pertanyaan: simpan, riwayat versi, tambah ke dashboard, dan rincian satu baris. Pasangannya di web: dialogs.js.
 use crate::app::{Page, Shell};
+use crate::copies::WHY;
 use crate::data::{Card, Col, Fail, Res, get, post, put};
 use crate::folder::places;
 use crate::format::{Fmt, ago, num, show, when};
@@ -26,21 +27,24 @@ pub struct Meta {
     pub name: String,
     pub about: Option<String>,
     pub folder: Option<Option<i64>>,
+    /// Hasilnya disimpan sebagai salinan di komputer ini. Kosong: tidak ditawarkan.
+    pub keep: Option<bool>,
 }
 thread_local! { static LAST: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) }; }
-/// save dipanggil dengan nama, keterangan, dan foldernya. Dialognya ditutup oleh pemanggil setelah berhasil.
-pub fn save_form(sh: Shell, title: &'static str, m: Meta, save: impl Fn(Value) + 'static) {
+/// save dipanggil dengan nama, keterangan, dan foldernya, lalu pilihan salinannya kalau diubah. Dialognya ditutup oleh pemanggil setelah berhasil.
+pub fn save_form(sh: Shell, title: &'static str, m: Meta, save: impl Fn(Value, Option<bool>) + 'static) {
     let (m, save) = (Rc::new(m), Rc::new(save));
     sh.dialog(title, 460.0, move || {
         let (name, about) = (signal(m.name.clone()), signal(m.about.clone().unwrap_or_default()));
         let folder = signal(m.folder.unwrap_or_else(|| LAST.get()));
+        let (start, keep) = (m.keep.unwrap_or(false), signal(m.keep.unwrap_or(false)));
         let all = sh.library.get_untracked().unwrap_or_default();
         let save = save.clone();
         let go: Go = Rc::new(move || {
             let (n, a, f) = (name.get_untracked().trim().to_string(), about.get_untracked().trim().to_string(), folder.get_untracked());
             if !n.is_empty() {
                 LAST.set(f);
-                save(json!({ "name": n, "description": if a.is_empty() { Value::Null } else { a.into() }, "folder_id": f }));
+                save(json!({ "name": n, "description": if a.is_empty() { Value::Null } else { a.into() }, "folder_id": f }), Some(keep.get_untracked()).filter(|k| *k != start));
             }
         });
         let (enter, press) = (go.clone(), go);
@@ -48,7 +52,8 @@ pub fn save_form(sh: Shell, title: &'static str, m: Meta, save: impl Fn(Value) +
             .child(field("Name", typed(name, "", true, move || away(&enter))))
             .child(field("Description", view().px(p(11.0)).py(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS))
                 .child(input().multiline(true).min_h(p(63.0)).max_h(p(160.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).line_height(p(21.0)).text_color(INK).placeholder(format!("Optional. Describe this {} for later.", m.what)).placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).default_value(about.get_untracked()).on_change(move |t: &str| about.set(t.to_string())))))
-            .child(field("Folder", select(sh, "Folder", move || folder.get(), places(&all, None), move |v| folder.set(v))));
+            .child(field("Folder", select(sh, "Folder", move || folder.get(), places(&all, None), move |v| folder.set(v))))
+            .when(m.keep.is_some(), |v| v.child(view().child(check("Keep a copy on this computer", move || keep.get(), move |on| keep.set(on)).mx(p(-9.0))).child(say(WHY, 450, 12.5, 18.75).text_color(INK2).pl(p(24.0)))));
         (body, vec![button(Kind::Bare, "", "Cancel").on_press(move || sh.dialog.set(None)), wait(button(Kind::Main, "", "Save"), move || name.with(|n| !n.trim().is_empty())).on_press(move || away(&press))])
     });
 }

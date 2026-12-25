@@ -3,6 +3,7 @@ use crate::app::{Page, Shell, slim};
 use crate::ask::{book_of, db_of, old_bar};
 use crate::data::{Board, Card, Fail, Item, Picked, Res, Tile, asked, filled, get, last, post, put, run};
 use crate::edit::{gear, tabs, toolbar};
+use crate::files::aged;
 use crate::filter::load_values;
 use crate::format::{ago, count};
 use crate::grid::{GAP, COLS, NARROW, ROW, Spot, drag, nudge, place};
@@ -60,7 +61,7 @@ impl Cell {
     fn new(t: &Tile) -> Cell {
         Cell { k: t.k, tile: signal(Rc::new(t.clone())), state: signal_with(State { busy: t.card.is_some(), ..State::default() }, SignalEquals::Never), seen: Seen::new(), turn: signal(0), ran: Rc::default() }
     }
-    /// Hitung lagi kartu yang tadi gagal.
+    /// Hitung lagi kartu ini.
     pub fn again(&self, b: &Bench) {
         *self.ran.borrow_mut() = None;
         untracked(|| refresh(b.home, std::iter::once(self), b.tick.get(), &b.params.get(), &b.picked.get()));
@@ -319,7 +320,7 @@ impl Bench {
             return;
         }
         let (name, about) = self.now.with_untracked(|b| (b.name.clone(), b.description.clone()));
-        save_form(self.sh, "Save dashboard", Meta { what: "dashboard", name, about: about.filter(|_| !self.auto), folder: None }, move |m| me.send(m));
+        save_form(self.sh, "Save dashboard", Meta { what: "dashboard", name, about: about.filter(|_| !self.auto), folder: None, keep: None }, move |m, _| me.send(m));
     }
     /// Simpan. meta: nama, keterangan, dan folder yang baru.
     fn send(&self, meta: Value) {
@@ -527,6 +528,12 @@ fn show(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> View
         if b.every.get() > 0 {
             set_interval(Duration::from_secs(b.every.get() * 60), move || b.tick.update(|n| *n += 1));
         }
+    });
+    spawn(sh.read_origins());
+    // Yang di tab lain cukup ditandai, lalu dihitung saat tabnya dibuka.
+    sh.on_renewed(|_| true, move |r| for c in b.cells.get().iter().filter(|c| c.state.with(|s| s.chart.as_ref().is_some_and(|x| r.has(&x.res.copies)))) {
+        let at = b.tab.get();
+        if at.is_none() || c.tile.with(|t| t.tab == at) { c.again(&b) } else { *c.ran.borrow_mut() = None }
     });
     let related = computed(move || b.params.with(|p| p.iter().any(|p| !p["by"].is_null())));
     effect(move || if related.get() {
@@ -783,7 +790,7 @@ fn more(b: Bench, id: i64) -> Vec<Row> {
         item("pencil", "Edit details", move || {
             let s = b.saved.get_untracked();
             let folder = b.item().map_or(s.folder_id, |x| x.folder_id);
-            save_form(sh, "Name and description", Meta { what: "dashboard", name: s.name.clone(), about: s.description.clone(), folder: Some(folder) }, move |m| b.send(m));
+            save_form(sh, "Name and description", Meta { what: "dashboard", name: s.name.clone(), about: s.description.clone(), folder: Some(folder), keep: None }, move |m, _| b.send(m));
         }),
         item("copy", "Duplicate", move || {
             let mut copy = body(&b.saved.get_untracked());
@@ -918,6 +925,21 @@ fn told(v: &Value, numeric: bool) -> String {
         None => cond_text(v["op"].as_str().unwrap_or_default(), v["args"].as_array().map_or(&[], Vec::as_slice), numeric),
     }
 }
+/// Filter yang sedang dipakai, untuk ditulis di gambarnya supaya tidak menyesatkan. keep: filter mana saja yang ikut.
+fn chosen(b: Bench, keep: impl Fn(&Value) -> bool) -> String {
+    b.params.with_untracked(|all| b.picked.with_untracked(|m| all.iter().filter(|x| keep(x)).filter_map(|x| {
+        let v = m.get(x["id"].as_str()?).filter(|v| is_set(v))?;
+        Some(format!("{}: {}", x["name"].as_str().unwrap_or_default(), told(v, x["type"] == "number")))
+    }).collect::<Vec<_>>().join("  \u{b7}  ")))
+}
+/// Salin satu kartu, hanya dengan filter yang memang memengaruhinya.
+pub fn shoot_one(b: Bench, c: &Cell, title: String, room: (f64, f64)) {
+    let state = c.state.get_untracked();
+    let Some(chart) = state.chart.filter(|_| !state.busy) else { return shot::wait(b.sh, 1) };
+    let unit = c.tile.with_untracked(|t| b.params.with_untracked(|p| b.picked.with_untracked(|m| !asked(t, p, m).0["unit"].is_null())));
+    let note = chosen(b, |x| if x["type"] == "unit" { unit } else { !state.missed.iter().any(|n| x["name"] == n.as_str()) });
+    shot::copy(b.sh, shot::Words { title, note, page: false }, shot::lone(&chart, room, c.seen));
+}
 /// Salin tab yang terbuka sebagai gambar.
 fn shoot(b: Bench) {
     let (at, wide) = untracked(|| (b.tab.get(), broad()));
@@ -930,16 +952,13 @@ fn shoot(b: Bench) {
     let mut g = Sketch::default();
     for (c, (x, y, w, h)) in cells.iter().zip(spots) {
         let (tile, state) = (c.tile.get_untracked(), c.state.get_untracked());
-        g.place(shot::tile(&tile, state.chart.as_ref(), state.error.as_ref().map(|e| e.message.as_str()), (w, h), c.seen), x, y);
+        let late = state.at.as_ref().filter(|_| state.error.is_some()).map(|at| ("alert", ago(at), WARN));
+        let age = late.or_else(|| untracked(|| aged(b.sh, &state.chart.as_ref()?.res.copies)).map(|(sign, t)| (sign, t, INK2)));
+        g.place(shot::tile(&tile, state.chart.as_ref(), state.error.as_ref().map(|e| e.message.as_str()), &age, (w, h), c.seen), x, y);
     }
     let now = b.now.get_untracked();
     let tab = now.tabs.iter().find(|t| Some(&t.id) == at.as_ref()).map(|t| format!(" \u{b7} {}", t.text)).unwrap_or_default();
-    // Filter yang sedang dipakai ikut ditulis, supaya gambarnya tidak menyesatkan.
-    let note = b.params.with_untracked(|all| b.picked.with_untracked(|m| all.iter().filter_map(|x| {
-        let v = m.get(x["id"].as_str()?).filter(|v| is_set(v))?;
-        Some(format!("{}: {}", x["name"].as_str().unwrap_or_default(), told(v, x["type"] == "number")))
-    }).collect::<Vec<_>>().join("  \u{b7}  ")));
-    shot::copy(b.sh, shot::Words { title: format!("{}{tab}", now.name), note, page: true }, shot::Shot { sketch: g, w: wide, h: tall, foot: String::new() });
+    shot::copy(b.sh, shot::Words { title: format!("{}{tab}", now.name), note: chosen(b, |_| true), page: true }, shot::Shot { sketch: g, w: wide, h: tall, foot: String::new() });
 }
 /// Isian untuk satu saringan, dengan penyunting yang sesuai jenisnya. calm: tanpa bingkai.
 pub fn value_chip(b: Bench, x: &Value, (name, calm): (String, bool), now: Memo<Value>, save: Rc<dyn Fn(Value)>, clear: impl Fn() + 'static) -> View {

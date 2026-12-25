@@ -63,8 +63,38 @@ pub fn answer(c: &Rc<Chart>, (w, h): (f64, f64), seen: Seen) -> Shot {
     if matches!(kind, "table" | "pivot") { inside(c, w, h, seen, false) } else { inside(c, w - 36.0, h - 24.0, seen, false) }
 }
 
+/// Hasil satu kartu dashboard yang disalin sendirian. Judulnya sudah ditulis di atas gambarnya.
+pub fn lone(c: &Rc<Chart>, (w, h): (f64, f64), seen: Seen) -> Shot {
+    if is_kpi(&c.opts.kind) && !c.res.rows.is_empty() {
+        return answer(c, (w + 4.0, h - 6.0), seen);
+    }
+    let (w, h) = if flat(c) { (w - 2.0, h - 45.0) } else { (w - 32.0, h - 56.0) };
+    inside(c, w, h, seen, true)
+}
+/// Tabel memakai seluruh lebar kartunya.
+pub fn flat(c: &Chart) -> bool {
+    c.opts.kind == "table" || c.opts.kind == "pivot" && !c.res.rows.is_empty()
+}
+
+/// Umur data sebuah kartu: ikon, tulisan, dan warnanya.
+pub type Age = Option<(&'static str, String, AdaptiveColor)>;
+/// Tulis umurnya sampai ke tepi kanan x, atau ikonnya saja kalau sempit. mid: tengah barisnya. Hasilnya lebar yang terpakai.
+fn since(g: &mut Sketch, age: &Age, x: f64, mid: f64, tight: bool) -> f64 {
+    let Some((sign, text, ink)) = age else { return 0.0 };
+    let words = if tight { 0.0 } else { wide(text, 500, 12.0) };
+    if !tight {
+        g.text(text, x, base(mid - 9.0, 18.0, 12.0), 500, 12.0, *ink, Side::Right);
+    }
+    if !tight && *sign != "alert" {
+        return words + 12.0;
+    }
+    let gap = if tight { 0.0 } else { 4.0 };
+    g.mark(sign, x - words - gap - 14.0, mid - 7.0, 14.0, 2.0, *ink);
+    words + gap + 14.0 + 12.0
+}
+
 /// Satu kotak dashboard. fail: alasan hasilnya tidak ada.
-pub fn tile(t: &Tile, chart: Option<&Rc<Chart>>, fail: Option<&str>, (w, h): (f64, f64), seen: Seen) -> Sketch {
+pub fn tile(t: &Tile, chart: Option<&Rc<Chart>>, fail: Option<&str>, age: &Age, (w, h): (f64, f64), seen: Seen) -> Sketch {
     let mut g = Sketch::default();
     let words = t.opts["text"].as_str().unwrap_or_default();
     if t.kind == "heading" {
@@ -82,20 +112,20 @@ pub fn tile(t: &Tile, chart: Option<&Rc<Chart>>, fail: Option<&str>, (w, h): (f6
     let tiny = w <= 210.0;
     let say = |g: &mut Sketch, t: &str| g.text(&clip(t, w - 32.0, 600, 14.0), w / 2.0, h / 2.0 + 5.0, 600, 14.0, INK2, Side::Middle);
     if let Some(c) = chart.filter(|c| !card.trashed && is_kpi(&c.opts.kind) && !c.res.rows.is_empty()) {
-        figure(&mut g, c, title, (w - 32.0, h - 30.0), tiny);
+        figure(&mut g, c, title, age, (w - 32.0, h - 30.0), tiny);
         return g;
     }
     let body = chart.filter(|_| !card.trashed).map(|c| {
-        let flat = c.opts.kind == "table" || c.opts.kind == "pivot" && !c.res.rows.is_empty();
-        let at = if flat { (1.0, 44.0, w - 2.0, h - 45.0) } else { (16.0, 42.0, w - 32.0, h - 56.0) };
+        let at = if flat(c) { (1.0, 44.0, w - 2.0, h - 45.0) } else { (16.0, 42.0, w - 32.0, h - 56.0) };
         (inside(c, at.2, at.3, seen, true), at)
     });
     // Tabel di gambar tidak bisa digulir, jadi yang tidak ikut disebutkan di sebelah judulnya.
     let cut = body.as_ref().map_or("", |b| &b.0.foot);
-    let mut room = w - 27.0;
-    if !tiny && !cut.is_empty() && w - 48.0 - wide(cut, 450, 12.5) > wide(title, 650, 14.0).min(80.0) {
-        g.text(cut, w - 16.0, base(13.5, 21.0, 12.5), 450, 12.5, INK2, Side::Right);
-        room = w - 48.0 - wide(cut, 450, 12.5);
+    let end = w - 16.0 - if body.is_some() { since(&mut g, age, w - 16.0, 24.0, tiny) } else { 0.0 };
+    let mut room = end - 11.0;
+    if !tiny && !cut.is_empty() && end - 32.0 - wide(cut, 450, 12.5) > wide(title, 650, 14.0).min(80.0) {
+        g.text(cut, end, base(13.5, 21.0, 12.5), 450, 12.5, INK2, Side::Right);
+        room = end - 32.0 - wide(cut, 450, 12.5);
     }
     for (i, l) in heading(title, room, tiny).iter().enumerate() {
         let size = if tiny { 12.5 } else { 14.0 };
@@ -113,7 +143,7 @@ fn heading(t: &str, w: f64, tiny: bool) -> Vec<String> {
     if tiny { wrap(t, w, 2, 650, 12.5) } else { vec![clip(t, w, 650, 14.0)] }
 }
 /// Kartu satu angka: ikon, judul, garis kecil, lalu angkanya. Ukurannya sama dengan `figure` di tile.rs.
-fn figure(g: &mut Sketch, c: &Rc<Chart>, title: &str, (iw, ih): (f64, f64), tiny: bool) {
+fn figure(g: &mut Sketch, c: &Rc<Chart>, title: &str, age: &Age, (iw, ih): (f64, f64), tiny: bool) {
     let k = crate::kpi::draw(c, iw, ih, None);
     let (box_, gap) = (if k.low || tiny { 28.0 } else { 32.0 }, if tiny { 8.0 } else { 10.0 });
     let high = if k.low { 28.0 } else { 32.0 };
@@ -124,13 +154,17 @@ fn figure(g: &mut Sketch, c: &Rc<Chart>, title: &str, (iw, ih): (f64, f64), tiny
         at = box_ + gap;
     }
     let mut room = iw - at;
+    // Umurnya ditulis di antara judul dan garis kecilnya, jadi tempatnya dihitung dulu.
+    let tight = tiny || iw + 32.0 <= 380.0;
+    let old = since(&mut Sketch::default(), age, 0.0, 0.0, tight);
     if let Some(s) = k.spark.filter(|_| iw > 210.0) {
         // Garis kecilnya mengalah ke judul, dan ujung kanannya yang tetap tampil.
-        let w = (room - wide(title, 650, 14.0) - gap - 6.0).clamp(40.0, 93.0);
+        let w = (room - old - wide(title, 650, 14.0) - gap - 6.0).clamp(40.0, 93.0);
         g.inside(s, (16.0 + iw - w, 16.0, w, 32.0), (w - 93.0, 0.0));
         room -= w + gap;
     }
-    let lines = heading(title, room, tiny);
+    since(g, age, 16.0 + at + room, 16.0 + high / 2.0, tight);
+    let lines = heading(title, room - old, tiny);
     let (size, line) = if tiny { (12.5, 14.0) } else { (14.0, 22.0) };
     let top = 16.0 + (high - lines.len() as f64 * line) / 2.0;
     for (i, l) in lines.iter().enumerate() {
@@ -283,6 +317,26 @@ mod tests {
         // Yang sempit dilebarkan sampai judulnya muat.
         assert!(s.w > 100.0 + 44.0 && s.h == 22.0 + 22.0 + 2.0 + 18.0 + 12.0 + 50.0 + 26.0 + 22.0);
         assert_eq!(compose(&Words { title: "Revenue by month".into(), note: String::new(), page: true }, body).w, 156.0);
+    }
+
+    #[test]
+    fn the_age_of_the_data_is_part_of_the_picture() {
+        let draw = |age: &Age, tight| {
+            let mut g = Sketch::default();
+            let used = since(&mut g, age, 200.0, 24.0, tight);
+            assert!(balanced(&g));
+            (said(&g).join("|"), g.ops.len(), used)
+        };
+        assert_eq!(draw(&None, false), (String::new(), 0, 0.0));
+        let copy = Some(("copy", "3 days ago".to_string(), INK2));
+        let (words, ops, used) = draw(&copy, false);
+        assert_eq!((words.as_str(), ops), ("3 days ago", 1));
+        assert!(used > 12.0);
+        // Di tempat sempit cukup ikonnya, dan peringatan selalu memakai ikon.
+        let (words, ops, used) = draw(&copy, true);
+        assert!(words.is_empty() && ops > 2 && used == 26.0);
+        let (words, ops, _) = draw(&Some(("alert", "1 hour ago".into(), WARN)), false);
+        assert!(words == "1 hour ago" && ops > 3);
     }
 
     #[test]

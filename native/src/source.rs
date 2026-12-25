@@ -1,7 +1,8 @@
 //! Halaman data: daftar sumber, isi satu sumber, dan keterangan satu tabel.
 use crate::app::{Page, Shell};
 use crate::connect::{connect, engine, is_full};
-use crate::data::{Col, Fail, Field, Schema, Source, Table, del, get, post, put};
+use crate::copies::way;
+use crate::data::{Col, Copied, Fail, Field, Origin, Schema, Source, Table, del, get, post, put};
 use crate::folder::{broad, crumbs, list, sheet, title};
 use crate::format::{Fmt, ago, count, date, num, show};
 use crate::look::*;
@@ -57,7 +58,7 @@ fn landing(sh: Shell, inside: View) -> View {
         .on_file_drop(move |e: &FileDropEvent| {
             over.set(false);
             if let Some(f) = dropped(e) {
-                crate::upload::open(sh, Some(f));
+                crate::upload::open(sh, Some(f), None);
             }
         })
         .child(scroll().flex_1().child(inside))
@@ -95,8 +96,24 @@ fn search(q: Signal<String>, hold: &'static str) -> View {
     row().h(p(40.0)).px(p(13.0)).gap(p(9.0)).mb(p(12.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3).child(icon("search", 16.0)).child(line(q, hold, false))
 }
 
+/// Asal isi satu tabel di "My files", untuk ditulis di sebelah namanya.
+fn origin(t: &Table, c: Option<&Copied>, o: Option<&Origin>) -> String {
+    let own = t.description.clone().filter(|d| !d.is_empty());
+    if let Some(c) = c {
+        let news = if c.busy { ". Updating\u{2026}" } else if c.error.is_some() { ". The last update failed." } else { "" };
+        return format!("Copied from {} {}{news}", c.source.as_deref().unwrap_or("a question"), ago(c.at.as_deref().unwrap_or_default()));
+    }
+    match o {
+        // Keterangan yang dibuat Tilik waktu mengunggah sudah tercakup oleh asalnya.
+        Some(o) => told([own.filter(|d| !d.starts_with("From the file ") && !d.starts_with("Combined from the folder ")), Some(o.text())]) + &o.news().map_or(String::new(), |n| format!(". {n}")),
+        None => own.unwrap_or_else(|| if t.kind == "view" { "View".into() } else { String::new() }),
+    }
+}
+
 pub fn source(sh: Shell, id: i64) -> View {
     spawn(sh.watch_sources());
+    spawn(sh.read_copies());
+    spawn(sh.read_origins());
     let me = computed(move || sh.sources.with(|l| l.as_ref().map(|l| l.iter().find(|s| s.id == id).cloned())));
     let (q, hid) = (signal(String::new()), signal(false));
     let tables = signal(None::<Result<Rc<Vec<Table>>, Fail>>);
@@ -109,6 +126,7 @@ pub fn source(sh: Shell, id: i64) -> View {
         Some((status, ..)) if status != "syncing" => read(),
         _ => {}
     });
+    sh.on_renewed(|_| true, move |_| read());
     let sync = move || {
         spawn(async move {
             match post::<Value>(format!("/api/sources/{id}/sync"), json!({})).await {
@@ -130,7 +148,12 @@ pub fn source(sh: Shell, id: i64) -> View {
             }
             let n = get::<Vec<Used>>("/api/library").await.unwrap_or_default().iter().filter(|x| x.kind == "card" && x.source_id == Some(id)).count() as i64;
             let used = if n > 0 { format!("{} using this data will be deleted too. ", count(n, "question")) } else { String::new() };
-            let kept = if s.kind.ends_with("uploads") { "Uploaded tables will be removed from Tilik." } else { "The original database is not touched." };
+            let kept = if !s.kind.ends_with("uploads") { "The original database is not touched."
+            } else if untracked(|| sh.copies.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))) {
+                "Uploaded tables and copies of questions will be removed from Tilik."
+            } else {
+                "Uploaded tables will be removed from Tilik."
+            };
             sh.confirm(format!("Remove \"{}\"?", s.name), used + kept, "Remove", move || {
                 let name = s.name.clone();
                 spawn(async move {
@@ -153,11 +176,21 @@ pub fn source(sh: Shell, id: i64) -> View {
             tools.push(button(Kind::Soft, "upload", "Upload file").on_press(move || pick(sh)));
         }
         tools.push(button(Kind::Soft, "sql", "Write SQL").on_press(move || sh.go(Page::sql(Some(id)))));
-        tools.push(if s.status == "syncing" { button(Kind::Soft, "", "Reread tables").opacity(0.6).child(spinner(14.0)) } else { button(Kind::Soft, "refresh", "Reread tables").on_press(sync) });
+        let syncing = s.status == "syncing";
+        if s.kind != "uploads" {
+            tools.push(job(|i| button(Kind::Soft, i, "Reread tables"), "refresh", syncing, sync));
+        } else if sh.can_update() {
+            tools.push(job(|i| button(Kind::Soft, i, "Update all"), "refresh", sh.renewing.get(), move || if let Some(Ok(all)) = tables.get_untracked() {
+                sh.keep_on(sh.update_all(all));
+            }));
+        }
         let menu = s.clone();
         tools.push(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| {
             let (a, b) = (menu.clone(), menu.clone());
             let mut rows = Vec::new();
+            if menu.kind == "uploads" && !syncing {
+                rows.push(item("refresh", "Reread tables", sync));
+            }
             if menu.kind == "user" {
                 rows.push(item("pencil", "Edit connection", move || connect(sh, Some(a.clone()))));
             }
@@ -169,7 +202,10 @@ pub fn source(sh: Shell, id: i64) -> View {
     });
     let one = move |t: &Table| {
         let (id, db, over) = (t.id, t.db_id, signal(false));
-        let about = t.description.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| if t.kind == "view" { "View".into() } else { String::new() });
+        let mine = me.with(|m| matches!(m, Some(Some(s)) if s.kind == "uploads"));
+        let (copy, from) = if mine { (sh.copy_in(id), sh.origin_of(id)) } else { (None, None) };
+        let about = origin(t, copy.as_ref(), from.as_ref());
+        let name = t.label.clone();
         row().opacity(if t.hidden { 0.6f32 } else { 1.0 })
             .child(row().flex_1().min_w(p(0.0)).gap(p(10.0)).py(p(13.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(t.label.clone())
                 .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.go(browse(db, id)))
@@ -177,6 +213,7 @@ pub fn source(sh: Shell, id: i64) -> View {
                 .when_some(t.place().map(str::to_string), |v, s| v.child(say(s, 450, 12.5, 18.75).font_family(MONO).flex_none()))
                 .child(say(about, 450, 13.0, 19.5).text_color(INK2).truncate().flex_shrink(1.0)))
             .when_some(t.row_count, |v, n| v.child(say(count(n, "row"), 450, 13.0, 19.5).text_color(INK2).whitespace_nowrap().flex_none()))
+            .when_some(from.filter(|o| o.state.as_deref() == Some("changed") && !o.many && !sh.renewing.get()), move |v, o| v.child(job(|i| small(i, "Update"), "refresh", o.busy, move || sh.keep_on(sh.update_file(id, name.clone(), false)))))
             .child(small("sparkles", "Summarize").on_press(move || sh.go(Page::Summary(id))))
             .child(tool("Edit columns and descriptions", 28.0, icon("sliders", 15.0)).on_press(move || sh.go(Page::Table(id))))
     };
@@ -264,11 +301,61 @@ pub fn table(sh: Shell, id: i64) -> View {
         });
     };
     read();
+    spawn(sh.read_copies());
+    spawn(sh.read_origins());
+    sh.on_renewed(move |r| r.tables.contains(&id) || sh.copy_in(id).is_some_and(|c| r.cards.contains(&c.card)), move |_| read());
     view().flex_1().child(scroll().flex_1().child(sheet().child(dynamic(move || match got.get() {
         None => loading(),
         Some(Err(e)) => problem(&e, Some(Box::new(read))),
         Some(Ok(d)) => detail(sh, &d, around),
     }))))
+}
+/// Tombol di atas halaman satu tabel. mine: tabelnya ada di "My files".
+fn actions(sh: Shell, id: i64, db: i64, label: &str, mine: bool, copy: Option<Copied>, from: Option<Origin>) -> Vec<View> {
+    let mut tools = Vec::new();
+    let file = mine && copy.is_none() && from.as_ref().is_none_or(|o| !o.many);
+    let folder = from.as_ref().is_some_and(|o| o.folder);
+    if let Some(c) = &copy {
+        let (card, name) = (c.card, c.name.clone().unwrap_or_default());
+        tools.push(job(|i| button(Kind::Soft, i, "Update copy"), "refresh", c.busy, move || sh.keep_on(sh.keep_copy(card, name.clone()))));
+    }
+    if file {
+        let name = label.to_string();
+        tools.push(job(|i| button(Kind::Soft, i, if folder { "Update from folder" } else { "Update from file" }), "refresh", from.as_ref().is_some_and(|o| o.busy), move || sh.keep_on(sh.update_file(id, name.clone(), false))));
+    }
+    tools.push(button(Kind::Soft, "sparkles", "Automatic summary").on_press(move || sh.go(Page::Summary(id))));
+    tools.push(button(Kind::Main, "table", "View contents").on_press(move || sh.go(browse(db, id))));
+    if mine {
+        let label = label.to_string();
+        let gone = move || sh.go(Page::Source(db));
+        tools.push(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| {
+            let mut rows = Vec::new();
+            if let Some(o) = from.as_ref().filter(|o| file && o.path.is_some()) {
+                let name = label.clone();
+                rows.push(if o.busy {
+                    item("x", "Stop updating", move || sh.stop_file(id))
+                } else {
+                    item(if folder { "folder" } else { "sheet" }, format!("Choose another {}", o.what()), move || sh.keep_on(sh.update_file(id, name.clone(), true)))
+                });
+            }
+            let (label, copy) = (label.clone(), copy.clone());
+            rows.push(risky("trash", if copy.is_some() { "Delete copy" } else { "Delete table" }, move || {
+                if let Some(c) = copy.clone() {
+                    return sh.keep_on(async move { if sh.drop_copy(c.card, c.name.unwrap_or_default()).await { gone() } });
+                }
+                sh.confirm(format!("Delete table \"{label}\"?"), "This uploaded table and its contents will be deleted from this computer. Questions that use it will stop working.", "Delete table", move || {
+                    spawn(async move {
+                        match del(format!("/api/tables/{id}")).await {
+                            Ok(_) => gone(),
+                            Err(e) => sh.failed(&e),
+                        }
+                    });
+                });
+            }));
+            sh.menu_under(e, 34.0, 34.0, true, rows);
+        }));
+    }
+    tools
 }
 /// Kirim satu perubahan. Yang tampil sudah diganti lebih dulu, jadi yang gagal hanya diberitahukan.
 fn save(sh: Shell, path: String, patch: Value) {
@@ -282,25 +369,19 @@ fn save(sh: Shell, path: String, patch: Value) {
 fn detail(sh: Shell, d: &Detail, around: Signal<Rc<Vec<Table>>>) -> View {
     let (t, id, db) = (d.table.clone(), d.table.id, d.table.db_id);
     let (name, open, hidden) = (signal(t.label.clone()), signal(None::<i64>), signal(t.hidden));
-    let mut tools = vec![button(Kind::Soft, "sparkles", "Automatic summary").on_press(move || sh.go(Page::Summary(id))), button(Kind::Main, "table", "View contents").on_press(move || sh.go(browse(db, id)))];
-    if d.source.kind == "uploads" {
-        let label = t.label.clone();
-        let drop_it = move || sh.confirm(format!("Delete table \"{label}\"?"), "This uploaded table and its contents will be deleted from this computer. Questions that use it will stop working.", "Delete table", move || {
-            spawn(async move {
-                match del(format!("/api/tables/{id}")).await {
-                    Ok(_) => sh.go(Page::Source(db)),
-                    Err(e) => sh.failed(&e),
-                }
-            });
-        });
-        tools.push(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, vec![risky("trash", "Delete table", drop_it.clone())])));
-    }
     let full = t.place().map(|s| format!("{s}.")).unwrap_or_default() + &t.name;
     let about = told([t.row_count.map(|n| count(n, "row")), Some(count(t.fields.len() as i64, "column"))]);
-    let head = view().flex_row().items_start().gap(p(8.0)).mb(p(20.0))
-        .child(view().flex_1().min_w(p(0.0)).child(say(move || SharedString::from(name.get()), 700, 23.0, 28.75).letter_spacing(p(-0.46)))
-            .child(row().mt(p(3.0)).gap(p(4.0)).text_color(INK2).child(say(full, 450, 13.0, 21.0).font_family(MONO).truncate()).child(say(format!("\u{b7} {about}"), 450, 14.0, 21.0).whitespace_nowrap())))
-        .children(tools);
+    let (mine, label) = (d.source.kind == "uploads", t.label.clone());
+    let head = dynamic(move || {
+        let (copy, from) = if mine { (sh.copy_in(id), sh.origin_of(id)) } else { (None, None) };
+        view().flex_row().items_start().gap(p(8.0)).mb(p(20.0))
+            .child(view().flex_1().min_w(p(0.0)).child(say(move || SharedString::from(name.get()), 700, 23.0, 28.75).letter_spacing(p(-0.46)))
+                .child(row().mt(p(3.0)).gap(p(4.0)).text_color(INK2).child(say(full.clone(), 450, 13.0, 21.0).font_family(MONO).truncate()).child(say(format!("\u{b7} {about}"), 450, 14.0, 21.0).whitespace_nowrap()))
+                .when_some(copy.clone(), |v, c| v.child(row().gap(p(4.0)).text_color(INK2).child(say("Copy of", 450, 14.0, 21.0)).child(way(sh, c.name.unwrap_or_default(), Page::card(c.card)))
+                    .child(say(format!("{}, updated {}", c.source.map_or(String::new(), |s| format!("from {s}")), ago(c.at.as_deref().unwrap_or_default())).trim_start_matches(", ").to_string(), 450, 14.0, 21.0).truncate())))
+                .when_some(from.as_ref(), |v, o| v.child(view().when_some(o.path.clone(), |v, at| v.tooltip(hint(&at))).child(say(o.line(), 450, 14.0, 21.0).text_color(INK2)))))
+            .children(actions(sh, id, db, &label, mine, copy, from))
+    });
     let at = move || format!("/api/tables/{id}");
     let meta = view().flex_row().items_end().gap(p(14.0)).p(p(16.0)).bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0))
         .child(late("Display name", &t.label, "", move |v| {
@@ -414,6 +495,17 @@ mod tests {
         assert_eq!(place(&src(json!({ "host": "db", "database": "shop", "user": "me" }))).as_deref(), Some("db/shop"));
         assert_eq!(place(&src(json!({ "host": "(DESCRIPTION=(ADDRESS=(Host = ora.local)(PORT=1521)))" }))).as_deref(), Some("ora.local"));
         assert_eq!(place(&Source { kind: "sample".into(), ..src(json!({ "path": "/x" })) }), None);
+    }
+
+    #[test]
+    fn a_table_in_my_files_says_where_its_contents_come_from() {
+        let t = |about: &str| Table { description: Some(about.into()), ..Table::default() };
+        let o = Origin { file: "a.csv".into(), at: Some("2999-01-01 00:00:00".into()), state: Some("changed".into()), ..Origin::default() };
+        assert_eq!(origin(&t("From the file a.csv"), None, Some(&o)), "From a.csv, read just now. The file has changed.");
+        assert_eq!(origin(&t("Goals"), None, Some(&Origin { state: None, ..o })), "Goals \u{b7} From a.csv, read just now");
+        let c = Copied { source: Some("Shop".into()), at: Some("2999-01-01 00:00:00".into()), error: Some("No".into()), ..Copied::default() };
+        assert_eq!(origin(&t("x"), Some(&c), None), "Copied from Shop just now. The last update failed.");
+        assert_eq!(origin(&Table { kind: "view".into(), ..Table::default() }, None, None), "View");
     }
 
     #[test]

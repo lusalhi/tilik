@@ -2,7 +2,8 @@
 use crate::ask::{Draft, ask};
 use crate::board::{board, new_board};
 use crate::Order;
-use crate::data::{Boot, Fail, Item, Picked, Source, get, put};
+use crate::copies::Renewed;
+use crate::data::{Boot, Copied, Fail, Item, Origin, Picked, Source, get, put};
 use crate::find::finder;
 use crate::format::set_prefs;
 use crate::home::home;
@@ -76,6 +77,12 @@ pub struct Shell {
     trail: Signal<(Trail, usize)>,
     pub library: Signal<Option<Rc<Vec<Item>>>>,
     pub sources: Signal<Option<Rc<Vec<Source>>>>,
+    /// Salinan pertanyaan dan asal berkas di "My files". Kosong sebelum pertama kali dibaca.
+    pub copies: Signal<Option<Rc<Vec<Copied>>>>,
+    pub origins: Signal<Option<Rc<Vec<Origin>>>>,
+    /// Yang isinya baru saja diganti, dan apakah semuanya sedang diperbarui sekaligus.
+    pub renewed: Signal<Rc<Renewed>>,
+    pub renewing: Signal<bool>,
     pub boot: Signal<Rc<Boot>>,
     pub hint: Signal<Option<Hint>>,
     pub full: Signal<bool>,
@@ -148,12 +155,12 @@ impl Shell {
         drop(open_url(crate::data::address(path)));
     }
     pub fn load_library(&self) {
-        let library = self.library;
-        spawn(async move {
-            if let Ok(all) = get::<Vec<Item>>("/api/library").await {
-                library.set(Some(Rc::new(all)));
-            }
-        });
+        spawn(self.read_library());
+    }
+    pub async fn read_library(self) {
+        if let Ok(all) = get::<Vec<Item>>("/api/library").await {
+            self.library.set(Some(Rc::new(all)));
+        }
     }
     pub fn starred(&self, kind: &str, id: i64) -> bool {
         self.library.with(|l| l.iter().flat_map(|l| l.iter()).any(|x| x.kind == kind && x.id == id && x.starred))
@@ -185,17 +192,19 @@ impl Shell {
             }
         });
     }
+    /// Baca daftar sumber data. Benar kalau masih ada yang tabelnya sedang dibaca.
+    pub async fn read_sources(self) -> Result<bool, Fail> {
+        let all = get::<Vec<Source>>("/api/sources").await?;
+        let busy = all.iter().any(|s| s.status == "syncing");
+        self.sources.set(Some(Rc::new(all)));
+        Ok(busy)
+    }
     /// Baca daftar sumber data, dan ulangi selama masih ada yang tabelnya sedang dibaca.
     pub async fn watch_sources(self) {
         loop {
-            match get::<Vec<Source>>("/api/sources").await {
-                Ok(all) => {
-                    let busy = all.iter().any(|s| s.status == "syncing");
-                    self.sources.set(Some(Rc::new(all)));
-                    if !busy {
-                        return;
-                    }
-                }
+            match self.read_sources().await {
+                Ok(false) => return,
+                Ok(true) => {}
                 Err(e) => return self.failed(&e),
             }
             _ = blocking(|| std::thread::sleep(std::time::Duration::from_millis(1200))).await;
@@ -344,8 +353,9 @@ fn obey(me: WindowRef) {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal_with((vec![(Page::Home, Rc::default())], 0), SignalEquals::Never), library: signal(None), sources: signal(None), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![(Page::Home, Rc::default())], 0), SignalEquals::Never), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     sh.start();
+    sh.watch_files();
     app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true)
         // Selama ada yang belum disimpan, tombol tutup bertanya dulu. Selain itu jendelanya langsung tertutup, walaupun sedang sibuk.
         .attributes(move || {

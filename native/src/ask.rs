@@ -2,9 +2,11 @@
 use crate::app::{Page, Shell, slim};
 use crate::shot;
 use crate::tile::{Hover, Seen, plotted, save};
-use crate::data::{Card, Col, Fail, Res, Schema, Wire, get, post, put, run_on};
+use crate::copies::own;
+use crate::data::{Card, Cited, Col, Fail, Res, Schema, Wire, get, post, put, run_on};
 use crate::display::display;
 use crate::drill::{pin, pinned, same_ref, ways};
+use crate::files::used_copies;
 use crate::filter::editor;
 use crate::folder::sheet;
 use crate::format::{Fmt, count, num, number, show, when as clock};
@@ -57,6 +59,8 @@ pub struct Desk {
     /// Ditulis dengan SQL.
     pub hand: Memo<bool>,
     pub pen: sql::Pen,
+    /// Pertanyaan tersimpan yang dipakai di dalam SQL-nya.
+    pub used: Signal<Rc<Vec<Cited>>>,
     /// Isi database asalnya.
     pub book: Signal<Option<Rc<Book>>>,
     pub groups: Memo<Rc<Vec<Group>>>,
@@ -135,10 +139,21 @@ impl Desk {
         let changed = computed(move || old.with(|o| o.is_some()) || card.with(|c| c.as_ref().is_none_or(|c| !same(c))));
         let wire = Rc::new(RefCell::new(Wire::default()));
         let d = Desk {
-            sh, ask, viz, vars, hand, pen: component_ref(), book, groups, card, old, changed,
+            sh, ask, viz, vars, hand, pen: component_ref(), used: signal(Rc::default()), book, groups, card, old, changed,
             past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
             wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
         };
+        spawn(sh.read_copies());
+        sh.on_renewed(move |r| d.res.with(|x| x.as_ref().is_some_and(|x| r.has(&x.copies))), move |_| d.run());
+        // Kolom tabel di "My files" bisa ikut berubah.
+        sh.on_renewed(move |_| sh.files() == Some(d.db()), move |_| {
+            let a = ask.get();
+            spawn(async move {
+                if let Ok(b) = book_of(None, &a).await && ask.with_untracked(|n| db_of(n) == db_of(&a)) {
+                    book.set(Some(b));
+                }
+            });
+        });
         // Yang menentukan isi database yang dibutuhkan, dan jenis kolom rumusnya.
         let part = move |keys: &'static [&'static str]| computed(move || ask.with(|a| (db_of(a), keys.iter().map(|k| a["query"][*k].clone()).collect::<Vec<_>>())));
         let (from, made) = (part(&["source", "joins"]), part(&["source", "joins", "custom"]));
@@ -400,9 +415,14 @@ impl Desk {
                 let (db, sql) = (db.clone(), sql.clone());
                 d.work(async move {
                     let Ok(got) = post::<Value>("/api/check", json!({ "ask": { "native": { "db": db, "sql": sql } } })).await else { return };
+                    // Jawaban untuk SQL yang sudah diubah lagi tidak dipakai.
+                    if !d.ask.with_untracked(|a| a["native"]["sql"] == sql && a["native"]["db"] == db) {
+                        return;
+                    }
+                    d.used.set(Rc::new(serde_json::from_value(got["cards"].clone()).unwrap_or_default()));
                     let names: Vec<&str> = list(&got, "vars").iter().filter_map(Value::as_str).collect();
                     let had = d.ask.with_untracked(|a| plain(&a["native"]["vars"]));
-                    if d.sql_is(&sql) && (had.as_object().is_none_or(|h| h.len() != names.len()) || names.iter().any(|n| had[*n].is_null())) {
+                    if had.as_object().is_none_or(|h| h.len() != names.len()) || names.iter().any(|n| had[*n].is_null()) {
                         let all: serde_json::Map<String, Value> = names.iter().map(|n| (n.to_string(), if had[*n].is_null() { json!({ "type": "text" }) } else { had[*n].clone() })).collect();
                         d.ask.update(|a| a["native"]["vars"] = all.into());
                     }
@@ -416,9 +436,6 @@ impl Desk {
                 d.run();
             }
         });
-    }
-    fn sql_is(&self, sql: &Value) -> bool {
-        self.ask.with_untracked(|a| a["native"]["sql"] == *sql)
     }
 
     // Menjalankan
@@ -548,17 +565,31 @@ impl Desk {
     fn save_new(&self) {
         let (d, card) = (*self, self.card.get_untracked());
         let name = card.as_ref().map_or_else(|| untracked(|| self.title()), |c| format!("{} (copy)", c.name));
-        save_form(self.sh, "Save question", Meta { what: "question", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id) }, move |m| {
+        let keep = (!self.local()).then_some(false);
+        save_form(self.sh, "Save question", Meta { what: "question", name, about: card.as_ref().and_then(|c| c.description.clone()), folder: card.map(|c| c.folder_id), keep }, move |m, keep| {
             d.work(async move {
                 match d.store(m, None).await {
-                    Ok(()) => d.sh.dialog.set(None),
+                    Ok(()) => {
+                        d.sh.dialog.set(None);
+                        d.keep(keep);
+                    }
                     Err(e) => d.sh.failed(&e),
                 }
             });
         });
     }
+    /// Pertanyaannya membaca "My files", jadi tidak perlu disalin ke sana.
+    fn local(&self) -> bool {
+        self.book.with_untracked(|b| b.as_ref().is_some_and(|b| b.source.kind == "uploads"))
+    }
+    /// Buat atau hapus salinan pertanyaan ini. None: biarkan seperti sekarang.
+    fn keep(&self, on: Option<bool>) {
+        let sh = self.sh;
+        let (Some(on), Some((id, name))) = (on, self.card.with_untracked(|c| c.as_ref().and_then(|c| Some((c.id?, c.name.clone()))))) else { return };
+        sh.keep_on(async move { if on { sh.keep_copy(id, name).await } else { _ = sh.drop_copy(id, name).await } });
+    }
     /// Ganti nama, keterangan, atau foldernya saja. Isi yang belum disimpan tidak ikut.
-    fn meta(&self, patch: Value) {
+    fn meta(&self, patch: Value, keep: Option<bool>) {
         let (d, Some(c)) = (*self, self.card.get_untracked()) else { return };
         let mut next = (*c).clone();
         let mut body = json!({ "name": c.name, "description": c.description, "folder_id": c.folder_id, "ask": c.ask, "viz": c.viz, "cols": c.cols.iter().map(Col::saved).collect::<Vec<_>>() });
@@ -572,6 +603,7 @@ impl Desk {
                     d.card.set(Some(Rc::new(next)));
                     d.sh.dialog.set(None);
                     d.sh.load_library();
+                    d.keep(keep);
                 }
                 Err(e) => d.sh.failed(&e),
             }
@@ -648,9 +680,12 @@ impl Desk {
     fn view_sql(&self) {
         let d = *self;
         self.work(async move {
-            match post::<Value>("/api/sql", json!({ "ask": d.ask.with_untracked(tidy), "vars": {} })).await {
+            match post::<Value>("/api/sql", json!({ "ask": d.ask.with_untracked(tidy), "vars": d.vars.get_untracked() })).await {
                 Ok(v) => {
                     let sql = v["sql"].as_str().unwrap_or_default().to_string();
+                    if d.hand.get_untracked() {
+                        return d.sh.sql("SQL that runs", sql);
+                    }
                     let mut viz = d.viz.get_untracked();
                     ["x", "y", "by"].iter().for_each(|k| unset(&mut viz, k));
                     let (to, saved) = (json!({ "ask": { "native": { "db": d.query()["db"], "sql": sql, "vars": {} } }, "viz": viz, "run": true }), d.card.with_untracked(|c| c.is_some()));
@@ -668,16 +703,25 @@ impl Desk {
         let d = *self;
         let (card, old, changed) = (self.card.get_untracked(), self.old.with_untracked(|o| o.is_some()), untracked(|| self.changed.get()));
         let mut rows = Vec::new();
+        // SQL yang ditulis sendiri baru berbeda dari yang dijalankan kalau memakai pertanyaan lain.
+        let sql = if !self.hand.get_untracked() { Some("View SQL") } else { self.used.with_untracked(|u| !u.is_empty()).then_some("View full SQL") }.map(|name| item("sql", name, move || d.view_sql()));
         if let Some(c) = card {
             let id = c.id.unwrap_or(0);
             let mine = crate::data::Item { kind: "card".into(), id, name: c.name.clone(), folder_id: c.folder_id, ..Default::default() };
             let (m, t) = (mine.clone(), mine);
             rows.extend([item("board", "Add to dashboard", move || d.to_board()), item("copy", "Save as new", move || d.save_new())]);
+            let (own, local) = (untracked(|| d.sh.copy_of(id)).is_some(), self.local());
             if !old {
                 let c = c.clone();
-                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "question", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id) }, move |m| d.meta(m))));
+                let keep = (own || !local).then_some(own);
+                rows.push(item("pencil", "Edit details", move || save_form(d.sh, "Name and description", Meta { what: "question", name: c.name.clone(), about: c.description.clone(), folder: Some(c.folder_id), keep }, move |m, keep| d.meta(m, keep))));
             }
-            rows.extend([item("folder", "Move", move || d.sh.move_to(&m)), item("history", "Version history", move || history(d.sh, "card", id, move |v| d.look_at(v)))]);
+            rows.push(item("folder", "Move", move || d.sh.move_to(&m)));
+            if !old && !local && !own {
+                let name = c.name.clone();
+                rows.push(item("copy", "Keep a copy on this computer", move || d.sh.keep_on(d.sh.offer_copy(id, name.clone()))));
+            }
+            rows.push(item("history", "Version history", move || history(d.sh, "card", id, move |v| d.look_at(v))));
             if changed && !old {
                 rows.push(item("restore", "Revert to saved", move || {
                     d.put_back(c.ask.clone(), plain(&c.viz));
@@ -685,15 +729,13 @@ impl Desk {
                     d.rerun();
                 }));
             }
-            if !self.hand.get_untracked() {
-                rows.push(item("sql", "View SQL", move || d.view_sql()));
-            }
+            rows.extend(sql);
             rows.extend([Row::Line, risky("trash", "Move to trash", move || d.sh.trash(&t, move || {
                 d.sh.guard.set(None);
                 d.sh.go(Page::Folder(None));
             }))]);
         } else {
-            rows.push(item("sql", "View SQL", move || d.view_sql()));
+            rows.extend(sql);
         }
         self.sh.menu_under(e, 34.0, 34.0, true, rows);
     }
@@ -993,16 +1035,20 @@ fn desk(d: Desk) -> View {
         d.run();
     });
     let frame = || view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).overflow_hidden();
-    let tab = signal(false);
+    let tab = signal(Side::Tables);
     let left = move || frame().w(p(318.0)).flex_none().child(dynamic(move || if d.hand.get() {
         let count = computed(move || d.vars_of().len());
         view().flex_1().min_h(p(0.0))
             .child(dynamic(move || {
                 let n = count.get();
-                let all = vec![(false, "Tables".to_string()), (true, if n > 0 { format!("Variables ({n})") } else { "Variables".into() })];
+                let all = vec![(Side::Tables, "Tables".to_string()), (Side::Questions, "Questions".into()), (Side::Vars, if n > 0 { format!("Variables ({n})") } else { "Variables".into() })];
                 view().px(p(12.0)).py(p(11.0)).flex_none().border_b(p(1.0)).border_b_color(LINE2).child(sides(tab, all))
             }))
-            .child(dynamic(move || if tab.get() { vars::panel(d) } else { sql::tree(d) }))
+            .child(dynamic(move || match tab.get() {
+                Side::Tables => sql::tree(d),
+                Side::Questions => sql::questions(d),
+                Side::Vars => vars::panel(d),
+            }))
     } else {
         view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))))
     }));
@@ -1024,10 +1070,16 @@ fn desk(d: Desk) -> View {
             .child(when(move || open() && narrow(), move || above(right()).right(p(0.0)))))
 }
 
-/// Dua bagian panel kiri halaman SQL.
-fn sides(now: Signal<bool>, all: Vec<(bool, String)>) -> View {
+/// Bagian panel kiri halaman SQL.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Tables,
+    Questions,
+    Vars,
+}
+fn sides(now: Signal<Side>, all: Vec<(Side, String)>) -> View {
     row().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label("Panel").children(all.into_iter().map(|(v, name)| {
-        row().h(p(28.0)).px(p(10.0)).rounded(p(6.0)).flex_1().justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(name.clone())
+        row().h(p(28.0)).px(p(8.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(name.clone())
             .bg(move || if now.get() == v { LIFT } else { fade(WASH, 0.0, 0.0) }).text_color(move || if now.get() == v { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || now.set(v)).child(say(name, 600, 12.5, 18.75).whitespace_nowrap())
     }))
 }
@@ -1040,7 +1092,7 @@ fn head(d: Desk, flip: impl Fn() + 'static) -> View {
                 let (card, old) = (d.card.get(), d.old.get());
                 match (card, old) {
                     (_, Some(o)) => big(o.name.clone()).into_element(),
-                    (Some(c), _) => rename(&c.name, move |t| d.meta(json!({ "name": t }))).into_element(),
+                    (Some(c), _) => rename(&c.name, move |t| d.meta(json!({ "name": t }), None)).into_element(),
                     _ => big(move || SharedString::from(d.title())).into_element(),
                 }
             }))
@@ -1089,6 +1141,14 @@ fn foot(d: Desk) -> View {
             wait(if on { b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).hover(|s| s.bg(ACTION2)) } else { b }, move || d.res.with(|r| r.is_some()))
         }))
         .child(view().flex_1())
+        .child(dynamic(move || {
+            // Pertanyaan yang punya salinan menyebut keadaan salinannya, yang lain umur data yang dibacanya.
+            if let Some(c) = d.card.with(|c| c.as_ref().filter(|_| d.old.with(|o| o.is_none())).and_then(|c| Some((c.id?, c.name.clone())))).and_then(|(id, name)| Some((d.sh.copy_of(id)?, name))) {
+                return Some(own(d.sh, &c.0, c.1, d.book.with(|b| b.as_ref().map_or(String::new(), |b| b.source.name.clone()))));
+            }
+            let r = d.res.get().filter(|r| !r.copies.is_empty() && d.fail.with(|f| f.is_none()))?;
+            Some(used_copies(d.sh, &r.copies))
+        }))
         .child(dynamic(move || {
             let r = d.res.get().filter(|_| d.fail.with(|f| f.is_none()))?;
             let rows = if r.truncated { format!("First {} rows", num(r.limit.unwrap_or(0) as f64, 0, 0)) } else { count(r.rows.len() as i64, "row") };

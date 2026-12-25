@@ -34,7 +34,8 @@ pub fn sources(sh: crate::app::Shell, db: Option<i64>, except: Option<i64>, tall
             sub: String::new(),
             items: s.tables.iter().filter(|t| !t.hidden).map(|t| {
                 let (go, from, id) = (go.clone(), s.source.id, t.id);
-                Entry { sub: t.place().unwrap_or_default().into(), more: t.name.clone(), hint: t.row_count.map_or(String::new(), |n| num(n as f64, 0, 0)), ..Entry::new("table", t.label.clone(), move || go(from, json!({ "table": id }))) }
+                let sub = if s.copies.iter().any(|c| c.table == Some(id)) { "Copy of a question".into() } else { t.place().unwrap_or_default() };
+                Entry { sub: sub.into(), more: t.name.clone(), hint: t.row_count.map_or(String::new(), |n| num(n as f64, 0, 0)), ..Entry::new("table", t.label.clone(), move || go(from, json!({ "table": id }))) }
             }).collect(),
         }).collect();
         let lib = sh.library.with_untracked(|l| l.clone()).unwrap_or_default();
@@ -408,7 +409,8 @@ fn old_having(d: Desk, i: usize) -> View {
 fn join_edit(d: Desk, at: Option<usize>) -> View {
     let q = d.query();
     let old = at.and_then(|i| list(&q, "joins").get(i).cloned());
-    let now = signal(old);
+    // Pasangan kolomnya ditebak dari namanya saja.
+    let (now, named) = (signal(old), signal(false));
     view().child(dynamic(move || {
         let q = q.clone();
         if now.with(|n| n.is_none()) {
@@ -424,15 +426,16 @@ fn join_edit(d: Desk, at: Option<usize>) -> View {
                     let base = source_name(&source, &b);
                     let used: Vec<String> = std::iter::once(source_name(&q["source"], &b)).chain(list(&q, "joins").iter().filter_map(|j| j["alias"].as_str()).map(String::from)).map(|s| s.to_lowercase()).collect();
                     let alias = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|a| !used.contains(&a.to_lowercase())).unwrap_or_default();
-                    let on = guess_on(&q, &b, &source);
+                    let (on, by_name) = guess_on(&q, &b, &source);
+                    named.set(by_name);
                     now.set(Some(json!({ "alias": alias, "source": source, "kind": "left", "on": on, "show": true })));
                 });
             }));
         }
-        join_form(d, at, &q, now)
+        join_form(d, at, &q, now, named)
     }))
 }
-fn join_form(d: Desk, at: Option<usize>, q: &Value, now: Signal<Option<Value>>) -> View {
+fn join_form(d: Desk, at: Option<usize>, q: &Value, now: Signal<Option<Value>>, named: Signal<bool>) -> View {
     let Some(b) = d.book() else { return view() };
     let j = now.with_untracked(|j| j.clone()).unwrap_or_default();
     let (alias, base) = (j["alias"].as_str().unwrap_or_default().to_string(), source_name(&q["source"], &b));
@@ -504,7 +507,7 @@ fn join_form(d: Desk, at: Option<usize>, q: &Value, now: Signal<Option<Value>>) 
                     l.push(json!({}));
                 }
                 put("on", on);
-            })))))
+            }))).when(named.get(), |v| v.child(say("Matched by name. Check before you save.", 450, 12.5, 18.75).text_color(INK2)))))
             .child(switch("Show its columns in the table", move || get("show") != false, move |v| put("show", v.into())))
             .child(row().gap(p(8.0)).when_some(at, |v, i| v.child(button(Kind::Bare, "trash", "Remove").on_press(move || {
                 d.sh.shut();

@@ -80,7 +80,7 @@ Pick a table, then filter, summarize and group it. Join tables, add formula colu
 
 The editor completes table and column names. Write `{{name}}` to add an input anyone can change, and wrap a part in `[[ ]]` to make it optional.
 
-Build on a question you already saved: pick it from the Questions tab, or type `{{#` and its name. It works like a table, follows the latest version of that question, and can be joined with other tables and questions of the same database. For questions from another database, see below. In the Windows window, the Questions tab and the suggestions are not there yet, but a reference you type yourself, such as `{{#12}}`, works.
+Build on a question you already saved: pick it from the Questions tab, or type `{{#` and its name. It works like a table, follows the latest version of that question, and can be joined with other tables and questions of the same database. For questions from another database, see below.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/sql-dark.png">
@@ -91,7 +91,7 @@ Build on a question you already saved: pick it from the Questions tab, or type `
 
 Tick **Keep a copy on this computer** when you save a question, and its result also becomes a table next to your uploaded files. You can then join rows from Oracle, PostgreSQL, MySQL, SQLite or DuckDB with an Excel sheet, or with each other, with or without SQL.
 
-You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it. If an update fails, the older copy stays in use. Nothing is ever written to the original database. The Windows window does not have these buttons yet. Until then, open Tilik with `--browser` to make and update copies.
+You decide when to update a copy. Every result that uses one shows how old it is, with a button to update it. If an update fails, the older copy stays in use. Nothing is ever written to the original database.
 
 ### Keep files up to date
 
@@ -99,7 +99,7 @@ Tilik remembers where a file came from. When the file changes, **Update from fil
 
 **Import from folder** combines the files that share the same columns into one table, and adds a column with the file name. Extra columns in some of the files are ignored. Add next month's file to the folder, update, and its rows are included. When several files share another layout, you can save those as a second table. Anything else is left out and listed with the reason.
 
-**Update all** on the "My files" page updates every file and folder whose location Tilik knows, and every copy. It names the tables that still need you to choose a file. Your own files are only ever read. This is not in the Windows window yet either, so use `--browser` for it.
+**Update all** on the "My files" page updates every file and folder whose location Tilik knows, and every copy. It names the tables that still need you to choose a file. Your own files are only ever read.
 
 ### And the rest
 

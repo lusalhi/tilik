@@ -4,7 +4,9 @@ use crate::look::*;
 use crate::ui::*;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 pub type Go = Rc<dyn Fn()>;
@@ -73,6 +75,28 @@ pub struct Toast {
     n: u64,
 }
 
+/// Tempat jawaban sebuah pertanyaan, dan siapa yang menunggunya.
+type Slot = Rc<RefCell<(Option<bool>, Option<Waker>)>>;
+/// Pemberi jawaban. Dialog yang hilang tanpa dijawab berarti tidak.
+struct Reply(Slot);
+impl Reply {
+    fn give(&self, yes: bool) {
+        let wake = {
+            let mut s = self.0.borrow_mut();
+            s.0.get_or_insert(yes);
+            s.1.take()
+        };
+        if let Some(w) = wake {
+            w.wake();
+        }
+    }
+}
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.give(false);
+    }
+}
+
 impl Shell {
     /// Menu di bawah tombol selebar `w` dan setinggi `h`. end: rata dengan tepi kanan tombolnya.
     pub fn menu_under(&self, e: &PressEvent, w: f64, h: f64, end: bool, rows: Vec<Row>) {
@@ -131,6 +155,37 @@ impl Shell {
             })])
         });
     }
+    /// Tanya, lalu tunggu jawabannya. Pertanyaan yang datang belakangan menunggu dialog yang sedang terbuka ditutup dulu.
+    pub async fn sure(self, title: impl Into<String>, (yes, no): (&'static str, &'static str), kind: Kind, body: impl Fn() -> View + 'static) -> bool {
+        while self.dialog.with_untracked(|d| d.is_some()) {
+            timer(Duration::from_millis(300)).await;
+        }
+        let slot = Slot::default();
+        let reply = Rc::new(Reply(slot.clone()));
+        self.dialog(title, 460.0, move || {
+            let give = {
+                let reply = reply.clone();
+                move |yes| {
+                    reply.give(yes);
+                    self.dialog.set(None);
+                }
+            };
+            let (enter, a, b, end) = (give.clone(), give.clone(), give, reply.clone());
+            on_key_with("enter", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| enter(true));
+            cleanup(move || end.give(false));
+            (body(), vec![button(Kind::Bare, "", no).on_press(move || a(false)), button(kind, "", yes).on_press(move || b(true))])
+        });
+        std::future::poll_fn(move |cx| {
+            let mut s = slot.borrow_mut();
+            match s.0 {
+                Some(yes) => Poll::Ready(yes),
+                None => {
+                    s.1 = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        }).await
+    }
     pub fn sql(&self, title: &'static str, text: String) {
         self.sql_with(title, text, None);
     }
@@ -161,7 +216,7 @@ impl Shell {
         }));
     }
     pub fn failed(&self, e: &crate::data::Fail) {
-        self.toast(e.detail.as_ref().map_or(e.message.clone(), |d| format!("{} {d}", e.message)), true, None);
+        self.toast(e.whole(), true, None);
     }
 }
 

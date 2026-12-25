@@ -1,15 +1,17 @@
 //! Isi satu kotak dashboard: judul bagian, catatan, atau kartu, dan gambar yang menanggapi tetikus.
 use crate::app::{Page, Shell};
 use crate::ask::paths;
-use crate::board::{Bench, Cell, roomy};
+use crate::board::{Bench, Cell, roomy, shoot_one};
 use crate::data::{Card, Tile, asked, post};
 use crate::drill::{fills, leap, merged};
 use crate::edit::title_panel;
+use crate::files::card_age;
 use crate::format::ago;
 use crate::look::*;
 use crate::model::{Chart, blocked, is_kpi};
 use crate::over::{Row, item};
 use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
+use crate::shot::flat;
 use crate::table::{pivot, table};
 use crate::ui::*;
 use nsh_core::element::input;
@@ -206,9 +208,9 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
     let (drills, groups) = (!edit && query.is_object(), !edit && (some("aggs") || some("groups")));
     let leaps = move || !edit && goal.with(Option::is_some);
     let menu: Rc<dyn Fn(&PressEvent, bool)> = {
-        let (card, open, go) = (card.clone(), open.clone(), go.clone());
+        let (card, open, go, own) = (card.clone(), open.clone(), go.clone(), c.clone());
         Rc::new(move |e, kpi| {
-            let mut rows = Vec::new();
+            let mut rows = state.with_untracked(|s| s.chart.as_ref().map_or(Vec::new(), |c| sh.age_menu(&c.res.copies)));
             if let (true, Some((_, name))) = (kpi, goal.get_untracked()) {
                 let go = go.clone();
                 rows.push(item("board", format!("Open \u{201c}{name}\u{201d}"), move || go(&Dot::default(), None)));
@@ -225,6 +227,10 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                         }
                     });
                 }));
+            }
+            if !card.trashed && state.with_untracked(|s| s.chart.is_some()) {
+                let c = own.clone();
+                rows.push(item("image", "Copy as image", move || shoot_one(b, &c, title.get_untracked(), size.get_untracked())));
             }
             rows.extend([Row::Line, Row::Title("Download all rows".into())]);
             for (format, name) in [("xlsx", "Excel (.xlsx)"), ("csv", "CSV")] {
@@ -277,9 +283,10 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                 let pen = tool("Title and click", 28.0, icon("pencil", 14.0)).element_ref(&me).on_press(move || title_panel(b, k, &me));
                 return line.child(grab(b, k, false, about(row().flex_1().min_w(p(0.0)).h(p(28.0)).gap(p(7.0)).child(name)))).child(row().flex_none().child(pen).child(tools(b, k)));
             }
+            let tight = tiny || kpi && size.with(|s| s.0 <= 380.0);
             about(line.child(name.cursor_pointer().hover(|s| s.text_color(LINK)).on_press(open)))
                 .when_some(to, |v, to| v.child(view().text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
-                .child(view().flex_grow(1.0)).children(aged(tiny || kpi && size.with(|s| s.0 <= 380.0)))
+                .child(view().flex_grow(1.0)).children(aged(tight).or_else(|| card_age(sh, &state.with(|s| s.chart.as_ref().map(|c| c.res.copies.clone()))?, tight)))
                 .child(view().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
         }
     };
@@ -295,7 +302,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
             let go = go.clone();
             return figure(c, (w, h), tiny, edit, hover, &bar, jumps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>));
         }
-        let flat = !card.trashed && s.chart.as_ref().is_some_and(|c| c.opts.kind == "table" || c.opts.kind == "pivot" && !c.res.rows.is_empty());
+        let flat = !card.trashed && s.chart.as_deref().is_some_and(flat);
         let body = match (&s.chart, &s.error) {
             _ if card.trashed => empty("", "This question is in the trash", ""),
             (None, Some(e)) => empty("", "This card could not be loaded", &e.message).p(p(10.0)),

@@ -469,25 +469,50 @@ pub fn group_for(c: &Pick) -> Value {
     }
     g
 }
-/// Tebak pasangan kolom penghubung dari relasi yang dikenal.
-pub fn guess_on(q: &Value, b: &Book, source: &Value) -> Value {
+/// Nama yang terlalu umum untuk dianggap berisi hal yang sama.
+const VAGUE: [&str; 18] = ["id", "no", "number", "nomor", "name", "nama", "title", "judul", "status", "type", "tipe", "jenis", "note", "notes", "catatan", "description", "deskripsi", "keterangan"];
+/// Angka hanya dicocokkan kalau berupa kode atau waktu. Jumlah dan harga yang namanya sama bukan penghubung.
+const CODE: [&str; 14] = ["id", "code", "kode", "no", "number", "nomor", "year", "tahun", "month", "bulan", "week", "minggu", "quarter", "day"];
+const APART: [&str; 9] = ["created_at", "updated_at", "long_text", "url", "image", "score", "quantity", "latitude", "longitude"];
+
+/// Pasangan kolom yang bernama dan berjenis sama di kedua sisi.
+fn same_names(q: &Value, b: &Book, source: &Value) -> Vec<Value> {
+    let key = |i: &Pick| i.label.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let code = |i: &Pick| {
+        let name = i.label.trim().to_lowercase();
+        ["kode ", "nomor ", "no "].iter().any(|w| name.starts_with(w)) || name.rsplit(|c: char| !c.is_alphabetic()).next().is_some_and(|w| CODE.contains(&w))
+    };
+    let fits = |i: &Pick| !VAGUE.contains(&key(i).as_str()) && !i.semantic.as_deref().is_some_and(|s| APART.contains(&s)) && (matches!(i.ty.as_str(), "text" | "date" | "datetime") || i.ty == "int" && code(i));
+    let right = columns_of(&json!({ "source": source }), b, &Types::new());
+    let left: Vec<Pick> = columns_of(q, b, &Types::new()).into_iter().filter(|g| !g.linked && !g.own).flat_map(|g| g.items).filter(fits).collect();
+    let pairs = right.first().into_iter().flat_map(|g| &g.items).filter(|r| fits(r)).filter_map(|r| {
+        let l = left.iter().find(|l| key(l) == key(r) && l.ty == r.ty)?;
+        Some((r.ty == "datetime", json!({ "left": l.r, "right": r.r })))
+    });
+    // Tanggal beserta jamnya jarang persis sama, jadi baru dipakai kalau tidak ada pasangan lain.
+    let (exact, best): (Vec<_>, Vec<_>) = pairs.partition(|p| p.0);
+    if best.is_empty() { exact } else { best }.into_iter().map(|p| p.1).collect()
+}
+/// Tebak pasangan kolom penghubung: dari relasi yang dikenal, atau dari nama kolomnya. Benar menandai yang kedua.
+pub fn guess_on(q: &Value, b: &Book, source: &Value) -> (Value, bool) {
     let from = std::iter::once((&q["source"], None)).chain(list(q, "joins").iter().map(|j| (&j["source"], j["alias"].as_str())));
-    let Some(t) = source["table"].as_i64().and_then(|t| b.table(t)) else { return json!([{}]) };
+    let t = source["table"].as_i64().and_then(|t| b.table(t));
     for (s, join) in from {
-        let Some(base) = s["table"].as_i64().and_then(|t| b.table(t)) else { continue };
+        let (Some(t), Some(base)) = (t, s["table"].as_i64().and_then(|t| b.table(t))) else { continue };
         let left = |id: i64| match join {
             Some(j) => json!({ "field": id, "join": j }),
             None => json!({ "field": id }),
         };
         let has = |t: &Table, id: Option<i64>| id.filter(|id| t.fields.iter().any(|f| f.id == *id));
         if let Some((f, to)) = base.fields.iter().find_map(|f| Some((f.id, has(t, f.fk_field)?))) {
-            return json!([{ "left": left(f), "right": { "field": to } }]);
+            return (json!([{ "left": left(f), "right": { "field": to } }]), false);
         }
         if let Some((f, to)) = t.fields.iter().find_map(|f| Some((f.id, has(base, f.fk_field)?))) {
-            return json!([{ "left": left(to), "right": { "field": f } }]);
+            return (json!([{ "left": left(to), "right": { "field": f } }]), false);
         }
     }
-    json!([{}])
+    let same = same_names(q, b, source);
+    if same.is_empty() { (json!([{}]), false) } else { (same.into(), true) }
 }
 
 #[cfg(test)]
@@ -506,11 +531,35 @@ mod tests {
     }
 
     #[test]
+    fn columns_of_the_same_name_are_matched_when_no_relation_is_known() {
+        let b = Book::new(serde_json::from_value(json!({ "source": { "id": 1, "engine": "duckdb" }, "tables": [
+            { "id": 1, "label": "Sales", "fields": [
+                { "id": 10, "label": "ID", "ty": "int" }, { "id": 11, "label": "Kode Cabang", "ty": "int" }, { "id": 12, "label": "Total", "ty": "int" }, { "id": 13, "label": "City", "ty": "text" },
+                { "id": 14, "label": "Paid at", "ty": "datetime" }, { "id": 15, "label": "Name", "ty": "text" }, { "id": 16, "label": "Month", "ty": "int" }, { "id": 17, "label": "Link", "ty": "text", "semantic": "url" }] },
+            { "id": 2, "label": "Goals", "fields": [
+                { "id": 20, "label": "id", "ty": "int" }, { "id": 21, "label": "kode cabang", "ty": "int" }, { "id": 22, "label": "total", "ty": "int" }, { "id": 23, "label": "city", "ty": "int" },
+                { "id": 24, "label": "paid_at", "ty": "datetime" }, { "id": 25, "label": "name", "ty": "text" }, { "id": 26, "label": "month", "ty": "int" }, { "id": 27, "label": "link", "ty": "text" }] },
+            { "id": 3, "label": "Visits", "fields": [{ "id": 34, "label": "Paid At", "ty": "datetime" }] }] })).unwrap());
+        let mut q = json!({ "db": 1, "source": { "table": 1 } });
+        let on = |q: &Value, t: i64| guess_on(q, &b, &json!({ "table": t }));
+        // Jumlah, nama yang terlalu umum, dan yang jenisnya berbeda tidak ikut dipasangkan.
+        assert_eq!(on(&q, 2), (json!([{ "left": { "field": 11 }, "right": { "field": 21 } }, { "left": { "field": 16 }, "right": { "field": 26 } }]), true));
+        // Waktu baru dipakai kalau tidak ada yang lain.
+        assert_eq!(on(&q, 3), (json!([{ "left": { "field": 14 }, "right": { "field": 34 } }]), true));
+        q["source"] = json!({ "table": 3 });
+        q["joins"] = json!([{ "alias": "Goals", "source": { "table": 2 }, "kind": "left", "on": [] }]);
+        assert_eq!(on(&q, 1).0[0], json!({ "left": { "field": 21, "join": "Goals" }, "right": { "field": 11 } }));
+        q["joins"] = json!([]);
+        q["source"] = json!({ "card": 9 });
+        assert_eq!(on(&q, 1), (json!([{}]), false));
+    }
+
+    #[test]
     fn related_tables_are_offered_until_they_are_joined() {
         let mut q = json!({ "db": 1, "source": { "table": 1 }, "custom": [{ "name": "Tax", "expr": "[Total]*0.1" }] });
         let seen = |q: &Value| cols(q).iter().map(|g| (g.title.clone(), g.items.len(), g.linked && !g.dup)).collect::<Vec<_>>();
         assert_eq!(seen(&q), [("Orders".into(), 4, false), ("Formula column".into(), 1, false), ("Branches".into(), 2, true)]);
-        q["joins"] = json!([{ "alias": "Shops", "source": { "table": 2 }, "kind": "left", "on": guess_on(&q, &book(), &json!({ "table": 2 })) }]);
+        q["joins"] = json!([{ "alias": "Shops", "source": { "table": 2 }, "kind": "left", "on": guess_on(&q, &book(), &json!({ "table": 2 })).0 }]);
         assert_eq!(q["joins"][0]["on"], json!([{ "left": { "field": 13 }, "right": { "field": 20 } }]));
         assert_eq!(seen(&q).iter().filter(|g| g.2).count(), 0);
         assert_eq!(ref_label(&json!({ "field": 21, "join": "Shops" }), &cols(&q)), "Shops \u{2192} City");

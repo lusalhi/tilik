@@ -107,7 +107,11 @@ pub fn button(kind: Kind, sign: &str, name: &'static str) -> View {
 }
 /// Tombol kecil di dalam daftar.
 pub fn small(sign: &str, name: &'static str) -> View {
-    press(name, 28.0).px(p(9.0)).gap(p(5.0)).border(p(1.0)).bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)).child(icon(sign, 14.0)).child(say(name, 600, 12.5, 18.75))
+    press(name, 28.0).px(p(9.0)).gap(p(5.0)).border(p(1.0)).bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)).when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).child(say(name, 600, 12.5, 18.75))
+}
+/// Tombol untuk pekerjaan yang butuh waktu. Selama berjalan ikonnya berputar dan tombolnya tidak menanggapi.
+pub fn job(make: impl Fn(&str) -> View, sign: &str, busy: bool, go: impl Fn() + 'static) -> View {
+    if busy { make("").opacity(0.6).child(spinner(13.0)) } else { make(sign).on_press(go) }
 }
 /// Kotak isian satu baris. Bingkainya sama dengan yang di web.
 pub fn typed(text: Signal<String>, hold: &'static str, first: bool, done: impl Fn() + 'static) -> View {

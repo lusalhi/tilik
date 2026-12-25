@@ -22,6 +22,10 @@ pub struct Fail {
     pub code: u16,
 }
 impl Fail {
+    /// Pesannya beserta rinciannya, untuk ditulis dalam satu kalimat.
+    pub fn whole(&self) -> String {
+        self.detail.as_ref().map_or(self.message.clone(), |d| format!("{} {d}", self.message))
+    }
     fn new(message: &str, detail: impl ToString) -> Fail {
         Fail { message: message.into(), detail: Some(detail.to_string()), code: 0 }
     }
@@ -112,9 +116,12 @@ pub async fn send(path: String, png: Vec<u8>) -> Result<Value, Fail> {
     });
     work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
-/// Jalankan kueri yang bisa dihentikan lewat sambungannya.
+/// Permintaan yang bisa dihentikan lewat sambungannya.
+pub async fn post_on<T: DeserializeOwned + Send + 'static>(wire: &Wire, path: impl Into<String>, body: Value) -> Result<T, Fail> {
+    call("POST", path.into(), Some(body), Some(wire.clone())).await
+}
 pub async fn run_on(wire: &Wire, body: Value) -> Result<Res, Fail> {
-    call("POST", "/api/run".into(), Some(body), Some(wire.clone())).await
+    post_on(wire, "/api/run", body).await
 }
 
 pub async fn put(path: impl Into<String>, body: Value) -> Result<Value, Fail> {
@@ -148,19 +155,38 @@ pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
     });
     work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
-/// Hasil baca sebuah berkas, sebelum disimpan sebagai tabel.
+/// Hasil baca sebuah berkas atau folder, sebelum disimpan sebagai tabel. Tanpa `token` berarti tidak ada yang dibaca.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Plan {
     pub token: String,
     pub file: String,
     pub sheets: Vec<Sheet>,
+    /// Isi folder ini digabungkan, dan berapa berkas lagi yang ada di subfoldernya.
+    pub folder: bool,
+    pub deep: bool,
+    pub files: i64,
+    pub below: i64,
+    /// Berkas dan lembar yang tidak ikut.
+    pub skipped: Vec<Left>,
+    pub aside: Vec<Left>,
+    /// Kenapa jendela pilih berkas milik sistem tidak bisa dibuka.
+    pub unable: Option<String>,
+}
+/// Yang tidak ikut dibaca, dan sebabnya.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Left {
+    pub file: String,
+    pub why: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Sheet {
     pub name: String,
     pub rows: i64,
+    /// Banyaknya berkas yang digabungkan ke lembar ini.
+    pub files: i64,
     pub cols: Vec<SheetCol>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -202,8 +228,9 @@ pub struct Item {
     pub description: Option<String>,
     pub shape: Option<String>,
     pub folder_id: Option<i64>,
-    /// Database asal sebuah pertanyaan.
+    /// Database asal sebuah pertanyaan, dan kapan terakhir disalin ke komputer ini.
     pub source_id: Option<i64>,
+    pub copied_at: Option<String>,
     pub updated_at: Option<String>,
     pub trashed_at: Option<String>,
     pub starred: bool,
@@ -263,6 +290,65 @@ pub struct Res {
     pub limit: Option<i64>,
     /// Lama kuerinya.
     pub ms: Option<f64>,
+    /// Salinan dan berkas yang dibacanya.
+    pub copies: Vec<Used>,
+}
+/// Salinan atau berkas yang dibaca sebuah hasil. `file` hanya terisi kalau asalnya berkas.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Used {
+    pub card: i64,
+    pub table: i64,
+    pub name: String,
+    pub source: Option<String>,
+    pub file: Option<String>,
+    pub many: bool,
+    pub at: Option<String>,
+}
+
+/// Pertanyaan tersimpan yang disebut di dalam SQL, beserta kolomnya atau alasan kenapa tidak bisa dipakai.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Cited {
+    pub id: i64,
+    pub name: String,
+    pub cols: Option<Vec<Col>>,
+    pub error: Option<String>,
+    pub gone: bool,
+    pub copied_at: Option<String>,
+}
+
+/// Salinan hasil sebuah pertanyaan, disimpan sebagai tabel di "My files".
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Copied {
+    pub card: i64,
+    pub name: Option<String>,
+    pub source: Option<String>,
+    pub table: Option<i64>,
+    pub at: Option<String>,
+    pub rows: Option<i64>,
+    pub error: Option<String>,
+    /// Pertanyaannya sudah diubah sejak disalin.
+    pub stale: bool,
+    pub busy: bool,
+}
+/// Berkas atau folder asal sebuah tabel di "My files".
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Origin {
+    pub table: i64,
+    pub name: String,
+    pub file: String,
+    pub path: Option<String>,
+    pub folder: bool,
+    pub files: i64,
+    /// Gabungan beberapa unggahan, jadi tidak bisa dibaca ulang dari satu berkas.
+    pub many: bool,
+    pub at: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+    pub busy: bool,
 }
 
 /// Masa yang jadi pembanding.
@@ -351,6 +437,7 @@ pub struct Source {
 pub struct Schema {
     pub source: Source,
     pub tables: Vec<Table>,
+    pub copies: Vec<Copied>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
