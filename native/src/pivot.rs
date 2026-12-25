@@ -294,15 +294,15 @@ fn chip_of(d: Desk, z: Zone, i: usize, k: usize, name: String) -> View {
         _ => crate::recipe::chip(d, name, 260.0, move || moved(group_edit(d, i)), move || d.cut("groups", i)),
     }
 }
-/// Pengganti menggeser untuk papan tombol dan layar sentuh.
-fn ways(q: &Value, lay: &Lay, z: Zone, k: usize) -> Vec<(&'static str, &'static str, Zone, usize)> {
+/// Pengganti menggeser untuk papan tombol dan layar sentuh. Yang tidak mengubah apa pun tidak ditawarkan.
+fn ways(q: &Value, lay: &Lay, z: Zone, k: usize, all: &[Group]) -> Vec<(&'static str, &'static str, Zone, usize)> {
     let n = if z == Zone::Vals { list(q, "aggs").len() } else { lay.at(z).len() };
     let near = [(k > 0).then(|| ("arrowUp", "Move earlier", z, k - 1)), (k + 1 < n).then_some(("arrowDown", "Move later", z, k + 2))];
     let far = [("rows", "Move to rows", Zone::Rows), ("columns", "Move to columns", Zone::Cols), ("sigma", "Move to values", Zone::Vals)];
-    near.into_iter().flatten().chain(far.into_iter().filter(|t| t.2 != z && takes(q, &Load::Piece(z, k), t.2)).map(|(sign, name, to)| (sign, name, to, usize::MAX))).collect()
+    near.into_iter().flatten().chain(far.into_iter().filter(|t| t.2 != z).map(|(sign, name, to)| (sign, name, to, usize::MAX))).filter(|w| put(q, lay, &Load::Piece(z, k), w.2, w.3, all).is_some()).collect()
 }
 fn moves(d: Desk, z: Zone, k: usize) -> Option<View> {
-    let l = ways(&d.query(), &d.lay(), z, k);
+    let l = ways(&d.query(), &d.lay(), z, k, &d.columns());
     (!l.is_empty()).then(|| view().p(p(5.0)).flex_none().border_t(p(1.0)).border_t_color(LINE2).children(l.into_iter().map(|(sign, name, to, at)| tap(sign, name, None, move || {
         d.sh.shut();
         d.place(&Load::Piece(z, k), to, at);
@@ -367,20 +367,26 @@ fn source(d: Desk, sign: &'static str, name: String, c: Option<Pick>, used: Memo
         .drag_value(DragValue::new(what)).drag_preview(ghost(sign, &name))
         .on_press(move || {
             // Untuk yang memakai papan tombol atau layar sentuh.
+            let (q, lay, all) = (d.query(), d.lay(), d.columns());
             let to = |z: Zone, sign: &str, name: &str| {
                 let l = l.clone();
-                item(sign, name, move || d.place(&l, z, usize::MAX))
+                put(&q, &lay, &l, z, usize::MAX, &all).map(|_| item(sign, name, move || d.place(&l, z, usize::MAX)))
             };
             let mut rows: Vec<Row> = Vec::new();
             if let Some(c) = c.clone() {
                 let at = by.clone();
-                rows.extend([to(Zone::Rows, "rows", "Add to rows"), to(Zone::Cols, "columns", "Add to columns"), to(Zone::Vals, "sigma", "Add to values"), Row::Line]);
+                rows.extend([to(Zone::Rows, "rows", "Add to rows"), to(Zone::Cols, "columns", "Add to columns"), to(Zone::Vals, "sigma", "Add to values")].into_iter().flatten());
+                if !rows.is_empty() {
+                    rows.push(Row::Line);
+                }
                 rows.push(item("filter", "Filter by this column", move || {
                     let c = c.clone();
                     d.sh.panel_by(&at, 320.0, move || filter_on(d, c.clone()));
                 }));
+            } else if let Some(i) = list(&q, "aggs").iter().position(|a| a["fn"] == "count" && !a["col"].is_object()) {
+                rows.push(item("x", "Remove from values", move || d.cut("aggs", i)));
             } else {
-                rows.push(to(Zone::Vals, "sigma", "Add to values"));
+                rows.extend(to(Zone::Vals, "sigma", "Add to values"));
             }
             d.sh.menu_by(&by, rows);
         })
@@ -429,13 +435,16 @@ mod tests {
     fn a_piece_can_be_moved_without_dragging() {
         let q = json!({ "groups": [{ "col": { "field": 1 } }, { "col": { "field": 2 } }, { "col": { "field": 5 } }], "aggs": [{ "fn": "count" }, { "fn": "sum", "col": { "field": 3 } }] });
         let lay = Lay::of(&q, &json!({ "across": 1 }), None);
-        let of = |z, k| ways(&q, &lay, z, k).into_iter().map(|w| (w.1, put(&q, &lay, &Load::Piece(z, k), w.2, w.3, &cols()).map(|(q, n)| (ids(&q), n)).unwrap())).collect::<Vec<_>>();
+        let of = |z, k| ways(&q, &lay, z, k, &cols()).into_iter().map(|w| (w.1, put(&q, &lay, &Load::Piece(z, k), w.2, w.3, &cols()).map(|(q, n)| (ids(&q), n)).unwrap())).collect::<Vec<_>>();
         assert_eq!(of(Zone::Rows, 0), [("Move later", (vec![2, 1, 5], 1)), ("Move to columns", (vec![2, 5, 1], 2)), ("Move to values", (vec![2, 5], 1))]);
         assert_eq!(of(Zone::Cols, 0), [("Move to rows", (vec![1, 2, 5], 0)), ("Move to values", (vec![1, 2], 0))]);
         // Banyaknya baris bukan kolom, jadi tetap di nilai.
-        assert_eq!(ways(&q, &lay, Zone::Vals, 0).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move later"]);
-        assert_eq!(ways(&q, &lay, Zone::Vals, 1).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move earlier", "Move to rows", "Move to columns"]);
-        assert!(ways(&q, &lay, Zone::Filters, 0).is_empty());
+        assert_eq!(ways(&q, &lay, Zone::Vals, 0, &cols()).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move later"]);
+        assert_eq!(ways(&q, &lay, Zone::Vals, 1, &cols()).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move earlier", "Move to rows", "Move to columns"]);
+        assert!(ways(&q, &lay, Zone::Filters, 0, &cols()).is_empty());
+        // Semua hitungan untuk kolom itu sudah ada, jadi tidak bisa jadi nilai lagi.
+        let q = json!({ "groups": [{ "col": { "field": 1 } }], "aggs": [{ "fn": "distinct", "col": { "field": 1 } }] });
+        assert_eq!(ways(&q, &Lay::of(&q, &json!({ "across": 0 }), None), Zone::Rows, 0, &cols()).iter().map(|w| w.1).collect::<Vec<_>>(), ["Move to columns"]);
     }
 
     #[test]
