@@ -1,4 +1,4 @@
-//! Penulisan rumus: saran kolom dan fungsi, dan pemeriksaan langsung oleh mesin. Pasangannya di web: formula.js.
+//! Penulisan rumus: saran kolom dan fungsi, dan pemeriksaan langsung oleh mesin.
 use crate::data::post;
 use crate::hunt::link;
 use crate::look::*;
@@ -149,7 +149,7 @@ impl Formula {
             seen.update(|s| s.busy = true);
             let probe = probe.clone();
             spawn(async move {
-                _ = blocking(|| std::thread::sleep(Duration::from_millis(260))).await;
+                timer(Duration::from_millis(260)).await;
                 if turn.get_untracked() != n {
                     return;
                 }
@@ -320,14 +320,5 @@ mod tests {
         assert_eq!(accept("[To] * 2", 3, 0, "[Total]"), ("[Total] * 2".into(), 7));
         assert_eq!(accept("\u{e9} + tod", 8, 5, "today()"), ("\u{e9} + today()".into(), 11));
         assert_eq!(byte_at("\u{e9}a\u{1f600}b", 4), 7);
-    }
-
-    #[test]
-    fn the_function_list_matches_the_web() {
-        let web = include_str!("../../web/app/formula.js");
-        let used = |f: &Fun| web.contains(&format!("[\"{}\", \"{}\", \"{}\"", f.0, f.1, f.2)) || web.contains(&format!("[\"{}\", '{}', \"{}\"", f.0, f.1, f.2));
-        assert!(ROWS.iter().chain(&AGGS).all(used));
-        let lists = web.split("/**").next().unwrap_or_default();
-        assert_eq!(lists.matches("[\"").count(), ROWS.len() + AGGS.len());
     }
 }

@@ -1,7 +1,7 @@
 //! Unggah dua langkah: baca berkasnya dulu, periksa kolomnya, baru simpan.
 use crate::app::{Page, Shell};
 use crate::copies::Renewed;
-use crate::data::{Fail, Plan, Schema, SheetCol, Table, Wire, del, get, post, post_on, upload};
+use crate::data::{Fail, Handed, Plan, Schema, SheetCol, Table, Wire, choose_file, del, dropped, get, post, post_on, upload};
 use crate::files::waiting;
 use crate::format::count;
 use crate::look::*;
@@ -12,40 +12,10 @@ use crate::ui::{check as check_box, *};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::rc::Rc;
 
-const TYPES: [&str; 8] = ["csv", "tsv", "txt", "xlsx", "xls", "xlsm", "xlsb", "ods"];
+pub const TYPES: [&str; 8] = ["csv", "tsv", "txt", "xlsx", "xls", "xlsm", "xlsb", "ods"];
 
-/// Berkas pertama yang dijatuhkan ke jendela.
-pub fn dropped(e: &FileDropEvent) -> Option<PathBuf> {
-    e.uris.first().and_then(|u| local(u))
-}
-/// Alamat `file:` menjadi letak berkas di komputer ini.
-fn local(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let (host, path) = rest.split_at(rest.find('/')?);
-    let raw = path.as_bytes();
-    let (mut out, mut i) = (Vec::with_capacity(raw.len()), 0);
-    while i < raw.len() {
-        let code = (raw[i] == b'%').then(|| path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
-        out.push(code.unwrap_or(raw[i]));
-        i += if code.is_some() { 3 } else { 1 };
-    }
-    let path = String::from_utf8(out).ok()?;
-    if !cfg!(windows) {
-        return Some(path.into());
-    }
-    Some(windows(host, &path).into())
-}
-/// `/C:/data` menjadi `C:/data`, dan nama komputer di jaringan menjadi `//komputer/...`.
-fn windows(host: &str, path: &str) -> String {
-    match path.as_bytes() {
-        _ if !host.is_empty() && host != "localhost" => format!("//{host}{path}"),
-        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => path[1..].into(),
-        _ => path.into(),
-    }
-}
 fn release(token: String) {
     if !token.is_empty() {
         Owner::detached().run(|| spawn(async move { _ = del(format!("/api/upload/{token}")).await }));
@@ -61,12 +31,12 @@ thread_local! {
 }
 /// Yang sedang dibaca: berkas yang sudah ada, atau pilihan di jendela sistem ("file" atau "folder").
 enum From {
-    Here(PathBuf),
+    Here(Handed),
     Pick(&'static str),
 }
 
 /// file: berkas yang langsung dibaca. into: tabel yang isinya akan diganti.
-pub fn open(sh: Shell, file: Option<PathBuf>, into: Option<i64>) {
+pub fn open(sh: Shell, file: Option<Handed>, into: Option<i64>) {
     let first = Rc::new(Cell::new(file));
     sh.dialog("Upload file", 520.0, move || {
         let (busy, bad, over, asked) = (signal(false), signal(None::<Fail>), signal(false), signal(None::<&'static str>));
@@ -129,7 +99,7 @@ pub fn open(sh: Shell, file: Option<PathBuf>, into: Option<i64>) {
         choose.set(Some(Rc::new(move || {
             let read = own.clone();
             spawn(async move {
-                match file_dialog().title("Choose a file").filter(FileFilter::new("Tables", TYPES)).open_file().await {
+                match choose_file().await {
                     Ok(Some(f)) => read(From::Here(f)),
                     Ok(None) => {}
                     Err(e) => bad.set(Some(Fail { message: "The file picker could not be opened. Drag the file here instead.".into(), detail: Some(e), code: 0 })),
@@ -410,16 +380,5 @@ mod tests {
         assert_eq!(gathered(&Plan { files: 2, skipped: left(2), ..Plan::default() }), ("2 files, but none can be read.".into(), Some("2 files left out.".into())));
         assert_eq!(gathered(&Plan { files: 3, sheets: sheet(3), aside: left(1), ..Plan::default() }), ("3 files combined into one table.".into(), Some("1 sheet left out.".into())));
         assert_eq!(gathered(&Plan { files: 3, sheets: sheet(2), skipped: left(1), aside: left(2), ..Plan::default() }).1.unwrap(), "1 file and 2 sheets left out.");
-    }
-
-    #[test]
-    fn a_dropped_file_address_becomes_a_path() {
-        if !cfg!(windows) {
-            assert_eq!(local("file:///home/me/toko%20kopi%20%C3%A9.csv"), Some("/home/me/toko kopi é.csv".into()));
-            assert_eq!(local("file:///a/100%.csv"), Some("/a/100%.csv".into()));
-        }
-        assert_eq!(local("https://example.com/a.csv"), None);
-        assert_eq!(windows("", "/C:/data/a.csv"), "C:/data/a.csv");
-        assert_eq!(windows("nas", "/share/a.csv"), "//nas/share/a.csv");
     }
 }

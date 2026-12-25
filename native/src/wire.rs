@@ -1,5 +1,4 @@
 //! Hubungan filter dashboard: ke kolom tiap kartu, ke filter lain, dan ke dashboard yang dibuka saat kartunya diklik.
-//! Pasangannya di web: guess di board.js, meet di model.js, dan jump.js.
 use crate::data::{Card, Col, Picked, Res, Tile, filled};
 use crate::drill::{day_of, same_ref};
 use crate::query::{Book, Pick, columns_of, list};

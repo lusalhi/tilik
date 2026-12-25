@@ -1,7 +1,6 @@
 //! Kerangka jendela: bilah atas, pilihan halaman, dan lapisan keterangan.
 use crate::ask::{Draft, ask};
 use crate::board::{board, new_board};
-use crate::Order;
 use crate::copies::Renewed;
 use crate::data::{Boot, Copied, Fail, Item, Origin, Picked, Source, get, put};
 use crate::find::finder;
@@ -11,19 +10,18 @@ use crate::settings::settings;
 use crate::source::{data, source, table};
 use crate::look::*;
 use crate::folder::{folder, trash};
-use crate::over::{Dialog, Menu, Panel, Toast, item, overlay, toasts};
+use crate::over::{Dialog, Menu, Panel, Row, Toast, item, overlay, toasts};
 use crate::ui::*;
-use crate::frame::{close, zoom};
+use crate::frame::{close, framed, obey, veil, zoom};
+use crate::route::{page_of, path_of};
 use crate::soft::*;
-use nsh_core::desktop::{WindowAttributes, WindowMode};
-use nsh_core::element::desktop::{WindowRef, current_window, window as app_window};
+use nsh_core::desktop::WindowAttributes;
+use nsh_core::element::desktop::{current_window, window as app_window};
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
@@ -66,16 +64,29 @@ impl Page {
 #[derive(Clone, Default)]
 pub struct Stay {
     pub picked: Option<Picked>,
+    /// Isi filter yang berbeda dari bawaannya. Null: dikosongkan.
+    pub odd: Picked,
     pub tab: Option<String>,
+    /// Tab yang terbuka, kalau bukan yang pertama.
+    pub turned: Option<String>,
     pub down: f64,
 }
-type Trail = Vec<(Page, Rc<RefCell<Stay>>)>;
+type Trail = Vec<Step>;
+/// Satu halaman di jejak, catatannya, dan nomornya. Nomor yang sama tidak pernah dipakai dua kali.
+type Step = (Page, Rc<RefCell<Stay>>, u64);
+fn step(page: Page, stay: Stay) -> Step {
+    thread_local! { static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    LAST.set(LAST.get() + 1);
+    (page, Rc::new(RefCell::new(stay)), LAST.get())
+}
 
 /// Keadaan yang dipakai semua halaman.
 #[derive(Clone, Copy)]
 pub struct Shell {
     /// Halaman yang pernah dibuka, dan yang sedang tampil.
     trail: Signal<(Trail, usize)>,
+    /// Naik setiap kali isi halaman yang ikut di alamatnya berubah.
+    moved: Signal<u32>,
     pub library: Signal<Option<Rc<Vec<Item>>>>,
     pub sources: Signal<Option<Rc<Vec<Source>>>>,
     /// Salinan pertanyaan dan asal berkas di "My files". Kosong sebelum pertama kali dibaca.
@@ -107,7 +118,54 @@ impl Shell {
     pub fn go(&self, to: Page) {
         self.leave(move |me| me.hop(to.clone()));
     }
-    fn leave(&self, then: impl Fn(Shell) + 'static) {
+    /// Catatan halaman yang terbuka berubah.
+    pub fn mark(&self) {
+        self.moved.update(|n| *n = n.wrapping_add(1));
+    }
+    /// Nomor halaman yang terbuka, urutannya di jejak, alamatnya, dan judulnya. Dibaca ulang setiap kali salah satunya berubah.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn place(&self) -> (u64, usize, String, String) {
+        self.moved.get();
+        let (page, stay, id, at) = self.trail.with(|(all, at)| (all[*at].0.clone(), all[*at].1.clone(), all[*at].2, *at));
+        let named = |kind: &str, id: i64| self.library.with(|l| l.iter().flat_map(|l| l.iter()).find(|x| x.kind == kind && x.id == id).map(|x| x.name.clone()));
+        let name = match &page {
+            Page::Home => None,
+            Page::Board(id, _) => named("board", *id),
+            Page::Ask(d) => match d.borrow()["id"].as_i64() {
+                Some(id) => named("card", id),
+                None => Some("New question".into()),
+            },
+            Page::Folder(Some(id)) => named("folder", *id),
+            Page::NewBoard => Some("New dashboard".into()),
+            Page::Folder(None) => Some("Collection".into()),
+            Page::Trash => Some("Trash".into()),
+            Page::Settings => Some("Settings".into()),
+            Page::Summary(_) => Some("Summary".into()),
+            Page::Data | Page::Source(_) | Page::Table(_) => Some("Data".into()),
+        };
+        let path = path_of(&page, &stay.borrow());
+        (id, at, path, name.map_or("Tilik".into(), |n| format!("{n} \u{b7} Tilik")))
+    }
+    /// Browser pindah ke halaman bernomor ini, atau ke alamat yang belum pernah dibuka di sini.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn arrive(&self, id: u64, path: &str) {
+        let (now, at) = self.trail.with_untracked(|(all, at)| (all[*at].2, all.iter().position(|s| s.2 == id)));
+        if id == now {
+            return;
+        }
+        self.find.set(false);
+        self.clear();
+        if let Some(to) = at {
+            return self.trail.update(|t| t.1 = to);
+        }
+        let to = page_of(path);
+        if to.is_none() {
+            self.toast("This page doesn't exist.", true, None);
+        }
+        let (page, stay) = to.unwrap_or((Page::Home, Stay::default()));
+        self.trail.set((vec![step(page, stay)], 0));
+    }
+    pub fn leave(&self, then: impl Fn(Shell) + 'static) {
         let me = *self;
         self.find.set(false);
         if untracked(|| self.unsaved()) {
@@ -116,7 +174,7 @@ impl Shell {
             then(me);
         }
     }
-    fn unsaved(&self) -> bool {
+    pub fn unsaved(&self) -> bool {
         self.guard.get().is_some_and(|g| g())
     }
     fn clear(&self) {
@@ -131,12 +189,15 @@ impl Shell {
         if untracked(|| self.page()) != to {
             self.trail.update(|(all, at)| {
                 all.truncate(*at + 1);
-                all.push((to, Rc::default()));
+                all.push(step(to, Stay::default()));
                 *at += 1;
             });
         }
     }
     fn turn(&self, by: isize) {
+        if !crate::frame::OWN {
+            return crate::frame::turn(by);
+        }
         let (all, at) = untracked(|| self.trail.with(|(all, at)| (all.len(), *at)));
         let to = at.saturating_add_signed(by).min(all - 1);
         if to != at {
@@ -149,7 +210,7 @@ impl Shell {
     /// Ganti halaman yang sedang tampil, tanpa menambah jejak.
     pub fn swap(&self, to: Page) {
         self.clear();
-        self.trail.update(|(all, at)| all[*at] = (to, Rc::default()));
+        self.trail.update(|(all, at)| all[*at] = step(to, Stay::default()));
     }
     /// Halaman yang belum ada di jendela ini dibuka di browser, dengan mesin yang sama.
     pub fn web(&self, path: &str) {
@@ -208,7 +269,7 @@ impl Shell {
                 Ok(true) => {}
                 Err(e) => return self.failed(&e),
             }
-            _ = blocking(|| std::thread::sleep(std::time::Duration::from_millis(1200))).await;
+            timer(std::time::Duration::from_millis(1200)).await;
         }
     }
     fn start(&self) {
@@ -224,9 +285,12 @@ impl Shell {
             // Pembukaan pertama: tunggu data contohnya selesai dibuat, lalu segarkan daftarnya.
             let fresh = wait;
             while wait {
-                _ = blocking(|| std::thread::sleep(std::time::Duration::from_secs(1))).await;
+                timer(std::time::Duration::from_secs(1)).await;
                 wait = get::<Boot>("/api/boot").await.is_ok_and(|b| b.preparing);
                 me.load_library();
+            }
+            if fresh {
+                me.boot.update(|b| Rc::make_mut(b).preparing = false);
             }
             if let Some(to) = FIRST.take() {
                 me.go(match to.strip_prefix("ask/").map(str::parse) {
@@ -266,21 +330,21 @@ fn bar(sh: Shell) -> View {
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
     let fresh = move |e: &PressEvent| {
-        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard))]);
+        sh.menu_under(e, wide("New", 600, 13.5) + 51.0, 34.0, true, vec![item("search", "Question", move || sh.go(Page::query(Value::Null, Value::Null))), item("sql", "SQL", move || sh.go(Page::sql(None))), item("board", "Dashboard", move || sh.go(Page::NewBoard)), Row::Line, item("folderPlus", "Folder", move || sh.name_folder(None, None)), item("upload", "Upload file", move || crate::upload::pick(sh))]);
     };
     row().h(p(56.0)).flex_none().px(move || p(if slim() { 10.0 } else { 18.0 })).gap(move || p(if slim() { 2.0 } else { 6.0 })).bg(PAGE).border_b(p(1.0)).border_b_color(LINE)
-        .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
+        .when(framed(), |v| v.child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1))))
         .child(row().mr(move || p(if slim() { 2.0 } else { 14.0 })).cursor_pointer().accessible(true).label("Tilik, go to home").on_press(move || sh.go(Page::Home)).child(logo()))
         .child(row().gap(p(2.0)).child(link("home", "Home", Page::Home)).child(link("database", "Data", Page::Data)).child(link("folder", "Collection", Page::Folder(None))))
         .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
-            .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say("Ctrl K", 450, 11.0, 16.5).font_family(MONO))))))
+            .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say(if apple() { "\u{2318}K" } else { "Ctrl K" }, 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
         .child(button(Kind::Main, "plus", "New").on_press(move |e: &PressEvent| fresh(e)))
         .child(tool("Settings", 34.0, icon("settings", 16.0)).on_press(move || sh.go(Page::Settings)))
 }
 
 fn page(sh: Shell) -> impl IntoElement {
-    obey(current_window());
+    obey(sh, current_window());
     crate::sql::learn();
     on_key("mod+k", move |_| {
         // Dialog yang sedang diisi tidak ditimpa, sedangkan menu yang terbuka ditutup supaya Enter sampai ke pencarian.
@@ -291,10 +355,14 @@ fn page(sh: Shell) -> impl IntoElement {
         sh.shut();
         sh.find.set(true);
     });
-    on_key("alt+left", move |_| sh.turn(-1));
-    on_key("alt+right", move |_| sh.turn(1));
+    // Di browser, tombol mundur dan perbesarannya diatur browser sendiri.
+    let (back, next) = if apple() { ("meta+[", "meta+]") } else { ("alt+left", "alt+right") };
+    for (key, by) in [(back, -1), (next, 1)].into_iter().filter(|_| framed()) {
+        on_key(key, move |_| sh.turn(by));
+    }
     // Shift ikut diterima, karena di banyak papan ketik tanda plus baru muncul bersamanya.
-    for (key, by) in [("mod+plus", 1), ("mod+shift+plus", 1), ("mod+minus", -1), ("mod+shift+minus", -1), ("mod+0", 0)] {
+    let zooms = [("mod+plus", 1), ("mod+shift+plus", 1), ("mod+minus", -1), ("mod+shift+minus", -1), ("mod+0", 0)];
+    for (key, by) in zooms.into_iter().filter(|_| framed()) {
         on_key_with(key, KeyOptions { when: When::Always, repeat: true, ..KeyOptions::default() }, move |_| {
             sh.hint.set(None);
             zoom(by);
@@ -323,38 +391,12 @@ fn page(sh: Shell) -> impl IntoElement {
         .child(hints(sh.hint))
         .child(overlay(sh))
         .child(toasts(sh))
-}
-
-/// Perintah dari mesin dan dari jendelanya. Ditunggu di utas lain, jadi jendela yang diam tidak bekerja apa-apa.
-static ORDERS: LazyLock<(Sender<Order>, Mutex<Receiver<Order>>)> = LazyLock::new(|| {
-    let (to, from) = channel();
-    (to, Mutex::new(from))
-});
-pub fn tell(o: Order) {
-    let _ = ORDERS.0.send(o);
-}
-fn next() -> Option<Order> {
-    ORDERS.1.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
-}
-fn obey(me: WindowRef) {
-    spawn(async move {
-        while let Ok(Some(o)) = blocking(next).await {
-            match o {
-                Order::Focus => me.focus(),
-                Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
-                Order::Full => {
-                    let full = untracked(|| me.state()).is_some_and(|s| s.mode == WindowMode::FullScreen);
-                    me.set_mode(if full { WindowMode::Normal } else { WindowMode::FullScreen });
-                }
-                Order::Exit => close(),
-            }
-        }
-    });
+        .child(veil(sh))
 }
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal_with((vec![(Page::Home, Rc::default())], 0), SignalEquals::Never), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![step(Page::Home, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     sh.start();
     sh.watch_files();
     app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true)

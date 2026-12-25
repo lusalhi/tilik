@@ -1,4 +1,4 @@
-//! Asal tabel di "My files": berkas atau folder yang diingat Tilik, umurnya, dan cara membaca ulang isinya. Pasangannya di web: files.js.
+//! Asal tabel di "My files": berkas atau folder yang diingat Tilik, umurnya, dan cara membaca ulang isinya.
 use crate::app::{Page, Shell};
 use crate::copies::{Renewed, age_of, chip, news, old_copy, way};
 use crate::data::{Origin, Table, Used, Wire, del, get, post, post_on};

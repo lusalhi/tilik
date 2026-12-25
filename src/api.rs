@@ -38,10 +38,10 @@ impl IntoResponse for Fail {
 }
 
 #[derive(rust_embed::RustEmbed)]
-#[folder = "web/"]
-struct Web;
+#[folder = "native/page/dist/"]
+struct Page;
 
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// Tolak permintaan dari situs lain: alamat harus localhost, dan setiap
 /// permintaan yang mengubah sesuatu wajib membawa penanda dari Tilik.
@@ -71,13 +71,13 @@ async fn asset(headers: HeaderMap, req: Request) -> Response {
         return Fail::not_found("API address").into_response();
     }
     // Semua halaman ditangani antarmuka, jadi alamat tanpa berkas jatuh ke index.
-    let (name, file) = match Web::get(path).filter(|_| !path.is_empty()) {
-        Some(f) => (path.to_string(), f),
-        None if path.rsplit('/').next().is_some_and(|p| p.contains('.')) => return StatusCode::NOT_FOUND.into_response(),
-        None => match Web::get("index.html") {
-            Some(f) => ("index.html".to_string(), f),
-            None => return StatusCode::NOT_FOUND.into_response(),
-        },
+    let name = if path.rsplit('/').next().is_some_and(|p| p.contains('.')) { path } else { "index.html" };
+    // Berkas yang besar disimpan sudah dipadatkan, dan browser yang membukanya.
+    let (file, packed) = match (Page::get(name), Page::get(&format!("{name}.gz"))) {
+        (Some(f), _) => (f, false),
+        (None, Some(f)) => (f, true),
+        _ if name == "index.html" => return (StatusCode::NOT_FOUND, "Tilik's page is not built yet. Run tools/kemas/halaman.sh first.").into_response(),
+        _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let tag = format!("\"{}\"", file.metadata.sha256_hash().iter().take(12).map(|b| format!("{b:02x}")).collect::<String>());
     if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(tag.as_str()) {
@@ -88,13 +88,15 @@ async fn asset(headers: HeaderMap, req: Request) -> Response {
         "js" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "svg" => "image/svg+xml",
-        "woff2" => "font/woff2",
-        "png" => "image/png",
-        "json" => "application/json",
+        "wasm" => "application/wasm",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     };
-    ([(header::CONTENT_TYPE, kind.to_string()), (header::ETAG, tag), (header::CACHE_CONTROL, "no-cache".to_string())], file.data.into_owned()).into_response()
+    let mut r = ([(header::CONTENT_TYPE, kind.to_string()), (header::ETAG, tag), (header::CACHE_CONTROL, "no-cache".to_string())], file.data).into_response();
+    if packed {
+        r.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    r
 }
 
 pub fn router(app: Arc<App>, port: u16) -> Router {

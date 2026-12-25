@@ -1,4 +1,4 @@
-//! Penyunting satu saringan, untuk jenis kolom apa pun. Pasangannya di web: filters.js.
+//! Penyunting satu saringan, untuk jenis kolom apa pun.
 use crate::app::Shell;
 use crate::data::{Fail, escape, get};
 use crate::format::{DAYS, MONTHS, iso, json_num, num, number, part, pieces, prefs, read_num, show, stamp};
@@ -190,7 +190,7 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
         let within = within.clone();
         spawn(async move {
             if !t.is_empty() {
-                _ = blocking(|| std::thread::sleep(Duration::from_millis(180))).await;
+                timer(Duration::from_millis(180)).await;
                 if turn.get_untracked() != n {
                     return;
                 }

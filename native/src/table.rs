@@ -1,4 +1,4 @@
-//! Tabel dan tabel silang. Hanya sel yang terlihat yang digambar, jadi tetap ringan untuk ribuan baris. Pasangannya di web: grid.js.
+//! Tabel dan tabel silang. Hanya sel yang terlihat yang digambar, jadi tetap ringan untuk ribuan baris.
 use crate::app::Shell;
 use crate::tile::{Click, Seen};
 use crate::data::{Col, Res};

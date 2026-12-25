@@ -1,4 +1,4 @@
-//! Letak kotak dashboard: 24 kolom, dan bagaimana kotak lain menyingkir saat satu kotak digeser. Pasangannya di web: layout.js.
+//! Letak kotak dashboard: 24 kolom, dan bagaimana kotak lain menyingkir saat satu kotak digeser.
 use crate::data::Tile;
 use crate::model::is_kpi;
 use std::cmp::Reverse;

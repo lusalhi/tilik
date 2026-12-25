@@ -1,4 +1,4 @@
-//! Dari hasil kueri menjadi sumbu, deret, dan kalimat utama. Pasangannya di web: charts.js, plots.js, dan viz.js.
+//! Dari hasil kueri menjadi sumbu, deret, dan kalimat utama.
 use crate::data::{Card, Col, Res, Versus};
 use crate::format::{Fmt, MONTHS, between, brief, date, iso, next_bucket, num, number, pieces, prefs, running, show, show_n, stamp};
 use crate::look::COLORS;
@@ -52,7 +52,7 @@ pub struct Model {
     pub moves: Option<Moves>,
 }
 
-/// Sama dengan kunci di antarmuka web, karena warna yang disimpan memakai kunci itu.
+/// Kuncinya tidak boleh berubah, karena warna yang disimpan memakai kunci itu.
 pub fn key_of(v: &Value) -> String {
     match v {
         Value::Null => "\0".into(),
@@ -274,7 +274,7 @@ pub fn twin(key: &Value, c: &Col, v: &Versus) -> String {
     let unit = c.unit().unwrap_or("day");
     let back = |k: &str| match v.unit.as_str() {
         "month" => pieces(k).map(|p| {
-            // Tanggal yang tidak ada di bulan tujuannya bergeser ke bulan berikutnya, sama seperti di web.
+            // Tanggal yang tidak ada di bulan tujuannya bergeser ke bulan berikutnya.
             let at = p.y * 12 + p.m - 1 - v.n;
             iso(stamp(&format!("{:04}-{:02}-01", at.div_euclid(12), at.rem_euclid(12) + 1)).unwrap_or(0) + (p.d - 1) * 86400 + p.h * 3600 + p.i * 60, true)
         }),

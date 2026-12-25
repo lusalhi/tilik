@@ -1,4 +1,4 @@
-//! Grafik yang nilainya dihitung dulu sebelum digambar: air terjun, kotak sebaran, dan titik. Pasangannya di web: steps.js dan charts.js.
+//! Grafik yang nilainya dihitung dulu sebelum digambar: air terjun, kotak sebaran, dan titik.
 use crate::data::Col;
 use crate::format::{Fmt, axis, brief, count, date, is_pct, num, number, running, short, show};
 use crate::look::*;
@@ -340,7 +340,7 @@ pub struct Boxes {
     sets: Vec<Spread>,
     /// Banyaknya kelompok sebelum dipotong.
     all: usize,
-    /// Bulan atau minggu yang belum selesai, jadi tidak ikut dihitung. Di kartu dashboard tidak ditulis, sama seperti di web.
+    /// Bulan atau minggu yang belum selesai, jadi tidak ikut dihitung. Di kartu dashboard tidak ditulis.
     #[cfg_attr(not(test), allow(dead_code))]
     cut: String,
     others: Vec<usize>,

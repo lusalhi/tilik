@@ -2,6 +2,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/tilik.ico");
+    // Halaman untuk browser dan jendela macOS serta Linux dirangkai lebih dulu oleh tools/kemas/halaman.sh.
+    let page = std::path::Path::new("native/page/dist");
+    println!("cargo:rerun-if-changed={}", page.display());
+    std::fs::create_dir_all(page).expect("could not create the folder for the page");
+    if std::env::var("PROFILE").as_deref() == Ok("release") && !page.join("tilik.wasm.gz").is_file() {
+        panic!("the page is not built yet, run tools/kemas/halaman.sh first");
+    }
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     println!("cargo:rustc-check-cfg=cfg(web_window)");
     if target != "windows" && std::env::var_os("CARGO_FEATURE_NSH").is_none() {

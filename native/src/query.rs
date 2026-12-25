@@ -1,4 +1,4 @@
-//! Pertanyaan sebagai data: kolom yang bisa dipakai, namanya dalam kalimat, dan perapian setelah diubah. Pasangannya di web: model.js.
+//! Pertanyaan sebagai data: kolom yang bisa dipakai, namanya dalam kalimat, dan perapian setelah diubah.
 use crate::data::{Card, Col, Field, Schema, Source, Table};
 use crate::drill::same_ref;
 use crate::format::{date, num, number, part, stamp};

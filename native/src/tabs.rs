@@ -1,4 +1,4 @@
-//! Tab di dashboard. Disimpan sebagai judul bertanda di antara kotaknya. Pasangannya di web: split di layout.js.
+//! Tab di dashboard. Disimpan sebagai judul bertanda di antara kotaknya.
 use crate::data::{Board, Tile};
 use crate::grid::{COLS, foot, hit, settle};
 use serde_json::json;

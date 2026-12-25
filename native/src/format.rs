@@ -1,4 +1,4 @@
-//! Angka, uang, dan tanggal dalam gaya yang dipilih di Pengaturan. Aturannya sama dengan web/app/format.js.
+//! Angka, uang, dan tanggal dalam gaya yang dipilih di Pengaturan.
 use crate::data::Col;
 use serde_json::{Map, Value};
 use std::cell::RefCell;
@@ -410,7 +410,7 @@ pub fn count(n: i64, word: &str) -> String {
     format!("{} {word}{}", num(n as f64, 0, 0), if n == 1 { "" } else { "s" })
 }
 fn utc() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    (nsh_core::time::unix_ms() / 1000.0) as i64
 }
 /// Jam UTC dari mesin sebagai tanggal dan jam di sini.
 pub fn when(at: &str) -> String {

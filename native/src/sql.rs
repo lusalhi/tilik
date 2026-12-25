@@ -1,4 +1,4 @@
-//! Menulis SQL: penyunting, pewarnaan, saran saat mengetik, dan daftar tabel. Pasangannya di web: sql.js.
+//! Menulis SQL: penyunting, pewarnaan, saran saat mengetik, dan daftar tabel.
 use crate::app::Page;
 use crate::ask::Desk;
 use crate::data::{Cited, Field, Item, Source, Table, post};
@@ -153,7 +153,7 @@ impl EditorHighlighter for Painter {
         }
     }
     fn highlight(&mut self, text: &EditorText, last: usize, budget: Duration, tokens: &mut EditorTokens) -> bool {
-        let (began, mut line) = (std::time::Instant::now(), String::new());
+        let (began, mut line) = (nsh_core::time::Instant::now(), String::new());
         while !self.done && self.starts.len() <= last + 1 {
             let (mode, at) = self.starts[self.starts.len() - 1];
             let more = text.read_line(at, &mut line);

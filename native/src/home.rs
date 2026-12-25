@@ -40,10 +40,12 @@ fn section(title: &'static str, note: &'static str, list: Vec<View>) -> View {
 }
 
 /// Tabel yang pantas dibuatkan ringkasan: id, nama, dan keterangannya.
-async fn suggested() -> Vec<(i64, String, String)> {
+/// Yang kedua: tidak ada satu tabel pun yang bisa dibuka.
+async fn suggested() -> (Vec<(i64, String, String)>, bool) {
     let mut all = get::<Vec<Source>>("/api/sources").await.unwrap_or_default();
     // Yang milik pengguna didahulukan daripada data contoh.
     all.sort_by_key(|s| s.kind == "sample");
+    let bare = all.iter().all(|s| s.status == "error" || s.status == "ready" && s.tables == 0);
     let mut out = Vec::new();
     for s in all.iter().filter(|s| s.status == "ready") {
         let tables = get::<Schema>(format!("/api/sources/{}/schema", s.id)).await.unwrap_or_default().tables;
@@ -52,22 +54,26 @@ async fn suggested() -> Vec<(i64, String, String)> {
         }
     }
     out.truncate(6);
-    out
+    (out, bare)
 }
 
 pub fn home(sh: Shell) -> View {
-    let ideas = signal(Rc::new(Vec::<(i64, String, String)>::new()));
+    let (ideas, bare) = (signal(Rc::new(Vec::<(i64, String, String)>::new())), signal(false));
     sh.load_library();
     // Dibaca lagi setiap kali daftar isinya berubah, misalnya setelah data contohnya selesai dibuat.
     effect(move || {
         sh.library.with(|_| ());
-        spawn(async move { ideas.set(Rc::new(suggested().await)) });
+        spawn(async move {
+            let (all, none) = suggested().await;
+            ideas.set(Rc::new(all));
+            bare.set(none);
+        });
     });
     let open = move |x: &Item| {
         let x = x.clone();
         move || sh.open(&x)
     };
-    let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/data")];
+    let starts = [("search", "Ask a question", "Pick a table, filter, summarize. No SQL needed.", "/ask"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
     view().flex_1().child(scroll().flex_1().child(dynamic(move || {
         let w = (window().width.0 as f64 - 48.0).min(1032.0);
         // Kolomnya sebanyak yang muat, paling sempit 250.
@@ -76,6 +82,7 @@ pub fn home(sh: Shell) -> View {
         let four = if w >= 700.0 { 4.0 } else { 2.0 };
         let start = ((w - 12.0 * (four - 1.0)) / four).floor();
         let lib = sh.library.get().unwrap_or_default();
+        let making = sh.boot.with(|b| b.preparing);
         let live: Vec<&Item> = lib.iter().filter(|x| x.trashed_at.is_none()).collect();
         let stars = live.iter().filter(|x| x.starred).map(|x| pick(each, sign(x), false, &x.name, kind(x).into(), open(x))).collect::<Vec<_>>();
         let mut seen: Vec<&&Item> = live.iter().filter(|x| x.seen_at.is_some() && x.kind != "folder").collect();
@@ -90,7 +97,7 @@ pub fn home(sh: Shell) -> View {
             .child(say("What do you want to look at?", 700, 27.0, 33.75).letter_spacing(p(-0.54)).mt(p(10.0)).mb(p(18.0)))
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
                 view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
-                    "/data" => sh.go(Page::Data),
+                    "/upload" => crate::upload::pick(sh),
                     "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),
                     _ => sh.go(Page::NewBoard),
@@ -99,6 +106,8 @@ pub fn home(sh: Shell) -> View {
                     .child(say(name, 650, 14.5, 21.75))
                     .child(say(note, 450, 13.0, 18.2).text_color(INK2))
             })))
+            .when(making, |v| v.child(row().gap(p(9.0)).mt(p(22.0)).text_color(INK2).child(spinner(14.0)).child(say("Preparing the sample data. This takes a few seconds.", 450, 14.0, 21.0))))
+            .when(bare.get() && !making, |v| v.child(empty("database", "No data yet", "Connect PostgreSQL, MySQL, Oracle, SQLite, or DuckDB, or upload CSV and Excel files.").child(button(Kind::Main, "", "Connect database").mt(p(9.0)).on_press(move || sh.go(Page::Data)))))
             .when(!stars.is_empty(), |v| v.child(section("Starred", "", stars)))
             .when(!tables.is_empty(), |v| v.child(section("Automatic summaries", "One click makes a dashboard with an overview of the table.", tables)))
             .when(!seen.is_empty(), |v| v.child(section("Recently opened", "", seen)))

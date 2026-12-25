@@ -174,6 +174,9 @@ fn lay(m: &mut Picked, id: &str, v: &Value) {
 }
 
 impl Bench {
+    fn first_tab(&self) -> Option<String> {
+        self.now.with(|b| b.tabs.first().map(|t| t.id.clone()))
+    }
     fn new(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> Bench {
         let fresh = id.is_none() && !auto;
         let b = Rc::new(b);
@@ -184,6 +187,8 @@ impl Bench {
         let stay = sh.stay();
         if let Some(m) = stay.borrow().picked.clone() {
             picked.set(m);
+        } else {
+            picked.update(|m| stay.borrow().odd.iter().for_each(|(k, v)| lay(m, k, v)));
         }
         let tab = signal(stay.borrow().tab.clone().filter(|t| b.tabs.iter().any(|x| x.id == *t)).or_else(|| b.tabs.first().map(|t| t.id.clone())));
         let (saved, draft) = (signal_with(b.clone(), SignalEquals::Never), signal_with(fresh.then(|| b.clone()), SignalEquals::Never));
@@ -532,7 +537,13 @@ fn show(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> View
     let moved = kept.clone();
     effect(move || {
         let mut s = kept.borrow_mut();
-        (s.picked, s.tab) = (Some(b.picked.get()), b.tab.get());
+        let (now, usual) = (b.picked.get(), b.params.with(|p| defaults(p)));
+        // Null berarti filter yang punya nilai bawaan sedang dikosongkan.
+        s.odd = b.params.with(|all| all.iter().filter_map(|p| p["id"].as_str()).filter(|k| now.get(*k) != usual.get(*k)).map(|k| (k.to_string(), now.get(k).cloned().unwrap_or_default())).collect());
+        (s.picked, s.tab) = (Some(now), b.tab.get());
+        s.turned = s.tab.clone().filter(|t| b.first_tab().as_ref() != Some(t));
+        drop(s);
+        sh.mark();
     });
     sh.guard.set(Some(Rc::new(move || b.changed.get() && !b.looking())));
     cleanup(move || sh.full.set(false));
@@ -855,7 +866,11 @@ fn more(b: Bench, id: i64) -> Vec<Row> {
             sh.move_to(&x);
         }),
         item("history", "Version history", move || history(sh, "board", id, move |v| b.visit(v))),
-        item("link", "Open in browser", move || sh.web(&format!("/dashboard/{id}"))),
+    ]);
+    if crate::frame::framed() {
+        rows.push(item("link", "Open in browser", move || sh.web(&format!("/dashboard/{id}"))));
+    }
+    rows.extend([
         Row::Line,
         risky("trash", "Move to trash", move || if let Some(x) = b.item() {
             sh.trash(&x, move || sh.swap(Page::Folder(None)));

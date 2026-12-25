@@ -269,7 +269,8 @@ pub fn copy(sh: Shell, words: Words, body: Shot) {
             Err(e) => return sh.toast(format!("The image could not be made. {}", e.message()), true, None),
         };
         set_clipboard_image(data_uri("image/png", &png));
-        if clipboard_has_image().await {
+        // Di browser, memeriksa papan klip memunculkan pertanyaan izin, jadi tidak diperiksa.
+        if cfg!(target_arch = "wasm32") || clipboard_has_image().await {
             return sh.toast("Copied as an image.", false, None);
         }
         match send(format!("/api/image?name={}", escape(&words.title)), png).await {

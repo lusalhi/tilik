@@ -1,18 +1,9 @@
-//! Data dari mesin Tilik. Lewat API yang sama dengan antarmuka web, jadi keduanya selalu melihat hal yang sama.
-use nsh_core::prelude::blocking;
+//! Data dari mesin Tilik.
+pub use crate::net::{Handed, Wire, choose_file, connect, dropped, upload};
+use crate::net::{base, reach};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-static PORT: AtomicU16 = AtomicU16::new(0);
-pub fn connect(port: u16) {
-    PORT.store(port, Ordering::Relaxed);
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fail {
@@ -26,81 +17,29 @@ impl Fail {
     pub fn whole(&self) -> String {
         self.detail.as_ref().map_or(self.message.clone(), |d| format!("{} {d}", self.message))
     }
-    fn new(message: &str, detail: impl ToString) -> Fail {
+    pub fn new(message: &str, detail: impl ToString) -> Fail {
         Fail { message: message.into(), detail: Some(detail.to_string()), code: 0 }
     }
 }
 
-/// Sambungan sebuah kueri yang boleh dihentikan. Mesin membatalkan kuerinya begitu sambungannya putus.
-#[derive(Clone, Default)]
-pub struct Wire(Arc<Mutex<Option<TcpStream>>>);
-impl Wire {
-    pub fn cut(&self) {
-        if let Some(s) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            _ = s.shutdown(std::net::Shutdown::Both);
-        }
-    }
-}
-
-/// Satu permintaan ke mesin di komputer ini. Dijalankan di utas lain supaya jendelanya tidak ikut menunggu.
-fn ask(method: &str, path: &str, body: Option<String>, wire: Option<&Wire>) -> Result<Vec<u8>, Fail> {
-    let body = body.unwrap_or_default();
-    speak(method, path, "application/json", body.len() as u64, &mut body.as_bytes(), wire)
-}
-fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<Vec<u8>, Fail> {
-    let port = PORT.load(Ordering::Relaxed);
-    let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);
-    let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(stopped)?;
-    // Batas waktu kueri diatur mesin. Yang ini hanya menjaga agar jendelanya tidak menunggu selamanya.
-    s.set_read_timeout(Some(Duration::from_secs(3700))).map_err(stopped)?;
-    if let Some(w) = wire {
-        *w.0.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
-    }
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
-    let sent = s.write_all(head.as_bytes()).and_then(|_| std::io::copy(body, &mut s));
-    let mut raw = Vec::new();
-    let got = s.read_to_end(&mut raw);
-    // Mesin boleh menolak sebelum semuanya terkirim, dan jawabannya itulah yang menjelaskan sebabnya.
-    if raw.is_empty() {
-        sent.map_err(stopped)?;
-        got.map_err(stopped)?;
-    }
-    let (code, body) = answer(&raw).ok_or_else(|| Fail::new("Tilik's engine gave an answer that can't be read.", path))?;
+/// Isi jawaban mesin, atau galat yang dijelaskannya.
+pub fn read<T: DeserializeOwned>(code: u16, body: &[u8]) -> Result<T, Fail> {
     if (200..300).contains(&code) {
-        return Ok(body);
+        return serde_json::from_slice(body).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e));
     }
-    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Err(Fail { message: text("message").or_else(|| text("error")).unwrap_or_else(|| format!("The request failed ({code}).")), detail: text("detail"), code })
 }
 
-/// Kode dan isi jawaban HTTP, termasuk yang dikirim sepotong-sepotong.
-fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
-    let cut = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let head = std::str::from_utf8(&raw[..cut]).ok()?.to_ascii_lowercase();
-    let code = head.split_whitespace().nth(1)?.parse().ok()?;
-    let mut rest = &raw[cut + 4..];
-    if !head.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked")) {
-        return Some((code, rest.to_vec()));
-    }
-    let mut out = Vec::new();
-    loop {
-        let end = rest.windows(2).position(|w| w == b"\r\n")?;
-        let size = usize::from_str_radix(std::str::from_utf8(&rest[..end]).ok()?.split(';').next()?.trim(), 16).ok()?;
-        if size == 0 {
-            return Some((code, out));
-        }
-        out.extend_from_slice(rest.get(end + 2..end + 2 + size)?);
-        rest = rest.get(end + 4 + size..)?;
-    }
+/// Pembuka kiriman berkas, beserta namanya.
+pub fn head(mark: &str, name: &str) -> String {
+    let safe = name.replace('\\', "\\\\").replace('"', "%22").replace(['\r', '\n'], " ");
+    format!("--{mark}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n")
 }
 
 async fn call<T: DeserializeOwned + Send + 'static>(method: &'static str, path: String, body: Option<Value>, wire: Option<Wire>) -> Result<T, Fail> {
-    let work = blocking(move || {
-        let raw = ask(method, &path, body.map(|b| b.to_string()), wire.as_ref())?;
-        serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
-    });
-    work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
+    reach(method, path, "application/json", body.map(|b| b.to_string().into_bytes()).unwrap_or_default(), wire).await
 }
 pub async fn get<T: DeserializeOwned + Send + 'static>(path: impl Into<String>) -> Result<T, Fail> {
     call("GET", path.into(), None, None).await
@@ -110,11 +49,7 @@ pub async fn post<T: DeserializeOwned + Send + 'static>(path: impl Into<String>,
 }
 /// Kirim gambar PNG ke mesin.
 pub async fn send(path: String, png: Vec<u8>) -> Result<Value, Fail> {
-    let work = blocking(move || {
-        let raw = speak("POST", &path, "image/png", png.len() as u64, &mut png.as_slice(), None)?;
-        serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
-    });
-    work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
+    reach("POST", path, "image/png", png, None).await
 }
 /// Permintaan yang bisa dihentikan lewat sambungannya.
 pub async fn post_on<T: DeserializeOwned + Send + 'static>(wire: &Wire, path: impl Into<String>, body: Value) -> Result<T, Fail> {
@@ -133,27 +68,6 @@ pub async fn set(body: Value) -> Result<Boot, Fail> {
 }
 pub async fn del(path: impl Into<String>) -> Result<Value, Fail> {
     call("DELETE", path.into(), None, None).await
-}
-/// Kirim satu berkas ke mesin. Isinya dialirkan, jadi berkas yang besar tidak dimuat ke memori jendela ini.
-pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
-    let work = blocking(move || {
-        const MARK: &str = "----tilik-berkas-7c1e5a90";
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let bad = |e: std::io::Error| Fail::new("This file can't be opened.", e);
-        let open = std::fs::File::open(&file).map_err(bad)?;
-        let info = open.metadata().map_err(bad)?;
-        if !info.is_file() {
-            return Err(Fail { message: format!("\"{name}\" is a folder. Choose a file."), detail: None, code: 0 });
-        }
-        let size = info.len();
-        let safe = name.replace('\\', "\\\\").replace('"', "%22").replace(['\r', '\n'], " ");
-        let head = format!("--{MARK}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-        let tail = format!("\r\n--{MARK}--\r\n");
-        let all = head.len() as u64 + size + tail.len() as u64;
-        let raw = speak("POST", "/api/upload", &format!("multipart/form-data; boundary={MARK}"), all, &mut head.as_bytes().chain(open.take(size)).chain(tail.as_bytes()), None)?;
-        serde_json::from_slice(&raw).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e))
-    });
-    work.await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
 /// Hasil baca sebuah berkas atau folder, sebelum disimpan sebagai tabel. Tanpa `token` berarti tidak ada yang dibaca.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -202,9 +116,9 @@ pub struct SheetCol {
 pub fn escape(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
-/// Alamat satu halaman antarmuka web.
+/// Alamat satu halaman Tilik di browser.
 pub fn address(path: &str) -> String {
-    format!("http://localhost:{}{path}", PORT.load(Ordering::Relaxed))
+    base() + path
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -551,13 +465,6 @@ pub fn asked(t: &Tile, params: &[Value], picked: &Picked) -> (Value, Vec<String>
 mod tests {
     use super::*;
 
-    #[test]
-    fn answers_are_read_whole_and_in_pieces() {
-        assert_eq!(answer(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"), Some((200, b"hi".to_vec())));
-        assert_eq!(answer(b"HTTP/1.1 404 No\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), Some((404, b"abcde".to_vec())));
-        assert_eq!(answer(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n9\r\nabc"), None);
-        assert_eq!(answer(b"nonsense"), None);
-    }
 
     #[test]
     fn dashboard_filters_reach_only_the_cards_they_are_linked_to() {

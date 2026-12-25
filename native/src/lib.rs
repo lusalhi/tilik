@@ -15,6 +15,7 @@ mod find;
 mod folder;
 mod format;
 mod formula;
+#[cfg_attr(target_arch = "wasm32", path = "frame_web.rs")]
 mod frame;
 mod grid;
 mod home;
@@ -22,10 +23,13 @@ mod hunt;
 mod kpi;
 mod look;
 mod model;
+#[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
+mod net;
 mod over;
 mod plot;
 mod query;
 mod recipe;
+mod route;
 mod rows;
 mod rules;
 mod saves;
@@ -49,10 +53,11 @@ use nsh_platform_linux as platform;
 #[cfg(windows)]
 use nsh_platform_windows as platform;
 
-const SANS: &[u8] = include_bytes!("../../web/fonts/hanken-grotesk-latin.woff2");
+const SANS: &[u8] = include_bytes!("../assets/hanken-grotesk-latin.woff2");
 
-const MONO: &[u8] = include_bytes!("../../web/fonts/geist-mono-latin.woff2");
+const MONO: &[u8] = include_bytes!("../assets/geist-mono-latin.woff2");
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Perintah dari mesin untuk jendela yang sedang terbuka.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Order {
@@ -64,10 +69,25 @@ pub enum Order {
     Exit,
 }
 
-pub use app::tell;
+#[cfg(not(target_arch = "wasm32"))]
+pub use frame::tell;
+
+#[cfg(target_arch = "wasm32")]
+pub use frame::start;
+/// Isi halaman Tilik di browser, yang tersambung ke mesin di port ini.
+#[cfg(target_arch = "wasm32")]
+pub fn page() -> nsh_core::element::Root {
+    let mut can = nsh_core::access::Capabilities::all();
+    // Pesan ke halamannya harus disebut satu per satu.
+    can.host = ["at", "turn", "busy", "stay", "again"].map(String::from).into();
+    nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO).capabilities(can)
+}
+#[cfg(target_arch = "wasm32")]
+pub use data::connect;
 
 /// Buka jendela yang tersambung ke mesin di port ini, lalu tunggu sampai ditutup. Harus dari utas utama.
 /// `dir`: tempat jendela menyimpan ukuran terakhirnya. Galat berarti jendelanya tidak sempat muncul.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open(port: u16, dir: Option<std::path::PathBuf>) -> Result<(), String> {
     data::connect(port);
     let root = platform::Root::of::<app::App>().font(SANS).font(MONO);

@@ -69,6 +69,7 @@ api! {
         webkit_web_view_get_settings(Obj) -> Obj;
         webkit_settings_set_enable_back_forward_navigation_gestures(Obj, c_int);
         webkit_settings_set_javascript_can_access_clipboard(Obj, c_int);
+        webkit_settings_set_javascript_can_open_windows_automatically(Obj, c_int);
         webkit_navigation_policy_decision_get_navigation_action(Obj) -> Obj;
         webkit_navigation_action_get_request(Obj) -> Obj;
         webkit_uri_request_get_uri(Obj) -> *const c_char;
@@ -167,6 +168,14 @@ unsafe extern "C" fn on_decide(_: Obj, decision: Obj, kind: c_int, _: *mut c_voi
         }
     }
     1
+}
+
+/// `window.open` tidak lewat `on_decide`. Alamatnya selalu dibuka di browser, dan jendela barunya tidak pernah dibuat.
+unsafe extern "C" fn on_create(_: Obj, action: Obj, _: *mut c_void) -> Obj {
+    if let Some(to) = ui(|u| unsafe { text((u.api.webkit_uri_request_get_uri)((u.api.webkit_navigation_action_get_request)(action))) }) {
+        outside(&to);
+    }
+    null_mut()
 }
 
 /// Mesin halamannya mati mendadak: muat ulang sekali lagi dari halaman terakhir.
@@ -295,6 +304,8 @@ pub fn run(plan: Plan) -> Result<(), String> {
         let st = (api.webkit_web_view_get_settings)(view);
         (api.webkit_settings_set_enable_back_forward_navigation_gestures)(st, 1);
         (api.webkit_settings_set_javascript_can_access_clipboard)(st, 1);
+        // Jendela baru tidak pernah benar-benar dibuka: `on_create` meneruskan alamatnya ke browser.
+        (api.webkit_settings_set_javascript_can_open_windows_automatically)(st, 1);
         (api.webkit_web_view_set_zoom_level)(view, shape.zoom);
         (api.gtk_widget_set_size_request)(view, MIN.0 as c_int, MIN.1 as c_int);
 
@@ -315,6 +326,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
 
         let on = |o: Obj, name: &CStr, f: Any| (api.g_signal_connect_data)(o, name.as_ptr(), f, null_mut(), null_mut(), 0);
         type Cb3 = unsafe extern "C" fn(Obj, Obj, *mut c_void);
+        type Cb3o = unsafe extern "C" fn(Obj, Obj, *mut c_void) -> Obj;
         type Cb3i = unsafe extern "C" fn(Obj, Obj, *mut c_void) -> c_int;
         type Cb3e = unsafe extern "C" fn(Obj, c_int, *mut c_void);
         type Cb4i = unsafe extern "C" fn(Obj, Obj, c_int, *mut c_void) -> c_int;
@@ -322,6 +334,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
         on(view, c"notify::title", std::mem::transmute::<Cb3, Any>(on_title));
         on(view, c"load-changed", std::mem::transmute::<Cb3e, Any>(on_load));
         on(view, c"decide-policy", std::mem::transmute::<Cb4i, Any>(on_decide));
+        on(view, c"create", std::mem::transmute::<Cb3o, Any>(on_create));
         on(view, c"web-process-terminated", std::mem::transmute::<Cb3e, Any>(on_crash));
 
         let (add, load, main, destroy, start) = (*api.g_idle_add_full, *api.webkit_web_view_load_uri, *api.gtk_main, *api.gtk_widget_destroy, c(&plan.start()));

@@ -3,10 +3,11 @@
 import glob, json, os, subprocess, hashlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-TARGET = ["x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+# Program itu sendiri di tiap sistem, dan halaman untuk browser yang dibawanya.
+ASAL = [(".", t) for t in ("x86_64-pc-windows-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin")] + [("native/page", "wasm32-unknown-unknown")]
 paket, pakai = {}, set()
-for t in TARGET:
-    m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t], cwd=ROOT))
+for asal, t in ASAL:
+    m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", t], cwd=os.path.join(ROOT, asal)))
     paket.update({p["id"]: p for p in m["packages"]})
     simpul = {n["id"]: n for n in m["resolve"]["nodes"]}
     # Dicatat per sistem, karena pustaka yang sama bisa membawa pustaka lain di sistem lain.
@@ -22,7 +23,7 @@ for t in TARGET:
 teks, kurang = {}, []
 for i in sorted(pakai, key=lambda i: paket[i]["name"]):
     p = paket[i]
-    if p["name"] in ("tilik", "tilik-native"):
+    if p["name"] in ("tilik", "tilik-native", "tilik-page"):
         continue
     d = os.path.dirname(p["manifest_path"])
     f = sorted({x for pola in ("LICEN[SC]E*", "COPYING*", "NOTICE*", "license*", "COPYRIGHT*") for x in glob.glob(os.path.join(d, pola)) if os.path.isfile(x)})
@@ -40,5 +41,5 @@ with open(os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt"), "w", encoding="utf-8")
         o.write("\n" + "=" * 78 + "\n" + "".join(f"{x}\n" for x in sorted(set(n))) + "-" * 78 + "\n\n" + s + "\n")
     # DuckDB membawa pustaka lain di dalam kodenya. Kalau DuckDB dinaikkan, berkas ini ikut diperbarui.
     o.write("\n" + "=" * 78 + "\nInside DuckDB\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/duckdb-licenses.txt"), encoding="utf-8").read())
-    o.write("\n" + "=" * 78 + "\nWeb interface libraries, fonts, and icons\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "web/vendor/LICENSES.txt"), encoding="utf-8").read())
-print(len(pakai) - 1, "pustaka,", len(teks), "teks lisensi,", len(kurang), "tanpa berkas")
+    o.write("\n" + "=" * 78 + "\nFonts and icons\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "native/assets/licenses.txt"), encoding="utf-8").read())
+print(len({(paket[i]["name"], paket[i]["version"]) for i in pakai}), "pustaka,", len(teks), "teks lisensi,", len(kurang), "tanpa berkas")

@@ -1,4 +1,4 @@
-//! Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan. Pasangannya di web: ask.js.
+//! Halaman pertanyaan: susun di kiri, hasilnya langsung terlihat di kanan.
 use crate::app::{Page, Shell, slim};
 use crate::shot;
 use crate::tile::{Hover, Seen, plotted, save};
@@ -184,7 +184,7 @@ impl Desk {
             let a = key.get();
             spawn(async move {
                 if d.ran.with_untracked(|r| !r.is_null()) {
-                    _ = blocking(|| std::thread::sleep(Duration::from_millis(90))).await;
+                    timer(Duration::from_millis(90)).await;
                 }
                 if key.with_untracked(|k| *k == a) {
                     d.run();
@@ -240,6 +240,7 @@ impl Desk {
                 v["again"] = true.into();
             }
             *draft.borrow_mut() = v;
+            sh.mark();
         });
         // Versi lama yang hanya dilihat boleh ditinggalkan tanpa ditanya.
         sh.guard.set(Some(Rc::new(move || card.with(|c| c.as_ref().map_or_else(|| hand.get() && !free && d.sql().trim().chars().count() > 40, |c| old.with(|o| match o {

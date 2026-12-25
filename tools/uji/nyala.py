@@ -4,12 +4,13 @@
 Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan [--salin <berkas png>]]]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
-Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto: isinya ikut diperiksa dari gambarnya. Hanya di Windows.
+Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto atau --papan.
+--foto memeriksa isinya dari gambar layarnya. Hanya di Windows dan macOS.
 Layarnya dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal. Memori yang dipakai jendelanya ikut dicatat.
---papan membuka dashboard contoh, bukan halaman depan. Memorinya jadi memori saat grafiknya tampil.
+--papan membuka dashboard contoh, bukan halaman depan, dan memastikan jendelanya benar-benar membaca dashboard itu.
 --salin menekan "Copy as image" di dashboard itu, memeriksa isi papan klipnya, lalu memperbesar tampilannya dengan Ctrl +.
 """
-import argparse, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
+import argparse, gzip, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
 NYALA, SIAP, TUTUP = 60, 240, 20  # batas tunggu dalam detik
@@ -39,10 +40,31 @@ def powershell(perintah, **env):
     return (h.stdout + h.stderr).strip()
 
 
+JENDELA_MAC = """
+import CoreGraphics
+import Foundation
+let semua = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+for w in semua where (w["kCGWindowOwnerName"] as? String ?? "").lowercased() == "tilik" && (w["kCGWindowLayer"] as? Int) == 0 {
+    print(w["kCGWindowNumber"] as? Int ?? 0)
+}
+"""
+
+
 def potret(foto):
     """Alasan layarnya tidak bisa dipotret, atau None kalau berhasil."""
     foto = Path(foto).resolve()
     foto.unlink(missing_ok=True)
+    if sys.platform == "darwin":
+        # Hanya jendelanya, supaya warna di gambar latar layarnya tidak ikut dihitung.
+        cari = subprocess.run(["swift", "-"], input=JENDELA_MAC, capture_output=True, text=True, timeout=120)
+        nomor = cari.stdout.split()
+        print(f"jendela Tilik di layar: {nomor} {cari.stderr.strip()[-300:]}")
+        subprocess.run(["screencapture", "-x", *(["-o", "-l", nomor[0]] if nomor else []), foto], timeout=30)
+        if not nomor:
+            return "jendelanya tidak ditemukan di layar"
+        if not foto.is_file():
+            return "layarnya tidak bisa dipotret"
+        return print(f"layarnya dipotret ke {foto.name}")
     pesan = powershell("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $l = [Windows.Forms.SystemInformation]::VirtualScreen;"
                        "$g = New-Object Drawing.Bitmap $l.Width, $l.Height; [Drawing.Graphics]::FromImage($g).CopyFromScreen($l.Location, [Drawing.Point]::Empty, $l.Size); $g.Save($env:FOTO)",
                        FOTO=str(foto))
@@ -124,7 +146,10 @@ def salin(proses, folder, gambar):
 
 
 def titik(foto, batas=10**9):
-    """Berapa titik di foto yang warnanya persis sama dengan tiga warna logo Tilik, di tema terang atau gelap. batas: banyaknya baris yang dibaca."""
+    """Berapa titik di foto yang warnanya sama dengan tiga warna logo Tilik, di tema terang atau gelap.
+
+    Di macOS warnanya sedikit bergeser mengikuti layarnya, jadi yang mirip ikut dihitung. batas: banyaknya baris yang dibaca.
+    """
     isi = Path(foto).read_bytes()
     letak, data = 8, b""
     while letak < len(isi):
@@ -137,6 +162,12 @@ def titik(foto, batas=10**9):
     assert dalam == 8 and warna in (2, 6), f"jenis PNG-nya lain: {dalam} bit, warna {warna}"
     n, mentah = {2: 3, 6: 4}[warna], zlib.decompress(data)
     logo = {bytes.fromhex(x): k for k, x in enumerate(("4355c9", "d99a12", "d2512e", "637af0", "e2a730", "e4653f"))}
+    beda, dikenal = 40 if sys.platform == "darwin" else 0, {}
+    def warna_logo(t):
+        if t not in dikenal:
+            dekat = min(logo, key=lambda x: max(abs(a - b) for a, b in zip(x, t)))
+            dikenal[t] = logo[dekat] if max(abs(a - b) for a, b in zip(dekat, t)) <= beda else None
+        return dikenal[t]
     jumlah, atas, baris = [0] * 6, bytearray(lebar * n), lebar * n + 1
     for y in range(min(tinggi, batas)):
         saring, b = mentah[y * baris], bytearray(mentah[y * baris + 1:(y + 1) * baris])
@@ -154,7 +185,7 @@ def titik(foto, batas=10**9):
                 a, c, d = abs(t - kiri), abs(t - naik), abs(t - miring)
                 b[i] = (b[i] + (kiri if a <= c and a <= d else naik if c <= d else miring)) & 255
         for i in range(0, len(b), n):
-            k = logo.get(bytes(b[i:i + 3]))
+            k = warna_logo(bytes(b[i:i + 3]))
             if k is not None:
                 jumlah[k] += 1
         atas = b
@@ -183,7 +214,10 @@ def periksa(proses, folder, jendela, foto, papan, gambar):
     print(f"Tilik {boot['version']} menyala di {alamat}")
 
     assert "<title>Tilik</title>" in minta(alamat, "/"), "halaman utamanya bukan halaman Tilik"
-    assert minta(alamat, "/app/main.js"), "berkas antarmukanya kosong"
+    # Isi halamannya dikirim padat, dan harus utuh setelah dibuka.
+    with urllib.request.urlopen(alamat + "/tilik.wasm", timeout=60) as r:
+        jenis, isi = r.headers["Content-Type"], gzip.decompress(r.read())
+    assert jenis == "application/wasm" and isi[:4] == b"\0asm", f"antarmukanya rusak: {jenis}, {isi[:4]}"
 
     sumber = json.loads(minta(alamat, "/api/sources"))
     assert [s["status"] for s in sumber] == ["ready"], f"data contoh tidak siap: {sumber}"
@@ -213,6 +247,8 @@ def periksa(proses, folder, jendela, foto, papan, gambar):
         assert json.loads(minta(alamat, "/api/boot"))["window"], "jendelanya tidak terbuka"
         print("jendelanya terbuka" + ("" if foto else ", isinya tidak diperiksa"))
         if papan:
+            dilihat = lambda: next(x["seen_at"] for x in json.loads(minta(alamat, "/api/library")) if x["kind"] == "board" and x["id"] == PAPAN)
+            print(f"jendelanya membaca dashboard contoh pada {tunggu('membaca dashboard contohnya', 30, proses, dilihat)}")
             time.sleep(5)
         if foto:
             gagal = potret(foto)
@@ -246,8 +282,10 @@ def main():
     p.add_argument("--salin")
     a = p.parse_args()
     windows = sys.platform == "win32"
-    if (a.foto or a.papan) and not (a.jendela and windows):
-        p.error("--foto dan --papan butuh --jendela, dan hanya bisa di Windows")
+    if (a.foto or a.papan) and not a.jendela:
+        p.error("--foto dan --papan butuh --jendela")
+    if a.foto and sys.platform == "linux":
+        p.error("--foto belum bisa di Linux")
     if a.salin and not a.papan:
         p.error("--salin butuh --papan")
     # Di Windows, berkasnya kadang masih dipegang sebentar setelah Tilik ditutup.

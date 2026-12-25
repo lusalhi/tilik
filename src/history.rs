@@ -157,7 +157,7 @@ fn tiles(v: &Value) -> Vec<&Value> {
     v["tiles"].as_array().map(|l| l.iter().collect()).unwrap_or_default()
 }
 
-/// Judul yang menandai awal sebuah tab, seperti `split` di web/app/layout.js. Kalau cuma satu, itu judul biasa.
+/// Judul yang menandai awal sebuah tab, seperti `split` di native/src/tabs.rs. Kalau cuma satu, itu judul biasa.
 fn tabs<'a>(l: &[&'a Value]) -> Vec<&'a Value> {
     let v: Vec<_> = l.iter().copied().filter(|t| t["kind"] == "heading" && t["opts"]["tab"].is_string()).collect();
     if v.len() > 1 { v } else { vec![] }

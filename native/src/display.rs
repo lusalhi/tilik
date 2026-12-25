@@ -1,4 +1,4 @@
-//! Panel pengaturan tampilan: bentuk, sumbu, warna, dan format nilainya. Pasangannya di web: viz.js.
+//! Panel pengaturan tampilan: bentuk, sumbu, warna, dan format nilainya.
 use crate::ask::Desk;
 use crate::data::{Card, Col, Res};
 use crate::format::{Fmt, is_pct, json_num, prefs, read_num};

@@ -1,4 +1,4 @@
-//! Panel penyusun pertanyaan, langkah demi langkah tanpa SQL. Pasangannya di web: recipe.js.
+//! Panel penyusun pertanyaan, langkah demi langkah tanpa SQL.
 use crate::ask::Desk;
 use crate::data::{Card, Item, Schema, get};
 use crate::filter::editor;
