@@ -1,6 +1,7 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
 use crate::app::{App, Extra, Held};
 use crate::copies::{Copy, free_label};
+use crate::decks::{self, Deck, Template};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
 use crate::origin::{self, Asked, Done, Folder, Found, Mark, Origin};
@@ -129,6 +130,12 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
         .route("/api/pick", post(pick_new))
         .route("/api/pick/{token}", post(pick_deep))
+        .route("/api/decks", post(deck_save))
+        .route("/api/decks/{id}", get(deck_one).put(deck_save_as))
+        .route("/api/templates", get(templates).post(template_save))
+        .route("/api/templates/{id}", put(template_save_as).delete(template_drop))
+        .route("/api/pictures", get(pictures).post(picture_add).layer(DefaultBodyLimit::max(50 << 20)))
+        .route("/api/pictures/{id}", get(picture_one))
         .route("/api/library", get(library))
         .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
         .route("/api/versions/{kind}/{id}", get(versions))
@@ -1111,6 +1118,7 @@ async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Ou
     // Hasilnya tidak mencatat milik pertanyaan mana, jadi semuanya dibuang. Dashboard berikutnya mengisinya lagi.
     a.forget_results(None).await;
     a.tidy_copies().await;
+    a.store.tidy_pictures()?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1163,6 +1171,7 @@ async fn card_one(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.store.touch("card", id);
     let mut v = json!(c);
     v["boards"] = json!(a.store.boards_with(id)?);
+    v["decks"] = json!(a.store.decks_with(id)?);
     v["from"] = source_of(&a, &c.ask);
     v["copy"] = a.store.copy(id)?.map_or(Value::Null, |c| a.copy_view(&c));
     Ok(Json(v))
@@ -1212,14 +1221,74 @@ async fn card_save_as(State(a): Ax, Path(id): Path<i64>, Json(mut c): Json<Card>
     Ok(Json(json!({ "id": id })))
 }
 
+fn card_view(c: &Card) -> Value {
+    json!({ "id": c.id, "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz, "cols": c.cols, "trashed": c.trashed_at.is_some() })
+}
+
 /// Lengkapi kotak dashboard dengan isi pertanyaannya yang sekarang.
 fn fill_tiles(a: &App, v: &mut Value) -> Res<()> {
     for t in v["tiles"].as_array_mut().into_iter().flatten() {
         let Some(c) = t["card_id"].as_i64() else { continue };
         let c = a.store.card(c)?;
-        t["card"] = json!({ "id": c.id, "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz, "cols": c.cols, "trashed": c.trashed_at.is_some() });
+        t["card"] = card_view(&c);
     }
     Ok(())
+}
+
+// Presentasi
+
+/// Pertanyaan yang disebut di sebuah isi. Yang sudah dihapus permanen tidak ikut, dan slide memberi tahu bahwa isinya hilang.
+fn cards_of(a: &App, body: &Value) -> Value {
+    let mut ids = std::collections::BTreeSet::new();
+    decks::named(body, "card", &mut ids);
+    ids.into_iter().filter_map(|id| a.store.card(id).ok()).map(|c| card_view(&c)).collect()
+}
+
+async fn deck_one(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let d = a.store.deck(id)?;
+    a.store.touch("deck", id);
+    let mut v = json!(d);
+    v["cards"] = cards_of(&a, &d.body);
+    Ok(Json(v))
+}
+fn put_deck(a: &App, id: i64, mut d: Deck) -> Out {
+    d.id = id;
+    let id = a.store.save_deck(&d)?;
+    a.store.touch("deck", id);
+    Ok(Json(json!({ "id": id })))
+}
+async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
+    put_deck(&a, 0, d)
+}
+async fn deck_save_as(State(a): Ax, Path(id): Path<i64>, Json(d): Json<Deck>) -> Out {
+    put_deck(&a, id, d)
+}
+
+async fn templates(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.templates()?)))
+}
+async fn template_save(State(a): Ax, Json(x): Json<Template>) -> Out {
+    Ok(Json(json!({ "id": a.store.save_template(&Template { id: 0, ..x })? })))
+}
+async fn template_save_as(State(a): Ax, Path(id): Path<i64>, Json(x): Json<Template>) -> Out {
+    Ok(Json(json!({ "id": a.store.save_template(&Template { id, ..x })? })))
+}
+async fn template_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.store.drop_template(id)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn pictures(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.pictures()?)))
+}
+async fn picture_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    let p = tokio::task::block_in_place(|| decks::picture(&q.name, &body))?;
+    Ok(Json(a.store.save_picture(&p)?))
+}
+/// Isi sebuah gambar tidak pernah berubah, jadi browser boleh menyimpannya.
+async fn picture_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
+    let p = a.store.load_picture(id)?;
+    Ok(([(header::CONTENT_TYPE, p.mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], p.data).into_response())
 }
 
 async fn board_one(State(a): Ax, Path(id): Path<i64>) -> Out {
@@ -1236,6 +1305,9 @@ async fn versions(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Out {
 async fn version_one(State(a): Ax, Path((kind, id, version)): Path<(String, i64, i64)>) -> Out {
     let mut v = a.store.version(&kind, id, version)?;
     fill_tiles(&a, &mut v)?;
+    if kind == "deck" {
+        v["cards"] = cards_of(&a, &v["body"]);
+    }
     Ok(Json(v))
 }
 

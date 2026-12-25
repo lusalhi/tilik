@@ -27,10 +27,14 @@ duckdb = { version = "=1.20001.0", default-features = false, features = ["bundle
 fallible-iterator = "0.2"
 futures-util = "0.3"
 iana-time-zone = "0.1"
+# Gambar untuk slide.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12", "webpki-roots"] }
 open = "5"
 oracledb = "=26.0.0-beta.7"
 postgres-protocol = "0.6"
+# Logo berbentuk SVG digambar jadi PNG, karena tidak semua PowerPoint bisa membukanya.
+resvg = { version = "0.48", default-features = false, features = ["text", "system-fonts"] }
 rusqlite = { version = "0.44", features = ["bundled", "functions", "hooks", "column_decltype"] }
 ring = "0.17"
 rust-embed = "8"
