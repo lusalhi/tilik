@@ -3,6 +3,7 @@ use crate::app::{Page, Shell};
 use crate::data::{Item, Schema, Source, get};
 use crate::format::{ago, count};
 use crate::look::*;
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::prelude::*;
 use std::rc::Rc;
@@ -28,7 +29,7 @@ pub fn kind(x: &Item) -> &'static str {
 
 /// Satu pilihan: ikon, nama, dan keterangannya.
 fn pick(w: f64, mark: &str, idea: bool, name: &str, note: String, go: impl Fn() + 'static) -> View {
-    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
+    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
         .child(row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(if idea { WARN_WASH } else { NOOK }).text_color(if idea { WARN } else { INK2 }).child(icon(mark, 18.0)))
         .child(view().flex_1().child(say(name.to_string(), 650, 14.0, 21.0).truncate()).child(say(note, 450, 12.0, 18.0).text_color(INK2).truncate()))
 }
@@ -88,7 +89,7 @@ pub fn home(sh: Shell) -> View {
         view().w(p(w)).self_center().pt(p(28.0)).pb(p(80.0))
             .child(say("What do you want to look at?", 700, 27.0, 33.75).letter_spacing(p(-0.54)).mt(p(10.0)).mb(p(18.0)))
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
-                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
+                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
                     "/data" => sh.go(Page::Data),
                     "/ask" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),

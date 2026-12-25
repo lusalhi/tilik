@@ -2,6 +2,7 @@
 use crate::look::*;
 use crate::over::{Go, away};
 use crate::query::{Group, Pick};
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
@@ -143,7 +144,7 @@ pub fn columns(groups: &[Group], only: impl Fn(&Pick) -> bool, go: impl Fn(&Grou
 /// Baris yang bisa diklik di dalam kotak melayang.
 pub fn tap(sign: &str, name: impl Into<String>, on: Option<bool>, go: impl Fn() + 'static) -> View {
     let (name, go) = (name.into(), Rc::new(go) as Go);
-    row().min_h(p(33.0)).px(p(10.0)).py(p(5.0)).gap(p(10.0)).rounded(p(8.0)).flex_none().cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Menuitem).label(name.clone()).on_press(move || away(&go))
+    row().min_h(p(33.0)).px(p(10.0)).py(p(5.0)).gap(p(10.0)).rounded(p(8.0)).flex_none().cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Menuitem).label(name.clone()).on_press(move || away(&go))
         .when(!sign.is_empty(), |v| v.child(icon(sign, 16.0).text_color(INK3)))
         .child(say(name, 550, 13.5, 20.0).flex_1())
         .when_some(on, |v, on| v.child(view().w(p(16.0)).flex_none().when(on, |v| v.child(icon("check", 16.0)))))

@@ -16,6 +16,7 @@ use crate::saves::{Meta, history, save_form, work};
 use crate::tabs::{join, split};
 use crate::shot;
 use crate::sketch::Sketch;
+use crate::soft::*;
 use crate::tile::{Seen, grab, tile};
 use crate::ui::*;
 use crate::vars::{fill, is_set, param};
@@ -82,6 +83,8 @@ pub struct Hold {
     y: f64,
     /// Susunan kalau dilepas sekarang.
     to: Rc<Vec<Tile>>,
+    /// Sudah dilepas dan tinggal ditaruh. Salah kalau geserannya dibatalkan.
+    done: Option<bool>,
 }
 /// Versi lama yang sedang dilihat. Isinya jadi suntingan yang belum disimpan.
 struct Old {
@@ -409,6 +412,7 @@ impl Bench {
         (untracked(broad) + GAP) / COLS as f64
     }
     pub fn lift(&self, k: u32, size: bool) {
+        self.settle();
         let base: Vec<Tile> = self.here().iter().map(slight).collect();
         let Some(i) = base.iter().position(|t| t.k == k) else { return };
         let (spot, base) = (place(&base, untracked(broad)).0[i], Rc::new(base));
@@ -416,18 +420,29 @@ impl Bench {
         if !size {
             self.pick.set(Some(k));
         }
-        self.hold.set(Some(Rc::new(Hold { k, size, spot, from: self.down.get_untracked(), to: base.clone(), base, by: (0.0, 0.0), y: 0.0 })));
+        self.hold.set(Some(Rc::new(Hold { k, size, spot, from: self.down.get_untracked(), to: base.clone(), base, by: (0.0, 0.0), y: 0.0, done: None })));
     }
     /// at: sejauh apa tetikusnya bergerak, dan tingginya di jendela. Kosong: hanya halamannya yang bergulir.
     pub fn carry(&self, at: Option<(f64, f64, f64)>) {
-        let Some(h) = self.hold.get_untracked() else { return };
+        let Some(h) = self.hold.get_untracked().filter(|h| h.done.is_none()) else { return };
         let ((x, y), high) = at.map_or((h.by, h.y), |a| ((a.0, a.1), a.2));
         let (cols, rows) = ((x / self.column()).round() as i32, ((y + self.down.get_untracked() - h.from) / ROW).round() as i32);
         let to = Rc::new(drag(&h.base, h.k, h.size, cols, rows));
+        if at_of(&to) != at_of(&h.to) {
+            glide();
+        }
         self.hold.set(Some(Rc::new(Hold { by: (x, y), y: high, to, ..(*h).clone() })));
     }
     pub fn land(&self, keep: bool) {
-        let Some(h) = self.hold.get_untracked() else { return };
+        let Some(h) = self.hold.get_untracked().filter(|h| h.done.is_none()) else { return };
+        // Kotaknya ditaruh dulu di tempat ia dilepas, baru meluncur ke tempatnya.
+        self.hold.set(Some(Rc::new(Hold { done: Some(keep), ..(*h).clone() })));
+        let me = *self;
+        self.home.run(|| set_timeout(Duration::from_millis(20), move || me.settle()));
+    }
+    fn settle(&self) {
+        let Some((h, keep)) = self.hold.get_untracked().and_then(|h| h.done.map(|d| (h, d))) else { return };
+        glide();
         batch(|| {
             self.hold.set(None);
             if keep {
@@ -442,6 +457,7 @@ impl Bench {
         self.arrange(&nudge(&self.here().iter().map(slight).collect::<Vec<_>>(), k, size, x, y));
     }
     fn arrange(&self, to: &[Tile]) {
+        glide();
         self.change(|b| for t in &mut b.tiles {
             if let Some(n) = to.iter().find(|n| n.k == t.k) {
                 (t.x, t.y, t.w, t.h) = (n.x, n.y, n.w, n.h);
@@ -462,6 +478,11 @@ impl Bench {
         }));
     }
 }
+fn at_of(all: &[Tile]) -> Vec<(i32, i32, i32, i32)> {
+    all.iter().map(|t| (t.x, t.y, t.w, t.h)).collect()
+}
+/// Tinggi baris tombol saat menyunting, beserta jaraknya.
+const TOOLS: f32 = 56.0;
 /// Lebar tempat kotak-kotaknya.
 fn broad() -> f64 {
     (window().width.0 as f64).min(WIDEST) - SIDE * 2.0
@@ -574,7 +595,7 @@ fn show(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> View
                     Some(old_bar(&o.at, &lost, move || b.cancel()).mb(p(12.0)))
                 }))
                 .child(dynamic(move || Some(say(about.get()?, 450, 14.0, 21.0).text_color(INK2).max_w(p(640.0)).mt(p(if untracked(old) { 0.0 } else { -6.0 })).mb(p(14.0)))))
-                .child(when(move || b.edit.get(), move || toolbar(b)))
+                .child(when(move || b.edit.get(), move || toolbar(b).fade(160.0)))
                 .child(cards(b))),
     );
     view().flex_1().child(head(b)).child(scrolls)
@@ -600,7 +621,23 @@ fn cards(b: Bench) -> View {
         let at = move || b.hold.with(|h| h.as_ref().map_or((0.0, 0.0, 0.0, 0.0), |h| of(h.k)));
         view().absolute().left(move || p(at().0)).top(move || p(at().1)).w(move || p(at().2)).h(move || p(at().3)).rounded(p(12.0)).bg(fade(LINK, 0.17, 0.17))
     };
-    view().child(dynamic(move || none.get().then(|| {
+    // Pindah tab mengganti semua kotaknya, jadi isinya memudar masuk seperti halaman baru.
+    let (m, last) = (motion(), RefCell::new(b.tab.get_untracked()));
+    effect(move || {
+        let now = b.tab.get();
+        if last.replace(now.clone()) != now {
+            drop(m.play(FADE.spec()));
+        }
+    });
+    // Kotaknya digeser setinggi baris tombol yang muncul atau hilang di atasnya.
+    let mode = Slot::new(b.edit.get_untracked());
+    effect(move || {
+        let now = b.edit.get();
+        if mode.replace(now) != now {
+            drop(m.play(from(if now { -TOOLS } else { TOOLS })));
+        }
+    });
+    view().bind_motion(&m).child(dynamic(move || none.get().then(|| {
         let note = if b.edit.get() { "Add cards from saved questions, headings, or notes with the buttons above." } else { "Press Edit to start adding cards." };
         empty("board", if b.tab.with(Option::is_none) { "This dashboard is empty" } else { "This tab is empty" }, note)
     })))
@@ -610,19 +647,26 @@ fn cards(b: Bench) -> View {
                 let (c, edit) = x.get_untracked();
                 let k = c.k;
                 let lifted = computed(move || b.hold.with(|h| h.as_ref().is_some_and(|h| h.k == k)));
-                let at = computed(move || match b.hold.get().filter(|h| h.k == k && !h.size) {
-                    Some(h) => (h.spot.0 + h.by.0, h.spot.1 + h.by.1 + b.down.get() - h.from, h.spot.2, h.spot.3),
+                // Selama digeser letaknya tetap, dan yang bergerak hanya gambarnya. Jadi ia selalu tepat di bawah tetikus.
+                let mine = move || b.hold.get().filter(|h| h.k == k && !h.size);
+                let by = computed(move || mine().map_or((0.0, 0.0), |h| (h.by.0, h.by.1 + b.down.get() - h.from)));
+                let let_go = computed(move || mine().is_some_and(|h| h.done.is_some()));
+                let at = computed(move || match mine() {
+                    Some(h) if let_go.get() => (h.spot.0 + by.get().0, h.spot.1 + by.get().1, h.spot.2, h.spot.3),
+                    Some(h) => h.spot,
                     None => of(k),
                 });
+                let away = move || if let_go.get() { (0.0, 0.0) } else { by.get() };
                 let size = computed(move || {
                     let s = at.get();
                     (s.2, s.3)
                 });
                 view().absolute().left(move || p(at.get().0)).top(move || p(at.get().1)).w(move || p(at.get().2)).h(move || p(at.get().3))
-                    .z_index(move || if lifted.get() { 5 } else { 0 }).opacity(move || if lifted.get() { 0.94f32 } else { 1.0 })
-                    .child(when(move || lifted.get(), || view().absolute().inset(p(0.0)).rounded(p(12.0)).shadow(float())))
+                    .z_index(move || if lifted.get() { 5 } else { 0 }).transition_opacity().duration(120.0).opacity(move || if lifted.get() { 0.94f32 } else { 1.0 })
+                    .translate_x(move || p(away().0)).translate_y(move || p(away().1))
+                    .child(when(move || lifted.get(), || view().absolute().inset(p(0.0)).rounded(p(12.0)).shadow(float()).fade(120.0)))
                     .child(tile(b, c, size, edit))
-                    .when(edit, |v| v.child(when(roomy, move || grab(b, k, true, row().absolute().right(p(2.0)).bottom(p(2.0)).w(p(22.0)).h(p(22.0)).justify_center().rounded(p(5.0)).text_color(INK3).hover(|s| s.text_color(LINK)).tooltip(hint("Drag to resize")).child(icon("grip", 12.0))))))
+                    .when(edit, |v| v.child(when(roomy, move || grab(b, k, true, row().absolute().right(p(2.0)).bottom(p(2.0)).w(p(22.0)).h(p(22.0)).justify_center().rounded(p(5.0)).text_color(INK3).soft().hover(|s| s.text_color(LINK)).tooltip(hint("Drag to resize")).child(icon("grip", 12.0))))))
             })))
 }
 
@@ -867,7 +911,7 @@ fn progress(b: Bench) -> AnyElement {
     dynamic(move || {
         let (busy, t) = now.get().filter(|_| late.get())?;
         let me = element_ref();
-        Some(row().element_ref(&me).h(p(28.0)).px(p(8.0)).gap(p(7.0)).flex_none().rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(t.clone()).text_color(if busy { INK2 } else { WARN })
+        Some(row().element_ref(&me).h(p(28.0)).px(p(8.0)).gap(p(7.0)).flex_none().rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(t.clone()).text_color(if busy { INK2 } else { WARN })
             .on_press(move || b.sh.panel_by(&me, 330.0, move || view().p(p(5.0)).child(dynamic(move || listed(b)))))
             .child(if busy { spinner(12.0).into_element() } else { icon("alert", 14.0).into_element() }).child(say(t, 550, 12.5, 18.75)))
     })

@@ -12,13 +12,14 @@ use crate::model::{Chart, blocked, is_kpi};
 use crate::over::{Row, item};
 use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
 use crate::shot::flat;
+use crate::soft::*;
 use crate::table::{pivot, table};
 use crate::ui::*;
 use nsh_core::element::input;
 use nsh_core::keymap::OverFocused;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell as Slot, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
@@ -73,7 +74,7 @@ pub fn tile(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement
         ("heading", true) => row().size_full().gap(p(8.0)).pr(p(26.0)).child(rename(words, "Section heading", (700, 17.0, 23.0), write).ml(p(-9.0))).child(grab(b, k, false, view().flex_1().h(p(32.0)))).child(tools(b, k)).into_element(),
         ("heading", _) => row().size_full().child(say(move || SharedString::from(words()), 700, 17.0, 23.0).letter_spacing(p(-0.17)).truncate()).into_element(),
         ("text", true) => frame().child(row().h(p(37.0)).pt(p(9.0)).pl(p(15.0)).pr(p(9.0)).flex_none().child(grab(b, k, false, row().flex_1().h(p(28.0)).child(say("Note", 450, 14.0, 21.0).text_color(INK2)))).child(tools(b, k)))
-            .child(view().flex_1().mt(p(6.0)).mx(p(12.0)).mb(p(12.0)).px(p(11.0)).py(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS))
+            .child(view().flex_1().mt(p(6.0)).mx(p(12.0)).mb(p(12.0)).px(p(11.0)).py(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS))
                 .child(input().multiline(true).flex_1().font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).line_height(p(21.0)).text_color(INK).placeholder("Write a note. You can use **bold**, *italic*, - lists, and [links](https://...).").placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).default_value(untracked(words)).on_change(move |s: &str| write(s.to_string())))).into_element(),
         ("text", _) => frame().child(scroll().flex_1().child(dynamic(move || view().px(p(16.0)).py(p(14.0)).gap(p(7.0)).children(note(&words()))))).into_element(),
         _ => card(b, c, size, edit),
@@ -242,14 +243,14 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         })
     };
     let info = card.description.clone().unwrap_or_default();
-    let look = signal(false);
+    let (look, room) = (signal(false), signal(None::<ElementRef>));
     // Hasil yang tidak bisa diperbarui: kapan dihitung, alasannya, dan tombol untuk mencoba lagi.
     let aged = {
         let c = c.clone();
         move |tiny: bool| {
             let (at, e) = state.with(|s| s.at.clone().zip(s.error.clone().filter(|_| !s.busy && s.chart.is_some())))?;
             let (me, c, when) = (element_ref(), c.clone(), crate::format::when(&at));
-            Some(row().element_ref(&me).h(p(24.0)).px(p(6.0)).gap(p(4.0)).flex_none().rounded(p(6.0)).text_color(WARN).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Could not update")
+            Some(row().element_ref(&me).h(p(24.0)).px(p(6.0)).gap(p(4.0)).flex_none().rounded(p(6.0)).text_color(WARN).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Could not update")
                 .on_press(move || {
                     let (c, e, when) = (c.clone(), e.clone(), when.clone());
                     sh.panel_by(&me, 300.0, move || {
@@ -283,16 +284,32 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                 let pen = tool("Title and click", 28.0, icon("pencil", 14.0)).element_ref(&me).on_press(move || title_panel(b, k, &me));
                 return line.child(grab(b, k, false, about(row().flex_1().min_w(p(0.0)).h(p(28.0)).gap(p(7.0)).child(name)))).child(row().flex_none().child(pen).child(tools(b, k)));
             }
+            // Tombolnya mendorong judul kartu angka, jadi keduanya meluncur bersama.
+            let spot = element_ref();
+            if kpi {
+                room.set(Some(spot));
+            }
             let tight = tiny || kpi && size.with(|s| s.0 <= 380.0);
-            about(line.child(name.cursor_pointer().hover(|s| s.text_color(LINK)).on_press(open)))
-                .when_some(to, |v, to| v.child(view().text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
+            about(line.child(name.cursor_pointer().soft().hover(|s| s.text_color(LINK)).on_press(open)))
+                .when_some(to, |v, to| v.child(view().soft().opacity(move || if seen() { 1.0f32 } else { 0.0 }).text_color(INK3).tooltip(hint(&format!("Click a value to open \u{201c}{to}\u{201d}"))).child(icon("link", 14.0))))
                 .child(view().flex_grow(1.0)).children(aged(tight).or_else(|| card_age(sh, &state.with(|s| s.chart.as_ref().map(|c| c.res.copies.clone()))?, tight)))
-                .child(view().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
+                .child(view().element_ref(&spot).soft().w(move || p(if kpi && !seen() { 0.0 } else { 28.0 })).ml(p(if kpi { -4.0 } else { 0.0 })).h(p(28.0)).flex_none().overflow_hidden().opacity(move || if seen() { 1.0f32 } else { 0.0f32 }).focus_within(|s| s.w(p(28.0)).opacity(1.0)).child(tool("More", 28.0, icon("more", 16.0)).on_press(move |e: &PressEvent| more(e))))
         }
     };
     let hover = Hover::new(sh, c.seen);
-    frame().on_mouse_enter(move |_: &MouseEvent| look.set(true)).on_mouse_leave(move |_: &MouseEvent| look.set(false)).child(dynamic(move || {
+    let point = move |on: bool| {
+        if let Some(r) = room.get_untracked() {
+            nudge(&r);
+        }
+        look.set(on);
+    };
+    let (full, m) = (Slot::new(state.with_untracked(|s| s.chart.is_some())), motion());
+    frame().on_mouse_enter(move |_: &MouseEvent| point(true)).on_mouse_leave(move |_: &MouseEvent| point(false)).child(dynamic(move || {
         let s = state.get();
+        // Isi yang baru datang memudar masuk. Isi yang hanya diperbarui langsung berganti.
+        if s.chart.is_some() && !full.replace(s.chart.is_some()) {
+            let _ = m.entering(FADE.spec());
+        }
         let (w, h) = size.get();
         let jumps = leaps();
         hover.click.set(Some(click.clone()).filter(|_| jumps || drills));
@@ -300,7 +317,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         let kpi = s.chart.as_ref().filter(|c| !card.trashed && is_kpi(&c.opts.kind) && !c.res.rows.is_empty()).cloned();
         if let Some(c) = kpi {
             let go = go.clone();
-            return figure(c, (w, h), tiny, edit, hover, &bar, jumps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>));
+            return figure(c, (w, h), tiny, edit, hover, &bar, jumps.then(|| Rc::new(move || go(&Dot::default(), None)) as Rc<dyn Fn()>)).bind_motion(&m);
         }
         let flat = !card.trashed && s.chart.as_deref().is_some_and(flat);
         let body = match (&s.chart, &s.error) {
@@ -313,7 +330,7 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         };
         view().size_full()
             .child(row().h(p(37.0)).pt(p(9.0)).pl(p(15.0)).pr(p(9.0)).flex_none().child(bar(Some(w - 26.0), tiny)))
-            .child(view().flex_1().pt(p(if flat { 6.0 } else { 4.0 })).pl(p(if flat { 0.0 } else { 15.0 })).child(body))
+            .child(view().flex_1().pt(p(if flat { 6.0 } else { 4.0 })).pl(p(if flat { 0.0 } else { 15.0 })).bind_motion(&m).child(body))
     })).into_element()
 }
 

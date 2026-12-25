@@ -1,6 +1,7 @@
 //! Yang melayang di atas halaman: menu, dialog, dan pemberitahuan singkat.
 use crate::app::Shell;
 use crate::look::*;
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::keymap::When;
 use nsh_core::prelude::*;
@@ -231,6 +232,9 @@ const HEAD_H: f64 = 52.0;
 const ITEM_H: f64 = 33.0;
 
 pub fn overlay(sh: Shell) -> AnyElement {
+    fade_when_shut(move || sh.dialog.with(Option::is_some));
+    fade_when_shut(move || sh.panel.with(Option::is_some));
+    fade_when_shut(move || sh.over.with(Option::is_some));
     view().absolute().left(p(0.0)).top(p(0.0)).size_full().pointer_events(PointerEvents::BoxNone)
         .child(dynamic(move || Some(frame(sh, sh.dialog.get()?))))
         .child(dynamic(move || Some(sheet(sh, sh.panel.get()?))))
@@ -242,7 +246,7 @@ pub fn overlay(sh: Shell) -> AnyElement {
 pub fn dropdown(sh: Shell, name: &'static str, shown: impl Fn() -> String + 'static, find: Option<&'static str>, rows: impl Fn() -> Vec<Row> + 'static) -> View {
     let me = element_ref();
     let rows = Rc::new(rows);
-    row().element_ref(&me).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label(name)
+    row().element_ref(&me).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label(name)
         .child(say(move || SharedString::from(shown()), 550, 14.0, 21.0).text_color(INK).truncate().flex_1()).child(icon("chevDown", 14.0).text_color(INK3))
         .on_press(move || {
             let (me, rows) = (me.clone(), rows.clone());
@@ -414,7 +418,7 @@ fn menu(sh: Shell, m: Menu) -> View {
     });
     view().absolute().left(p(0.0)).top(p(0.0)).size_full()
         .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().on_press(shut).on_wheel(move |_: &WheelEvent| shut()))
-        .child(view().absolute().left(p(left)).top(p(top)).w(p(w)).h(move || p(if find.is_some() { shown.with(|r| r.iter().map(Row::tall).sum::<f64>().max(43.0) + 12.0 + extra).min(h) } else { h })).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Menu)
+        .child(view().enter(DROP).absolute().left(p(left)).top(p(top)).w(p(w)).h(move || p(if find.is_some() { shown.with(|r| r.iter().map(Row::tall).sum::<f64>().max(43.0) + 12.0 + extra).min(h) } else { h })).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Menu)
             .when_some(find, |v, hold| v.child(row().h(p(FIND_H - 1.0)).flex_none().px(p(13.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 15.0))
                 .child(line(q, hold, true).on_change(move |t: &str| {
                     let rows = sift(&all, t);
@@ -430,7 +434,9 @@ fn sheet(sh: Shell, m: Panel) -> View {
             sh.shut();
         }
     });
-    let tall = signal(0.0f64);
+    // Tingginya baru diketahui setelah dipasang, jadi baru muncul setelah letaknya benar.
+    let (tall, show) = (signal(0.0f64), motion());
+    show.value(MotionChannel::Opacity).set(0.0);
     let Panel { x, top, low, w, make } = m;
     let size = move || (window().width.0 as f64, window().height.0 as f64);
     // Di bawah tombolnya. Kalau tidak muat, di atasnya. Kalau tidak muat juga, digeser sampai muat.
@@ -440,9 +446,14 @@ fn sheet(sh: Shell, m: Panel) -> View {
     };
     view().absolute().left(p(0.0)).top(p(0.0)).size_full()
         .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().on_press(move || sh.shut()))
-        .child(view().absolute().left(move || p(x.min(size().0 - w - 8.0).max(8.0))).top(move || p(y())).w(p(w)).max_h(move || p(size().1 - 16.0)).opacity(move || if tall.get() > 0.0 { 1.0f32 } else { 0.0 })
+        .child(view().absolute().left(move || p(x.min(size().0 - w - 8.0).max(8.0))).top(move || p(y())).w(p(w)).max_h(move || p(size().1 - 16.0)).bind_motion(&show)
             .bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Dialog).label("Options")
-            .on_layout(move |b: &Bounds<Points>| tall.set(b.size.height.0 as f64))
+            .on_layout(move |b: &Bounds<Points>| {
+                if tall.get_untracked() == 0.0 {
+                    drop(show.play(DROP.spec()));
+                }
+                tall.set(b.size.height.0 as f64);
+            })
             .child(scroll().max_h(move || p(size().1 - 18.0)).child(make())))
 }
 
@@ -457,8 +468,8 @@ fn frame(sh: Shell, d: Dialog) -> View {
     let (body, foot) = (d.make)();
     let w = d.w;
     view().absolute().left(p(0.0)).top(p(0.0)).size_full().items_center().justify_center()
-        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().bg(rgba(0x09141275)).on_press(shut))
-        .child(view().w(move || p((window().width.0 as f64 - 24.0).min(w))).max_h(move || p(window().height.0 as f64 - 40.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Dialog).label(d.title.clone())
+        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().bg(rgba(0x09141275)).fade(140.0).on_press(shut))
+        .child(view().enter(GROW).w(move || p((window().width.0 as f64 - 24.0).min(w))).max_h(move || p(window().height.0 as f64 - 40.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Dialog).label(d.title.clone())
             .child(view().flex_row().items_start().gap(p(12.0)).flex_none().pl(p(22.0)).pr(p(14.0)).pt(p(17.0)).pb(p(10.0)).child(say(d.title, 700, 18.0, 27.0).pt(p(3.0)).flex_1()).child(tool("Close", 34.0, icon("x", 16.0)).on_press(shut)))
             .child(scroll().max_h(move || p(window().height.0 as f64 - 170.0)).child(view().px(p(22.0)).pt(p(4.0)).pb(p(20.0)).child(body)))
             .when(!foot.is_empty(), |v| v.child(row().h(p(61.0)).flex_none().px(p(22.0)).gap(p(8.0)).justify_end().border_t(p(1.0)).border_t_color(LINE2).children(foot))))
@@ -466,13 +477,14 @@ fn frame(sh: Shell, d: Dialog) -> View {
 
 /// Pemberitahuan singkat di bawah tengah jendela.
 pub fn toasts(sh: Shell) -> AnyElement {
+    fade_when_shut(move || sh.toast.with(Option::is_some));
     dynamic(move || {
         let t = sh.toast.get()?;
         let shut = move || sh.toast.set(None);
         let (back, ink, mark, link) = if t.bad { (0x4a1715, 0xeef6f4, 0xffaaa5, 0xffc9c5) } else { (0x14312c, 0xeef6f4, 0x6fd3c3, 0x8fe3d5) };
-        let small = || row().rounded(p(6.0)).px(p(8.0)).py(p(3.0)).flex_none().cursor_pointer().hover(|s| s.bg(rgba(0xffffff1f)));
+        let small = || row().rounded(p(6.0)).px(p(8.0)).py(p(3.0)).flex_none().cursor_pointer().soft().hover(|s| s.bg(rgba(0xffffff1f)));
         Some(row().absolute().left(p(0.0)).bottom(p(22.0)).w_full().justify_center().pointer_events(PointerEvents::BoxNone)
-            .child(row().gap(p(10.0)).pl(p(14.0)).pr(p(10.0)).py(p(10.0)).max_w(move || p((window().width.0 as f64 - 24.0).min(620.0))).rounded(p(12.0)).bg(rgb(back)).shadow(float()).accessible(true).role(AccessibilityRole::Alert)
+            .child(row().enter(RISE).gap(p(10.0)).pl(p(14.0)).pr(p(10.0)).py(p(10.0)).max_w(move || p((window().width.0 as f64 - 24.0).min(620.0))).rounded(p(12.0)).bg(rgb(back)).shadow(float()).accessible(true).role(AccessibilityRole::Alert)
                 .child(icon(if t.bad { "alert" } else { "ok" }, 16.0).text_color(rgb(mark)))
                 .child(say(t.text.clone(), 550, 14.0, 21.0).text_color(rgb(ink)).flex_shrink(1.0))
                 .when_some(t.act.clone(), |v, (name, go)| v.child(small().child(say(name, 700, 14.0, 21.0).text_color(rgb(link))).on_press(move || {

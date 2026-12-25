@@ -8,6 +8,7 @@ use crate::format::{Fmt, ago, count, date, num, show};
 use crate::look::*;
 use crate::query::mark;
 use crate::over::{Row, dropdown, item, risky, select};
+use crate::soft::*;
 use crate::ui::*;
 use crate::upload::{dropped, pick};
 use nsh_core::prelude::*;
@@ -477,8 +478,12 @@ fn column(sh: Shell, f: Signal<Rc<Field>>, open: Signal<Option<i64>>, around: Si
             .child(row().gap(p(8.0)).child(switch("Hide this column", move || f.with(|f| f.hidden), move |on| edit(|f, v| f.hidden = v == true, "hidden", on.into()))).child(view().flex_1()).child(say(now.db_type.clone(), 450, 13.0, 19.5).font_family(MONO).text_color(INK2)))
             .child(known)
     };
-    view().child(view().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(untracked(|| f.with(|f| f.label.clone()))).hover(|s| s.bg(fade(WASH, 0.55, 0.55))).on_press(move || open.set(if untracked(|| on.get()) { None } else { Some(id) })).child(face))
-        .child(when(move || on.get(), form))
+    // Dipotong, supaya isinya terbuka dan tertutup bersama barisnya tanpa menimpa baris di bawahnya.
+    view().overflow_hidden().child(view().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(untracked(|| f.with(|f| f.label.clone()))).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55))).on_press(move || {
+        glide();
+        open.set(if untracked(|| on.get()) { None } else { Some(id) });
+    }).child(face))
+        .child(when(move || on.get(), move || form().fade(180.0)))
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use crate::app::{Page, Shell};
 use crate::data::{Schema, Source, get};
 use crate::home::sign;
 use crate::look::*;
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::element::input;
 use nsh_core::keymap::When;
@@ -59,6 +60,7 @@ fn library(sh: Shell) -> Vec<Found> {
 }
 
 pub fn finder(sh: Shell, open: Signal<bool>) -> AnyElement {
+    fade_when_shut(move || open.get());
     when(move || open.get(), move || panel(sh, open)).into_element()
 }
 
@@ -141,8 +143,8 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         out
     });
     view().absolute().left(p(0.0)).top(p(0.0)).size_full().items_center()
-        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().bg(rgba(0x09141275)).on_press(move || open.set(false)))
-        .child(view().mt(move || p(window().height.0 as f64 * 0.12)).w(width).max_h(move || p(window().height.0 as f64 * 0.6)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden()
+        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().bg(rgba(0x09141275)).fade(120.0).on_press(move || open.set(false)))
+        .child(view().enter(DROP).mt(move || p(window().height.0 as f64 * 0.12)).w(width).max_h(move || p(window().height.0 as f64 * 0.6)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden()
             .child(row().h(p(55.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3)
                 .child(icon("search", 16.0))
                 .child(input().flex_1().h(p(54.0)).font_family(SANS).font_weight(FontWeight(450)).text_size(p(16.0)).text_color(INK).placeholder("Search tables, questions, or dashboards").placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).auto_focus(true)

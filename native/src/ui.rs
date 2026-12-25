@@ -3,6 +3,7 @@ use crate::format::grew_mark;
 use crate::look::*;
 use crate::model::Mood;
 use crate::plot::Tip;
+use crate::soft::*;
 use nsh_core::element::{ImageSrc, Input, input};
 use nsh_core::prelude::*;
 use std::collections::HashMap;
@@ -78,7 +79,7 @@ pub fn row() -> View {
     view().flex_row().items_center()
 }
 fn press(name: impl IntoReactive<SharedString>, h: f64) -> View {
-    row().h(p(h)).rounded(p(8.0)).flex_none().cursor_pointer().accessible(true).role(AccessibilityRole::Button).label(name).focusable(true)
+    row().h(p(h)).rounded(p(8.0)).flex_none().cursor_pointer().accessible(true).role(AccessibilityRole::Button).label(name).focusable(true).active(|s| s.scale(0.97))
 }
 /// Keterangan singkat sebuah tombol atau ikon.
 pub fn hint(t: &str) -> AnyElement {
@@ -86,7 +87,7 @@ pub fn hint(t: &str) -> AnyElement {
 }
 /// Tombol yang isinya hanya ikon.
 pub fn tool(name: &'static str, size: f64, inside: impl IntoElement) -> View {
-    press(name, size).w(p(size)).justify_center().text_color(INK2).hover(|s| s.bg(WASH).text_color(INK)).tooltip(hint(name)).child(inside)
+    press(name, size).w(p(size)).justify_center().text_color(INK2).soft().hover(|s| s.bg(WASH).text_color(INK)).tooltip(hint(name)).child(inside)
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -98,16 +99,16 @@ pub enum Kind {
 pub fn button(kind: Kind, sign: &str, name: &'static str) -> View {
     let b = press(name, 34.0).px(p(13.0)).gap(p(7.0)).border(p(1.0));
     let b = match kind {
-        Kind::Main => b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).hover(|s| s.bg(ACTION2).border_color(ACTION2)),
-        Kind::Soft => b.bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)),
-        Kind::Bare => b.border_color(fade(CARD, 0.0, 0.0)).text_color(INK2).hover(|s| s.bg(WASH).text_color(INK)),
-        Kind::Danger => b.bg(DANGER).border_color(DANGER).text_color(ON_DANGER).hover(|s| s.opacity(0.92)),
+        Kind::Main => b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).soft().hover(|s| s.bg(ACTION2).border_color(ACTION2)),
+        Kind::Soft => b.bg(CARD).border_color(EDGE).text_color(INK).soft().hover(|s| s.bg(WASH)),
+        Kind::Bare => b.border_color(fade(CARD, 0.0, 0.0)).text_color(INK2).soft().hover(|s| s.bg(WASH).text_color(INK)),
+        Kind::Danger => b.bg(DANGER).border_color(DANGER).text_color(ON_DANGER).soft().hover(|s| s.opacity(0.92)),
     };
     b.when(!sign.is_empty(), |b| b.child(icon(sign, 16.0))).child(say(name, 600, 13.5, 20.0))
 }
 /// Tombol kecil di dalam daftar.
 pub fn small(sign: &str, name: &'static str) -> View {
-    press(name, 28.0).px(p(9.0)).gap(p(5.0)).border(p(1.0)).bg(CARD).border_color(EDGE).text_color(INK).hover(|s| s.bg(WASH)).when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).child(say(name, 600, 12.5, 18.75))
+    press(name, 28.0).px(p(9.0)).gap(p(5.0)).border(p(1.0)).bg(CARD).border_color(EDGE).text_color(INK).soft().hover(|s| s.bg(WASH)).when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).child(say(name, 600, 12.5, 18.75))
 }
 /// Tombol untuk pekerjaan yang butuh waktu. Selama berjalan ikonnya berputar dan tombolnya tidak menanggapi.
 pub fn job(make: impl Fn(&str) -> View, sign: &str, busy: bool, go: impl Fn() + 'static) -> View {
@@ -119,7 +120,7 @@ pub fn typed(text: Signal<String>, hold: &'static str, first: bool, done: impl F
 }
 /// Bingkai sebuah isian.
 pub fn boxed(inside: Input) -> View {
-    row().h(p(36.0)).px(p(11.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS)).child(inside)
+    row().h(p(36.0)).px(p(11.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS)).child(inside)
 }
 /// Isian yang baru disimpan setelah selesai diketik.
 pub fn late(name: &'static str, value: &str, hold: &'static str, save: impl Fn(String) + 'static) -> View {
@@ -143,7 +144,7 @@ pub fn rename(now: impl Fn() -> String + 'static, hold: &'static str, look: (u16
         let t = text.get_untracked().trim().to_string();
         if t.is_empty() || t == now.get_untracked() { text.set(now.get_untracked()) } else { save(t) }
     });
-    row().element_ref(&me).h(p(high + 6.0)).max_w_full().flex_shrink(1.0).px(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(fade(CARD, 0.0, 0.0)).hover(|s| s.border_color(EDGE)).focus_within(|s| s.border_color(FOCUS).bg(CARD))
+    row().element_ref(&me).h(p(high + 6.0)).max_w_full().flex_shrink(1.0).px(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(fade(CARD, 0.0, 0.0)).soft().hover(|s| s.border_color(EDGE)).focus_within(|s| s.border_color(FOCUS).bg(CARD))
         .w(move || p(text.with(|t| wide(if t.is_empty() { hold } else { t }, weight, size)).ceil() + 24.0))
         .child(bound(text, hold, false).element_ref(&inside).h(p(high + 2.0)).font_weight(FontWeight(weight)).text_size(p(size)).on_submit(move |_: &str| inside.blur()).on_key_down(move |e: &KeyEvent| if &*e.key == "Escape" {
             text.set(now.get_untracked());
@@ -156,20 +157,26 @@ pub fn seg<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn() ->
 }
 /// bare: hanya ikonnya. Tulisannya muncul saat ditunjuk.
 pub fn choices<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn() -> T + Clone + 'static, all: Vec<(T, &'static str, &'static str)>, on: impl Fn(T) + Clone + 'static, bare: bool) -> View {
-    row().flex_none().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label(name).children(all.into_iter().map(move |(v, t, sign)| {
+    let (keys, spots): (Vec<T>, Vec<ElementRef>) = all.iter().map(|x| (x.0.clone(), element_ref())).unzip();
+    let (refs, see) = (spots.clone(), now.clone());
+    let at = move || {
+        let v = see();
+        keys.iter().position(|k| *k == v).map(|i| refs[i])
+    };
+    row().flex_none().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label(name).child(pill(at)).children(all.into_iter().zip(spots).map(move |((v, t, sign), spot)| {
         let (now, on) = (now.clone(), on.clone());
         let me = v.clone();
         let is = computed(move || now() == me);
-        row().h(p(if bare { 22.0 } else { 28.0 })).px(p(if bare { 9.0 } else { 10.0 })).gap(p(6.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(t)
-            .bg(move || if is.get() { LIFT } else { fade(WASH, 0.0, 0.0) }).text_color(move || if is.get() { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || on(v.clone()))
+        row().element_ref(&spot).h(p(if bare { 22.0 } else { 28.0 })).px(p(if bare { 9.0 } else { 10.0 })).gap(p(6.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(t)
+            .text_color(move || if is.get() { INK } else { INK2 }).soft().hover(|s| s.text_color(INK)).on_press(move || on(v.clone()))
             .when(!sign.is_empty(), |b| b.child(icon(sign, 14.0))).when(!bare, |b| b.child(say(t, 600, 12.5, 18.75).whitespace_nowrap())).when(bare, |b| b.tooltip(hint(t)))
     }))
 }
 pub fn switch(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
     let (a, b, c) = (on.clone(), on.clone(), on.clone());
     row().gap(p(9.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Switch).label(name).on_press(move || set(!untracked(&on)))
-        .child(view().w(p(34.0)).h(p(20.0)).flex_none().rounded(p(10.0)).bg(move || if a() { ACTION } else { EDGE })
-            .child(view().absolute().top(p(3.0)).left(move || p(if b() { 17.0 } else { 3.0 })).w(p(14.0)).h(p(14.0)).rounded(p(7.0)).bg(move || if c() { ON_ACTION } else { CARD })))
+        .child(view().w(p(34.0)).h(p(20.0)).flex_none().rounded(p(10.0)).soft().bg(move || if a() { ACTION } else { EDGE })
+            .child(view().absolute().top(p(3.0)).left(p(3.0)).soft().translate_x(move || p(if b() { 14.0 } else { 0.0 })).w(p(14.0)).h(p(14.0)).rounded(p(7.0)).bg(move || if c() { ON_ACTION } else { CARD })))
         .child(say(name, 550, 14.0, 21.0).whitespace_nowrap())
 }
 /// Kotak merah berisi apa yang gagal dan rinciannya.
@@ -202,13 +209,13 @@ pub fn bound(text: Signal<String>, hold: impl Into<String>, first: bool) -> Inpu
 /// Pilihan yang bisa dicentang.
 pub fn check(name: impl Into<String>, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
     let (name, a, b, c, d) = (name.into(), on.clone(), on.clone(), on.clone(), on);
-    row().min_h(p(30.0)).px(p(9.0)).py(p(4.0)).gap(p(9.0)).rounded(p(6.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Checkbox).label(name.clone()).on_press(move || set(!untracked(&d)))
-        .child(row().w(p(15.0)).h(p(15.0)).flex_none().justify_center().rounded(p(3.0)).border(p(1.0)).border_color(move || if a() { ACTION } else { EDGE }).bg(move || if b() { ACTION } else { CARD }).child(when(move || c(), || icon("check", 11.0).text_color(ON_ACTION))))
+    row().min_h(p(30.0)).px(p(9.0)).py(p(4.0)).gap(p(9.0)).rounded(p(6.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Checkbox).label(name.clone()).on_press(move || set(!untracked(&d)))
+        .child(row().w(p(15.0)).h(p(15.0)).flex_none().justify_center().soft().rounded(p(3.0)).border(p(1.0)).border_color(move || if a() { ACTION } else { EDGE }).bg(move || if b() { ACTION } else { CARD }).child(when(move || c(), || icon("check", 11.0).text_color(ON_ACTION).fade(120.0))))
         .child(say(name, 450, 14.0, 21.0).flex_1())
 }
 /// Tombol yang menunggu isiannya lengkap terlihat pudar dan tidak menanggapi.
 pub fn wait(b: View, ok: impl Fn() -> bool + 'static) -> View {
-    b.opacity(move || if ok() { 1.0f32 } else { 0.5 })
+    b.soft().opacity(move || if ok() { 1.0f32 } else { 0.5 })
 }
 /// Satu isian beserta namanya.
 pub fn field(name: &'static str, inside: impl IntoElement) -> View {
@@ -222,7 +229,7 @@ pub fn loading() -> View {
     let late = signal(false);
     set_timeout(std::time::Duration::from_millis(250), move || late.set(true));
     row().flex_1().justify_center().gap(p(10.0)).p(p(30.0)).text_color(INK2)
-        .child(when(move || late.get(), || row().gap(p(10.0)).child(spinner(16.0)).child(say("Loading\u{2026}", 450, 14.0, 21.0))))
+        .child(when(move || late.get(), || row().fade(300.0).gap(p(10.0)).child(spinner(16.0)).child(say("Loading\u{2026}", 450, 14.0, 21.0))))
 }
 /// Pesan di tengah tempat kosong.
 pub fn empty(sign: &str, title: &str, note: &str) -> View {
@@ -260,7 +267,9 @@ pub fn float() -> Vec<BoxShadow> {
 }
 /// Lapisan keterangan. Dipasang sekali, di atas semua isi jendela.
 pub fn hints(at: Signal<Option<Hint>>) -> AnyElement {
-    dynamic(move || {
+    let on = computed(move || at.with(Option::is_some));
+    // Hanya memudar saat baru muncul. Selama tetikusnya bergerak, isinya langsung berganti.
+    let shown = move || dynamic(move || {
         let Hint { x, y, tip } = at.get()?;
         let ((w, h), all) = (spread(&tip), window());
         let (ww, wh) = (all.width.0 as f64, all.height.0 as f64);
@@ -285,7 +294,8 @@ pub fn hints(at: Signal<Option<Hint>>) -> AnyElement {
             .when(!tip.title.is_empty(), |v| v.child(say(tip.title.clone(), 650, 12.5, 18.75).truncate().mb(p(if tip.rows.is_empty() { 0.0 } else { 4.0 }))))
             .children(tip.rows.iter().map(line))
             .when(!tip.foot.is_empty(), |v| v.child(say(tip.foot.clone(), 450, 12.5, 18.75).text_color(INK2).mt(p(5.0)))))
-    })
+    });
+    when(move || on.get(), move || view().absolute().left(p(0.0)).top(p(0.0)).size_full().pointer_events(PointerEvents::None).fade(100.0).child(shown())).into_element()
 }
 
 #[cfg(test)]

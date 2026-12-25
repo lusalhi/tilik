@@ -32,6 +32,7 @@ mod saves;
 mod settings;
 mod shot;
 mod sketch;
+mod soft;
 mod source;
 mod sql;
 mod steps;

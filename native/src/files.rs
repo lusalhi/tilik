@@ -6,6 +6,7 @@ use crate::format::{ago, count};
 use crate::look::*;
 use crate::over::{Row, item};
 use crate::query::list;
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -362,7 +363,7 @@ pub fn aged(sh: Shell, used: &[Used]) -> Option<(&'static str, String)> {
 pub fn card_age(sh: Shell, used: &[Used], tiny: bool) -> Option<View> {
     let (sign, text) = aged(sh, used)?;
     let (all, me) = (Rc::new(used.to_vec()), element_ref());
-    Some(row().element_ref(&me).h(p(24.0)).px(p(6.0)).gap(p(4.0)).flex_none().rounded(p(6.0)).text_color(INK2).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("{text}. {}", age_of(used)))
+    Some(row().element_ref(&me).h(p(24.0)).px(p(6.0)).gap(p(4.0)).flex_none().rounded(p(6.0)).text_color(INK2).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("{text}. {}", age_of(used)))
         .on_press(move || {
             let all = all.clone();
             sh.panel_by(&me, 360.0, move || used_list(sh, all.clone()));
