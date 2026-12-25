@@ -240,6 +240,7 @@ impl Desk {
                 v["again"] = true.into();
             }
             *draft.borrow_mut() = v;
+            sh.mark();
         });
         // Versi lama yang hanya dilihat boleh ditinggalkan tanpa ditanya.
         sh.guard.set(Some(Rc::new(move || card.with(|c| c.as_ref().map_or_else(|| hand.get() && !free && d.sql().trim().chars().count() > 40, |c| old.with(|o| match o {

@@ -29,6 +29,7 @@ mod over;
 mod plot;
 mod query;
 mod recipe;
+mod route;
 mod rows;
 mod rules;
 mod saves;
@@ -71,10 +72,15 @@ pub enum Order {
 #[cfg(not(target_arch = "wasm32"))]
 pub use frame::tell;
 
+#[cfg(target_arch = "wasm32")]
+pub use frame::start;
 /// Isi halaman Tilik di browser, yang tersambung ke mesin di port ini.
 #[cfg(target_arch = "wasm32")]
 pub fn page() -> nsh_core::element::Root {
-    nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO)
+    let mut can = nsh_core::access::Capabilities::all();
+    // Pesan ke halamannya harus disebut satu per satu.
+    can.host = ["at", "turn", "busy", "stay", "again"].map(String::from).into();
+    nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO).capabilities(can)
 }
 #[cfg(target_arch = "wasm32")]
 pub use data::connect;

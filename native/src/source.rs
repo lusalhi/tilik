@@ -2,7 +2,7 @@
 use crate::app::{Page, Shell};
 use crate::connect::{connect, engine, is_full};
 use crate::copies::way;
-use crate::data::{Col, Copied, Fail, Field, Origin, Schema, Source, Table, del, get, post, put};
+use crate::data::{Col, Copied, Fail, Field, Origin, Schema, Source, Table, del, dropped, get, post, put};
 use crate::folder::{broad, crumbs, list, sheet, title};
 use crate::format::{Fmt, ago, count, date, num, show};
 use crate::look::*;
@@ -10,7 +10,7 @@ use crate::query::mark;
 use crate::over::{Row, dropdown, item, risky, select};
 use crate::soft::*;
 use crate::ui::*;
-use crate::upload::{dropped, pick};
+use crate::upload::pick;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::rc::Rc;

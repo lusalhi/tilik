@@ -1,0 +1,76 @@
+// Menyalakan Tilik di halaman ini, dan mengurus yang hanya bisa dilakukan halamannya: alamat, riwayat, dan tombol tutup.
+// Gambarnya dikerjakan nsh.js, isinya tilik.wasm. Pasangannya di Rust: frame_web.rs.
+const q = new URLSearchParams(location.search);
+if (q.has("window")) {
+  sessionStorage.setItem("window", "1");
+  q.delete("window");
+  history.replaceState(history.state, "", location.pathname + (q.size ? "?" + q : "") + location.hash);
+}
+const framed = sessionStorage.getItem("window") === "1";
+
+// Nomor halaman hanya berlaku sampai halamannya dimuat ulang. Setelah itu yang dipakai alamatnya.
+const run = String(Math.random());
+let pos = history.state?.pos ?? 0, busy = false, back = 0, muted = false, player;
+const here = () => location.pathname + location.search + location.hash;
+const arrive = () => player.hostEvent("at", { id: history.state?.run === run ? history.state.id : 0, path: here() });
+
+const does = {
+  /** Halaman yang terbuka, atau alamatnya, berubah. */
+  at({ id, at, path, title }) {
+    document.title = title;
+    const now = history.state;
+    if (now?.run === run && now.id === id) {
+      if (path !== here()) history.replaceState({ ...now, at }, "", path);
+    } else if (now?.run === run && at > now.at) {
+      history.pushState({ run, id, at, pos: ++pos }, "", path);
+    } else {
+      history.replaceState({ run, id, at, pos }, "", path);
+    }
+  },
+  turn(by) { history.go(by); },
+  /** Ada perubahan yang belum disimpan. */
+  busy(on) { busy = on; },
+  /** Browser sudah telanjur pindah, padahal pengguna belum setuju: kembali dulu. */
+  stay() {
+    if (!back) return;
+    muted = true;
+    history.go(-back);
+  },
+  again() { if (back) history.go(back); },
+};
+
+addEventListener("popstate", () => {
+  // Alamat yang diketik sendiri belum punya catatan, dan selalu berada di depan.
+  const to = history.state?.pos ?? pos + 1;
+  if (!history.state) history.replaceState({ pos: to }, "", here());
+  if (muted) { muted = false; pos = to; return; }
+  back = to - pos;
+  pos = to;
+  arrive();
+});
+addEventListener("beforeunload", (e) => { if (busy) e.preventDefault(); });
+
+if (framed) {
+  // Dipanggil jendela saat tombol tutup ditekan.
+  globalThis.tilikClosing = () => player.hostEvent("closing", null);
+  addEventListener("keydown", (e) => {
+    if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r" && !e.shiftKey) || e.key === "F5") { e.preventDefault(); location.reload(); }
+    // Di luar kotak isian, tombol hapus di sebagian mesin web berarti mundur satu halaman.
+    else if (e.key === "Backspace" && !e.target.closest?.("input, textarea, [contenteditable]")) e.preventDefault();
+  });
+  // Tombol mundur dan maju di tetikus.
+  addEventListener("mouseup", (e) => { if (e.button === 3 || e.button === 4) { e.preventDefault(); history.go(e.button === 3 ? -1 : 1); } });
+  // Menu klik kanan bawaan mesin web hanya berguna untuk teks.
+  addEventListener("contextmenu", (e) => { if (!e.target.closest?.("input, textarea, [contenteditable]") && !String(getSelection())) e.preventDefault(); });
+}
+
+try {
+  const { createPlayer } = await import("/nsh.js");
+  player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call() {}, post: (name, args) => does[name]?.(args) } });
+  player.wasm.tilik_start(Number(location.port), framed, /Mac|iPhone|iPad/.test(navigator.platform));
+  player.runRust();
+  arrive();
+} catch (e) {
+  console.error(e);
+  if (!player) { document.getElementById("app").remove(); document.getElementById("old").hidden = false; }
+}

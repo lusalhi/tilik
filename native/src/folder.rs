@@ -106,7 +106,7 @@ impl Shell {
         });
     }
     /// Folder baru di dalam `up`, atau ganti nama folder yang ada.
-    fn name_folder(&self, old: Option<Item>, up: Option<i64>) {
+    pub fn name_folder(&self, old: Option<Item>, up: Option<i64>) {
         let me = *self;
         self.dialog(if old.is_some() { "Rename folder" } else { "New folder" }, 400.0, move || {
             let (old, shut) = (old.clone(), move || me.dialog.set(None));

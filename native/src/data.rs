@@ -1,5 +1,5 @@
 //! Data dari mesin Tilik. Lewat API yang sama dengan antarmuka web, jadi keduanya selalu melihat hal yang sama.
-pub use crate::net::{Wire, connect, upload};
+pub use crate::net::{Handed, Wire, choose_file, connect, dropped, upload};
 use crate::net::{base, reach};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
@@ -30,6 +30,12 @@ pub fn read<T: DeserializeOwned>(code: u16, body: &[u8]) -> Result<T, Fail> {
     let v: Value = serde_json::from_slice(body).unwrap_or_default();
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     Err(Fail { message: text("message").or_else(|| text("error")).unwrap_or_else(|| format!("The request failed ({code}).")), detail: text("detail"), code })
+}
+
+/// Pembuka kiriman berkas, beserta namanya.
+pub fn head(mark: &str, name: &str) -> String {
+    let safe = name.replace('\\', "\\\\").replace('"', "%22").replace(['\r', '\n'], " ");
+    format!("--{mark}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n")
 }
 
 async fn call<T: DeserializeOwned + Send + 'static>(method: &'static str, path: String, body: Option<Value>, wire: Option<Wire>) -> Result<T, Fail> {

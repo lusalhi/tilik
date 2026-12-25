@@ -1,7 +1,9 @@
 //! Sambungan ke mesin Tilik dari halaman di browser, lewat `fetch`.
-use crate::data::{Fail, Plan, read};
+use crate::frame::lost;
+use crate::data::{Fail, Plan, head, read};
+use nsh_core::picker::{FilePickRequest, PickedFile, PickedStatus};
 use nsh_core::platform::{HttpBody, HttpCache, HttpRequest};
-use nsh_core::prelude::fetch;
+use nsh_core::prelude::{FileDropEvent, FileFilter, fetch, pick_files};
 use serde::de::DeserializeOwned;
 use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
@@ -43,12 +45,36 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
         got.as_mut().poll(cx)
     }).await;
     match got {
-        Ok(r) => read(r.status(), &r.body),
-        Err(e) => Err(Fail::new("Tilik's engine did not answer.", e)),
+        Ok(r) => {
+            lost(false);
+            read(r.status(), &r.body)
+        }
+        Err(e) if e == "stopped" => Err(Fail::new("Stopped.", e)),
+        Err(e) => {
+            lost(true);
+            Err(Fail::new("Tilik's engine did not answer.", e))
+        }
     }
 }
 
-/// Browser tidak memberi letak berkas di komputer ini, jadi berkasnya dipilih lewat jendela sistem yang dibuka mesin.
-pub async fn upload(_: std::path::PathBuf) -> Result<Plan, Fail> {
-    Err(Fail { message: "Use \"Choose file\" to open this file.".into(), detail: None, code: 0 })
+/// Berkas yang akan diunggah: browser memberi isinya, bukan letaknya di komputer ini.
+pub type Handed = PickedFile;
+/// Berkas pertama yang dijatuhkan ke halaman.
+pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
+    e.files.first().cloned()
+}
+pub async fn choose_file() -> Result<Option<Handed>, String> {
+    Ok(pick_files(FilePickRequest::new(false, 1).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
+}
+pub async fn upload(file: Handed) -> Result<Plan, Fail> {
+    if file.status != PickedStatus::Read {
+        return Err(Fail { message: "This file can't be opened, or it is larger than 300 MB.".into(), detail: None, code: 0 });
+    }
+    const MARK: &str = "----tilik-berkas-7c1e5a90";
+    const KIND: &str = "multipart/form-data; boundary=----tilik-berkas-7c1e5a90";
+    let mut all = head(MARK, &file.name).into_bytes();
+    all.extend_from_slice(file.data.bytes());
+    all.extend_from_slice(format!("\r\n--{MARK}--\r\n").as_bytes());
+    drop(file);
+    reach("POST", "/api/upload".into(), KIND, all, None).await
 }

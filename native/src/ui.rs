@@ -9,6 +9,13 @@ use nsh_core::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Papan ketik Apple memakai tombol Command.
+pub fn apple() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return crate::frame::apple();
+    #[cfg(not(target_arch = "wasm32"))]
+    return cfg!(target_os = "macos");
+}
 pub fn p(v: f64) -> Points {
     px(v as f32)
 }

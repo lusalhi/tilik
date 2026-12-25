@@ -9,7 +9,7 @@ Layarnya dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal. Memori yan
 --papan membuka dashboard contoh, bukan halaman depan. Memorinya jadi memori saat grafiknya tampil.
 --salin menekan "Copy as image" di dashboard itu, memeriksa isi papan klipnya, lalu memperbesar tampilannya dengan Ctrl +.
 """
-import argparse, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
+import argparse, gzip, json, os, subprocess, sys, tempfile, time, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
 NYALA, SIAP, TUTUP = 60, 240, 20  # batas tunggu dalam detik
@@ -183,7 +183,10 @@ def periksa(proses, folder, jendela, foto, papan, gambar):
     print(f"Tilik {boot['version']} menyala di {alamat}")
 
     assert "<title>Tilik</title>" in minta(alamat, "/"), "halaman utamanya bukan halaman Tilik"
-    assert minta(alamat, "/app/main.js"), "berkas antarmukanya kosong"
+    # Isi halamannya dikirim padat, dan harus utuh setelah dibuka.
+    with urllib.request.urlopen(alamat + "/tilik.wasm", timeout=60) as r:
+        jenis, isi = r.headers["Content-Type"], gzip.decompress(r.read())
+    assert jenis == "application/wasm" and isi[:4] == b"\0asm", f"antarmukanya rusak: {jenis}, {isi[:4]}"
 
     sumber = json.loads(minta(alamat, "/api/sources"))
     assert [s["status"] for s in sumber] == ["ready"], f"data contoh tidak siap: {sumber}"

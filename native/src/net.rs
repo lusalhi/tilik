@@ -1,6 +1,6 @@
 //! Sambungan ke mesin Tilik di komputer ini, lewat HTTP biasa.
-use crate::data::{Fail, Plan, read};
-use nsh_core::prelude::blocking;
+use crate::data::{Fail, Plan, head, read};
+use nsh_core::prelude::{FileDropEvent, FileFilter, blocking, file_dialog};
 use serde::de::DeserializeOwned;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -77,7 +77,41 @@ fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
 }
 
 /// Kirim satu berkas ke mesin. Isinya dialirkan, jadi berkas yang besar tidak dimuat ke memori jendela ini.
-pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
+/// Berkas yang akan diunggah: letaknya di komputer ini.
+pub type Handed = std::path::PathBuf;
+pub async fn choose_file() -> Result<Option<Handed>, String> {
+    file_dialog().title("Choose a file").filter(FileFilter::new("Tables", crate::upload::TYPES)).open_file().await
+}
+/// Berkas pertama yang dijatuhkan ke jendela.
+pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
+    e.uris.first().and_then(|u| local(u))
+}
+/// Alamat `file:` menjadi letak berkas di komputer ini.
+fn local(uri: &str) -> Option<Handed> {
+    let rest = uri.strip_prefix("file://")?;
+    let (host, path) = rest.split_at(rest.find('/')?);
+    let raw = path.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(raw.len()), 0);
+    while i < raw.len() {
+        let code = (raw[i] == b'%').then(|| path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(code.unwrap_or(raw[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    let path = String::from_utf8(out).ok()?;
+    if !cfg!(windows) {
+        return Some(path.into());
+    }
+    Some(windows(host, &path).into())
+}
+/// `/C:/data` menjadi `C:/data`, dan nama komputer di jaringan menjadi `//komputer/...`.
+fn windows(host: &str, path: &str) -> String {
+    match path.as_bytes() {
+        _ if !host.is_empty() && host != "localhost" => format!("//{host}{path}"),
+        [b'/', d, b':', ..] if d.is_ascii_alphabetic() => path[1..].into(),
+        _ => path.into(),
+    }
+}
+pub async fn upload(file: Handed) -> Result<Plan, Fail> {
     away(move || {
         const MARK: &str = "----tilik-berkas-7c1e5a90";
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -88,8 +122,7 @@ pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
             return Err(Fail { message: format!("\"{name}\" is a folder. Choose a file."), detail: None, code: 0 });
         }
         let size = info.len();
-        let safe = name.replace('\\', "\\\\").replace('"', "%22").replace(['\r', '\n'], " ");
-        let head = format!("--{MARK}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        let head = head(MARK, &name);
         let tail = format!("\r\n--{MARK}--\r\n");
         let all = head.len() as u64 + size + tail.len() as u64;
         speak("POST", "/api/upload", &format!("multipart/form-data; boundary={MARK}"), all, &mut head.as_bytes().chain(open.take(size)).chain(tail.as_bytes()), None)
@@ -99,6 +132,17 @@ pub async fn upload(file: std::path::PathBuf) -> Result<Plan, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_file_address_becomes_a_path() {
+        if !cfg!(windows) {
+            assert_eq!(local("file:///home/me/toko%20kopi%20%C3%A9.csv"), Some("/home/me/toko kopi é.csv".into()));
+            assert_eq!(local("file:///a/100%.csv"), Some("/a/100%.csv".into()));
+        }
+        assert_eq!(local("https://example.com/a.csv"), None);
+        assert_eq!(windows("", "/C:/data/a.csv"), "C:/data/a.csv");
+        assert_eq!(windows("nas", "/share/a.csv"), "//nas/share/a.csv");
+    }
 
     #[test]
     fn answers_are_read_whole_and_in_pieces() {

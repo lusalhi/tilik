@@ -64,7 +64,19 @@ pub fn tell(o: Order) {
 fn next() -> Option<Order> {
     ORDERS.1.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
 }
-pub fn obey(me: WindowRef) {
+/// Jendela ini mengurus jejaknya sendiri, tanpa riwayat browser.
+pub const OWN: bool = true;
+pub fn turn(_: isize) {}
+/// Jendela ini ikut tertutup bersama mesinnya, jadi tidak perlu penutup.
+pub fn quit() {}
+pub fn veil(_: crate::app::Shell) -> AnyElement {
+    dynamic(|| None::<View>)
+}
+/// Tilik tampil di jendelanya sendiri, bukan di tab browser.
+pub fn framed() -> bool {
+    true
+}
+pub fn obey(_: crate::app::Shell, me: WindowRef) {
     spawn(async move {
         while let Ok(Some(o)) = blocking(next).await {
             match o {

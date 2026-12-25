@@ -3,6 +3,7 @@ use crate::app::Shell;
 use crate::data::post;
 use crate::folder::title;
 use crate::format::{count, date, num};
+use crate::frame::framed;
 use crate::look::*;
 use crate::over::select;
 use crate::ui::*;
@@ -55,8 +56,11 @@ pub fn settings(sh: Shell) -> View {
         }
     });
     let folder = move || b.with(|b| b.data_dir.clone());
-    let quit = move || sh.confirm("Quit Tilik?", "The window closes. Everything you saved is kept.", "Quit Tilik", || {
-        spawn(async { _ = post::<Value>("/api/quit", json!({})).await });
+    let quit = move || sh.confirm("Quit Tilik?", if framed() { "The window closes. Everything you saved is kept." } else { "Tilik stops, and this page can't be used until you open it again. Everything you saved is kept." }, "Quit Tilik", || {
+        spawn(async { if post::<Value>("/api/quit", json!({})).await.is_ok() {
+                crate::frame::quit();
+            }
+        });
     });
     let licenses = row().flex_wrap().py(p(12.0)).child(say(move || SharedString::from(b.with(|b| format!("Tilik {}. Built with several open source libraries,\u{a0}", b.version))), 450, 12.5, 18.75).text_color(INK2))
         .child(row().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label("See their licenses").on_press(move || sh.web("/vendor/LICENSES.txt")).child(say("see their licenses.", 600, 12.5, 18.75).text_color(LINK)));
@@ -79,7 +83,7 @@ pub fn settings(sh: Shell) -> View {
             drop(set_clipboard_text(untracked(folder)));
             sh.toast("Path copied.", false, None);
         }));
-    let app = part("App", vec![store, line_of("Quit Tilik", "Same as closing the window.", button(Kind::Soft, "power", "Quit").on_press(quit))]).child(licenses);
+    let app = part("App", vec![store, line_of("Quit Tilik", if framed() { "Same as closing the window." } else { "Closing the browser tab does not stop Tilik." }, button(Kind::Soft, "power", "Quit").on_press(quit))]).child(licenses);
     view().flex_1().child(scroll().flex_1().child(view().w(move || p((window().width.0 as f64 - 48.0).min(672.0))).self_center().pt(p(28.0)).pb(p(80.0)).child(title("Settings", "", Vec::new())).child(display).child(time).child(queries).child(app)))
 }
 
