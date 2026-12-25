@@ -684,7 +684,8 @@ pub fn blocked(kind: &str, res: &Res) -> Option<&'static str> {
         "combo" if p.nums.iter().filter(|&&i| Some(i) != p.x).count() < 2 => Some("Needs two measures, for example revenue and number of orders."),
         "combo" | "waterfall" => (p.dims.len() > 1 && grouped).then_some("Needs exactly one group."),
         "box" => (p.dims.len() < 2 && grouped).then_some("Needs two groups, for example city and month. Each box shows how much the second one varies."),
-        "pivot" | "heat" | "flow" => (p.dims.len() < 2).then_some("Needs two groups."),
+        "pivot" => None,
+        "heat" | "flow" => (p.dims.len() < 2).then_some("Needs two groups."),
         _ => None,
     }
 }
@@ -741,6 +742,25 @@ impl Chart {
     pub fn across(&self) -> usize {
         let (dims, name) = (&self.pick.dims, self.text("pivotCol"));
         dims.iter().copied().find(|&i| self.res.cols[i].name == name).unwrap_or(dims[dims.len() - 1])
+    }
+    /// Kelompok yang jadi baris, dan yang jadi kolom, di tabel silang.
+    pub fn cross(&self) -> (Vec<usize>, Vec<usize>) {
+        let dims = &self.pick.dims;
+        match self.viz["across"].as_u64() {
+            Some(k) => {
+                let (rows, cols) = dims.split_at(dims.len().saturating_sub(k as usize));
+                (rows.to_vec(), cols.to_vec())
+            }
+            None if dims.len() < 2 => (dims.clone(), Vec::new()),
+            None => {
+                let one = self.across();
+                (dims.iter().copied().filter(|i| *i != one).collect(), vec![one])
+            }
+        }
+    }
+    /// Ukuran yang ditulis di tabel silang: yang dipilih, atau semuanya.
+    pub fn measures(&self) -> Vec<usize> {
+        if self.viz["y"].is_array() { self.pick.ys.clone() } else { self.pick.nums.iter().copied().filter(|i| !self.pick.dims.contains(i)).collect() }
     }
 }
 

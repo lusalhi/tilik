@@ -83,7 +83,7 @@ The first time it opens, Tilik creates sample data for a made-up coffee shop, so
 
 ### Ask questions without SQL
 
-Pick a table, then filter, summarize and group it. Join tables, add formula columns, and click any bar or point to see what is behind it. You can always view the SQL that Tilik wrote.
+Pick a table, then filter, summarize and group it. Join tables, add formula columns, and click any bar or point to see what is behind it. To build a pivot table, drag columns into rows, columns and values, like in a spreadsheet. You can always view the SQL that Tilik wrote.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/question-dark.png">

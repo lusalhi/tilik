@@ -2,6 +2,12 @@
 
 The notes of each release. `tools/kemas/catatan.py` adds the download table and the checksums.
 
+## Next
+
+**Pivot tables**
+- Build a pivot table by dragging: open **Pivot table** next to **Steps**, then drag columns into **Rows**, **Columns**, **Values** or **Filters**. Drag them again to move them, or back to the list to take them out.
+- A pivot table can now have several groups across the top, and several values next to each other.
+
 ## 0.6.0
 
 **Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik opens in its own window, or in your browser if your computer can't show one, and needs no account.

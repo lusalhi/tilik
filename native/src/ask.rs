@@ -14,6 +14,7 @@ use crate::hunt::{columns, link, top};
 use crate::look::*;
 use crate::model::{Chart, chart, forget, is_kpi};
 use crate::over::{Go, Row, away, item, risky};
+use crate::pivot::{kept, pivot_panel};
 use crate::plot::Dot;
 use crate::query::list;
 use crate::query::*;
@@ -78,6 +79,9 @@ pub struct Desk {
     turn: Signal<u32>,
     wire: Signal<Rc<RefCell<Wire>>>,
     pub panel: Signal<bool>,
+    /// Panel kiri terbuka, dan sedang menampilkan baris, kolom, dan nilainya.
+    pub side: Signal<bool>,
+    pub cross: Signal<bool>,
     pub seen: Seen,
     /// Tempat hasilnya di layar.
     room: Signal<(f64, f64)>,
@@ -142,7 +146,7 @@ impl Desk {
         let d = Desk {
             sh, ask, viz, vars, hand, pen: component_ref(), used: signal(Rc::default()), book, groups, card, old, changed,
             past: signal(Vec::new()), res: signal_with(None, SignalEquals::Never), ran: signal(Value::Null), shown: signal_with(None, SignalEquals::Never), fail: signal(None), busy: signal(false), turn: signal(0),
-            wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
+            wire: signal_with(wire.clone(), SignalEquals::Never), panel: signal(false), side: signal(SIDE.get() && !untracked(slim)), cross: signal(CROSS.get()), seen: Seen::new(), room: signal((0.0, 0.0)), peek: signal(false), own: Owner::current(),
         };
         spawn(sh.read_copies());
         sh.on_renewed(move |r| d.res.with(|x| x.as_ref().is_some_and(|x| r.has(&x.copies))), move |_| d.run());
@@ -312,8 +316,35 @@ impl Desk {
         self.remember();
         batch(|| {
             if swap {
-                self.viz.update(|v| if fresh { *v = json!({}) } else { ["type", "x", "y", "by", "colors"].iter().for_each(|k| unset(v, k)) });
+                let old = self.query();
+                self.viz.update(|v| {
+                    if fresh {
+                        return *v = json!({});
+                    }
+                    // Tabel silang yang disusun sendiri tetap tabel silang selama masih ada kelompoknya.
+                    let mine = v["across"].as_u64().map(|k| kept(&old, &q, k as usize)).filter(|_| list(&q, "groups").iter().any(|g| list(&old, "groups").iter().any(|o| same_ref(&o["col"], &g["col"]))));
+                    let stay = mine.is_some() && v["type"] == "pivot";
+                    ["type", "x", "y", "by", "colors"].iter().filter(|k| **k != "type" || !stay).for_each(|k| unset(v, k));
+                    match mine {
+                        Some(k) => v["across"] = k.into(),
+                        None => unset(v, "across"),
+                    }
+                });
             }
+            self.ask.set(json!({ "query": q }));
+        });
+    }
+    /// Susunan tabel silang yang baru. across: banyaknya kelompok terakhir yang jadi kolom.
+    pub fn set_cross(&self, q: Value, across: usize) {
+        self.remember();
+        batch(|| {
+            self.peek.set(false);
+            self.viz.update(|v| {
+                ["type", "x", "y", "by", "colors", "pivotCol", "across"].iter().for_each(|k| unset(v, k));
+                if !list(&q, "groups").is_empty() {
+                    (v["type"], v["across"]) = ("pivot".into(), across.into());
+                }
+            });
             self.ask.set(json!({ "query": q }));
         });
     }
@@ -1013,12 +1044,14 @@ fn start(sh: Shell) -> View {
 
 thread_local! {
     static SIDE: Cell<bool> = const { Cell::new(true) };
+    static CROSS: Cell<bool> = const { Cell::new(false) };
     /// Database yang terakhir dipakai.
     static LAST: Cell<i64> = const { Cell::new(0) };
 }
 
 fn desk(d: Desk) -> View {
-    let side = signal(SIDE.get() && !untracked(slim));
+    let side = d.side;
+    effect(move || CROSS.set(d.cross.get()));
     // Di jendela sempit panelnya melayang di atas grafik, jadi mulai dari tertutup dan tidak mengubah kebiasaan di jendela lebar.
     let small = computed(slim);
     effect(move || side.set(SIDE.get() && !small.get()));
@@ -1053,7 +1086,9 @@ fn desk(d: Desk) -> View {
                 Side::Vars => vars::panel(d),
             }))
     } else {
-        view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))))
+        view().flex_1().min_h(p(0.0))
+            .child(view().px(p(12.0)).py(p(11.0)).flex_none().border_b(p(1.0)).border_b_color(LINE2).child(sides(d.cross, vec![(false, "Steps".to_string()), (true, "Pivot table".into())])))
+            .child(dynamic(move || if d.cross.get() { pivot_panel(d).into_element() } else { scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))).into_element() }))
     }));
     let right = move || frame().fade(160.0).w(p(312.0)).flex_none()
         .child(row().justify_between().pl(p(16.0)).pr(p(10.0)).pt(p(12.0)).pb(p(4.0)).flex_none().child(head2("Display")).child(tool("Close", 34.0, icon("x", 16.0)).on_press(move || {
@@ -1083,8 +1118,8 @@ enum Side {
     Questions,
     Vars,
 }
-fn sides(now: Signal<Side>, all: Vec<(Side, String)>) -> View {
-    let spots: Vec<(Side, ElementRef)> = all.iter().map(|x| (x.0, element_ref())).collect();
+fn sides<T: Copy + PartialEq + 'static>(now: Signal<T>, all: Vec<(T, String)>) -> View {
+    let spots: Vec<(T, ElementRef)> = all.iter().map(|x| (x.0, element_ref())).collect();
     let refs = spots.clone();
     row().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label("Panel").child(pill(move || refs.iter().find(|s| s.0 == now.get()).map(|s| s.1))).children(all.into_iter().zip(spots).map(|((v, name), spot)| {
         row().element_ref(&spot.1).h(p(28.0)).px(p(8.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(name.clone())

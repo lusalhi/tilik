@@ -207,7 +207,17 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
     }
     if is(&["heat", "pivot"]) && !r.dims.is_empty() {
         let now = viz["pivotCol"].as_str().map_or_else(|| name(r.dims.last().copied()), String::from);
-        let across = pick(d, "Columns across", now, named(cols, r.dims.clone()), move |v| d.show(json!({ "pivotCol": v })));
+        let across = if kind == "pivot" && !d.hand.get_untracked() {
+            row().child(small("pivot", "Arrange rows and columns").on_press(move || {
+                glide();
+                batch(|| {
+                    d.side.set(true);
+                    d.cross.set(true);
+                });
+            }))
+        } else {
+            pick(d, "Columns across", now, named(cols, r.dims.clone()), move |v| d.show(json!({ "pivotCol": v, "across": null })))
+        };
         out.push(if kind == "heat" { section("Heatmap", vec![across]) } else { section("Pivot table", vec![across, flag(d, "Color cells by value", "heat", true)]) });
     }
     if kind == "table" {
@@ -224,7 +234,11 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
             out.push(section("Cell colors", vec![painter(d, res.clone(), rule)]));
         }
     }
-    let shown: Vec<usize> = if kind == "table" { (0..cols.len()).collect() } else { r.ys.clone() };
+    let shown: Vec<usize> = match kind.as_str() {
+        "table" => (0..cols.len()).collect(),
+        "pivot" => made.measures(),
+        _ => r.ys.clone(),
+    };
     out.push(section("Value format", vec![formats(d, res.clone(), shown, open)]));
     out
 }
