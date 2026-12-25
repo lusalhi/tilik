@@ -862,6 +862,7 @@ fn more(b: Bench, id: i64) -> Vec<Row> {
                 }
             });
         }),
+        item("layers", "Make slides", move || sh.go(Page::NewSlides(Some(id)))),
         item("folder", "Move", move || if let Some(x) = b.item() {
             sh.move_to(&x);
         }),

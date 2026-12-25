@@ -52,7 +52,7 @@ pub fn typeface(file: &str, data: &[u8]) -> Res<Typeface> {
     if data.starts_with(b"wOF") || data.starts_with(b"ttcf") {
         return Err(Fail::new("This kind of font file can't be used. Choose a TTF or OTF file."));
     }
-    let mut face = Face::parse(data, 0).map_err(|e| Fail::with("This font can't be opened. Choose a TTF or OTF file.", e))?;
+    let mut face = Face::parse(data, 0).map_err(|_| Fail::new("This font can't be opened. Choose a TTF or OTF file."))?;
     if face.permissions() == Some(Permissions::Restricted) {
         return Err(Fail::new("The maker of this font doesn't allow it inside other files, so it can't be used on slides."));
     }
