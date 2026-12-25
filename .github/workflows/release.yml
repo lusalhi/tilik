@@ -47,6 +47,9 @@ jobs:
           v=$(python3 tools/kemas/catatan.py --version)
           if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::Only main can be released"; exit 1; fi
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::$v is already released"; exit 1; fi
+          # Rilis dengan tag yang sudah ada akan menunjuk kode lama, bukan kode yang baru dicoba.
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$v" --jq ".[] | select(.ref == \"refs/tags/v$v\") | .ref")
+          if [ -n "$tag" ]; then echo "::error::The tag v$v already exists"; exit 1; fi
 
       - name: Install Rust
         run: |

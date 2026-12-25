@@ -4,7 +4,7 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 
 ## 0.6.0
 
-**Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik opens in its own window and needs no account.
+**Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, ask questions without writing SQL, and put the answers on a dashboard. Tilik opens in its own window, or in your browser if your computer can't show one, and needs no account.
 
 **This is the last version you need to download by hand on Windows and Linux.** From now on, Tilik gets new versions by itself. It has to be in a folder that you can write to, so not in `Program Files`.
 

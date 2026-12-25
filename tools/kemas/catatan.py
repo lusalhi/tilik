@@ -8,6 +8,7 @@ import hashlib, os, re, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 SISTEM = [("Windows 10 or 11, 64-bit", "Windows.zip"), ("macOS, Apple silicon and Intel", "Mac.zip"), ("Linux, 64-bit x86", "Linux.tar.gz")]
+UNDUH = "https://github.com/lusalhi/tilik/releases/download"
 
 
 def baca(nama):
@@ -37,7 +38,7 @@ def main():
 
 | System | File |
 | --- | --- |
-{chr(10).join(f"| {s} | `{n}` |" for s, n in paket)}
+{chr(10).join(f"| {s} | [{n}]({UNDUH}/v{versi}/{n}) |" for s, n in paket)}
 
 The programs are not signed by Microsoft or Apple, so Windows and macOS show a warning the first time. The `README.txt` in each file explains how to open it.
 
