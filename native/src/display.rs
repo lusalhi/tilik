@@ -8,6 +8,7 @@ use crate::model::{additive, blocked, chart, extra, forget, is_key, is_kpi, role
 use crate::over::select;
 use crate::query::{list, unset};
 use crate::rules;
+use crate::soft::*;
 use crate::steps::WAYS;
 use crate::ui::*;
 use nsh_core::prelude::*;
@@ -234,14 +235,14 @@ fn shapes(d: Desk, res: &Res, kind: &str) -> View {
         view().w(p(69.0)).min_h(p(55.0)).items_center().gap(p(5.0)).px(p(2.0)).pt(p(9.0)).pb(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(if on { ACTION } else { fade(TILE, 0.0, 0.0) }).when(on, |v| v.bg(WASH)).text_color(if on { INK } else { INK2 })
             .focusable(true).accessible(true).role(AccessibilityRole::Radio).label(name).tooltip(hint(no.unwrap_or(name)))
             .opacity(if no.is_some() { 0.36f32 } else { 1.0 })
-            .when(no.is_none(), |v| v.cursor_pointer().hover(|s| s.bg(WASH).text_color(INK)).on_press(move || d.show(json!({ "type": k }))))
+            .when(no.is_none(), |v| v.cursor_pointer().soft().hover(|s| s.bg(WASH).text_color(INK)).on_press(move || d.show(json!({ "type": k }))))
             .child(icon(sign, 18.0)).child(say(name, 600, 11.5, 13.8).text_center())
     }))
 }
 fn glyphs(d: Desk, now: Option<&str>) -> View {
     let one = |on: bool, name: &'static str, inside: AnyElement, v: Value| {
         row().w(p(32.0)).h(p(32.0)).justify_center().rounded(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio).label(name)
-            .bg(if on { ACTION } else { fade(TILE, 0.0, 0.0) }).text_color(if on { ON_ACTION } else { INK2 }).when(!on, |v| v.hover(|s| s.bg(WASH).text_color(INK))).on_press(move || d.show(json!({ "icon": v }))).child(inside)
+            .bg(if on { ACTION } else { fade(TILE, 0.0, 0.0) }).text_color(if on { ON_ACTION } else { INK2 }).when(!on, |v| v.soft().hover(|s| s.bg(WASH).text_color(INK))).on_press(move || d.show(json!({ "icon": v }))).child(inside)
     };
     let now = now.unwrap_or_default().to_string();
     view().flex_row().flex_wrap().gap(p(4.0)).mx(p(-5.0)).child(one(now.is_empty(), "Automatic", say("Auto", 600, 12.0, 18.0).into_element(), Value::Null)).children(GLYPHS.map(|g| one(now == g, g, icon(g, 17.0).into_element(), g.into())))
@@ -347,7 +348,7 @@ fn styles(c: &Col) -> Vec<(String, String)> {
 }
 /// Kepala yang bisa dibuka, dan isinya di bawahnya.
 fn fold(name: impl IntoReactive<SharedString>, mark: Option<View>, on: bool, flip: impl Fn() + 'static) -> View {
-    row().min_h(p(33.0)).px(p(10.0)).py(p(4.0)).gap(p(9.0)).rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).on_press(flip)
+    row().min_h(p(33.0)).px(p(10.0)).py(p(4.0)).gap(p(9.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).on_press(flip)
         .when_some(mark, |v, m| v.child(m)).child(say(name, 550, 13.5, 20.0).flex_1()).child(icon(if on { "chevUp" } else { "chevDown" }, 14.0).text_color(INK3))
 }
 fn formats(d: Desk, res: Rc<Res>, shown: Vec<usize>, open: Signal<Option<String>>) -> View {
@@ -355,10 +356,13 @@ fn formats(d: Desk, res: Rc<Res>, shown: Vec<usize>, open: Signal<Option<String>
         let res = res.clone();
         let name = res.cols[i].name.clone();
         let is = computed(move || open.with(|o| o.as_ref() == Some(&name)));
-        view().child(dynamic(move || {
+        view().overflow_hidden().child(dynamic(move || {
             let (c, on) = (&res.cols[i], is.get());
             let name = c.name.clone();
-            view().child(fold(c.label.clone(), None, on, move || open.set((!on).then(|| name.clone())))).when(on, |v| v.child(format_box(d, c)))
+            view().child(fold(c.label.clone(), None, on, move || {
+                glide();
+                open.set((!on).then(|| name.clone()));
+            })).when(on, |v| v.child(format_box(d, c).fade(180.0)))
         }))
     }))
 }

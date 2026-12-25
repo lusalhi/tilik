@@ -10,6 +10,7 @@ use crate::model::is_kpi;
 use crate::over::{Go, Row, away, item, risky, select};
 use crate::query::{Group, Pick, columns_of, ref_label, unset};
 use crate::saves::flush;
+use crate::soft::*;
 use crate::tabs::{Tab, next};
 use crate::ui::*;
 use crate::wire::{carry, guess, kin, like, same_from, sources, unlink};
@@ -73,6 +74,7 @@ fn close_gap(d: &mut Board, tab: &Option<String>, k: u32) {
     }
 }
 pub fn remove(b: Bench, k: u32) {
+    glide();
     b.change(|d| {
         let Some(tab) = d.tiles.iter().find(|t| t.k == k).map(|t| t.tab.clone()) else { return };
         d.tiles.retain(|t| t.k != k);
@@ -80,6 +82,7 @@ pub fn remove(b: Bench, k: u32) {
     });
 }
 pub fn to_tab(b: Bench, k: u32, to: &str) {
+    glide();
     b.change(|d| {
         let Some(i) = d.tiles.iter().position(|t| t.k == k) else { return };
         let was = d.tiles[i].tab.clone();
@@ -129,7 +132,10 @@ pub fn tabs(b: Bench) -> View {
     view().w_full().border_b(p(1.0)).border_b_color(LINE).child(scroll().horizontal().child(row().gap(p(4.0)).mb(p(-1.0)).child(dynamic(move || {
         let (all, edit) = (all.get(), b.edit.get());
         let n = all.len();
-        all.into_iter().enumerate().map(|(i, t)| one_tab(b, t, i, n, edit)).collect::<Vec<View>>()
+        let spots: Vec<(String, ElementRef)> = all.iter().map(|t| (t.id.clone(), element_ref())).collect();
+        let mut out: Vec<View> = all.into_iter().zip(&spots).enumerate().map(|(i, (t, s))| one_tab(b, t, i, n, edit).element_ref(&s.1)).collect();
+        out.push(underline(move || b.tab.with(|a| spots.iter().find(|s| a.as_ref() == Some(&s.0)).map(|s| s.1))));
+        out
     }))))
 }
 fn one_tab(b: Bench, t: Tab, i: usize, n: usize, edit: bool) -> View {
@@ -137,7 +143,7 @@ fn one_tab(b: Bench, t: Tab, i: usize, n: usize, edit: bool) -> View {
     let (mine, name, last) = (id.clone(), id.clone(), Rc::new(Cell::new(None::<Instant>)));
     let on = computed(move || b.tab.with(|a| *a == mine));
     let naming = computed(move || edit && b.naming.with(|a| *a == name));
-    view().flex_none().h(p(38.0)).border_b(p(2.0)).border_b_color(move || if on.get() { ACTION } else { fade(PAGE, 0.0, 0.0) }).child(dynamic(move || {
+    view().flex_none().h(p(38.0)).child(dynamic(move || {
         if naming.get() {
             return tab_name(b, &t);
         }
@@ -148,8 +154,8 @@ fn one_tab(b: Bench, t: Tab, i: usize, n: usize, edit: bool) -> View {
             if edit && quick { b.naming.set(Some(twice.clone())) } else { b.tab.set(Some(to.clone())) }
         };
         let t2 = t.clone();
-        row().h(p(36.0)).text_color(move || if on.get() { INK } else { INK2 })
-            .child(row().h(p(36.0)).px(p(12.0)).max_w(p(280.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(t.text.clone()).hover(|s| s.text_color(INK)).on_press(press)
+        row().h(p(36.0)).soft().text_color(move || if on.get() { INK } else { INK2 })
+            .child(row().h(p(36.0)).px(p(12.0)).max_w(p(280.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(t.text.clone()).soft().hover(|s| s.text_color(INK)).on_press(press)
                 .child(say(t.text.clone(), 600, 14.0, 21.0).truncate()))
             .child(when(move || edit && on.get(), move || {
                 let t = t2.clone();
@@ -356,7 +362,7 @@ fn pick_goal(b: Bench, k: u32, id: i64) {
 }
 /// Tombol bertuliskan nama yang tidak tetap.
 fn press_name(sign: &str, name: &str, go: impl Fn() + 'static) -> View {
-    row().h(p(34.0)).max_w(p(420.0)).px(p(13.0)).gap(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.to_string()).on_press(go)
+    row().h(p(34.0)).max_w(p(420.0)).px(p(13.0)).gap(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.to_string()).on_press(go)
         .when(!sign.is_empty(), |v| v.child(icon(sign, 16.0))).child(say(name.to_string(), 600, 13.5, 20.0).truncate().flex_shrink(1.0))
 }
 /// Satu baris nama dan pilihannya. on: pilihannya sudah diisi.
@@ -554,7 +560,7 @@ fn maps(b: Bench, id: &Rc<str>, x: &Value) -> Vec<View> {
             let (me, kind, off) = (element_ref(), kind.clone(), put.clone());
             let name = if m["col"].is_object() { ref_label(&m["col"], &groups) } else { "Not linked".into() };
             let at = me.clone();
-            row().gap(p(4.0)).child(row().element_ref(&me).h(p(28.0)).max_w(p(250.0)).px(p(9.0)).gap(p(5.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label(name.clone())
+            row().gap(p(4.0)).child(row().element_ref(&me).h(p(28.0)).max_w(p(250.0)).px(p(9.0)).gap(p(5.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label(name.clone())
                 .on_press(move || {
                     let (groups, kind, put) = (groups.clone(), kind.clone(), put.clone());
                     b.sh.panel_by(&at, 300.0, move || {

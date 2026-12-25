@@ -8,6 +8,7 @@ use crate::hunt::columns;
 use crate::look::*;
 use crate::over::{Go, away, select};
 use crate::query::{Book, Pick, columns_of, cond_text, unset};
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -106,7 +107,7 @@ fn linked(d: Desk, k: &str, of: impl Fn(&'static str) -> Value + Clone + 'static
         d.book.with(|b| b.as_ref().zip(id).and_then(|(b, id)| b.field(id)).map_or("Pick a column".to_string(), |(t, f)| format!("{} \u{2192} {}", t.label, f.label)))
     };
     let me = element_ref();
-    let pick = row().element_ref(&me).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label("Column")
+    let pick = row().element_ref(&me).h(p(36.0)).pl(p(11.0)).pr(p(10.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Combobox).label("Column")
         .child(say(move || SharedString::from(shown()), 550, 14.0, 21.0).text_color(INK).truncate().flex_1()).child(icon("chevDown", 14.0).text_color(INK3))
         .on_press(move || {
             let (Some(b), put) = (d.book(), put.clone()) else { return };
@@ -188,7 +189,7 @@ fn chip(d: Desk, s: Rc<Slot>) -> View {
 pub fn param(name: String, calm: bool, now: Memo<Value>, told: impl Fn(&Value) -> String + 'static, open: impl Fn(ElementRef) + 'static, clear: impl Fn() + 'static) -> View {
     let (on, me, clear) = (move || now.with(is_set), element_ref(), Rc::new(clear));
     let at = me.clone();
-    row().element_ref(&me).h(p(34.0)).flex_none().rounded(p(8.0)).border(p(1.0)).hover(move |s| if calm { s.bg(WASH) } else { s.border_color(INK3) })
+    row().element_ref(&me).h(p(34.0)).flex_none().rounded(p(8.0)).border(p(1.0)).soft().hover(move |s| if calm { s.bg(WASH) } else { s.border_color(INK3) })
         .bg(move || if calm && !on() { WELL } else { CARD }).border_color(move || if on() { ACTION } else if calm { WELL } else { EDGE })
         .child(row().h_full().pl(p(12.0)).pr(move || p(if on() { 6.0 } else { 10.0 })).gap(p(7.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(move || open(at.clone()))
             .child(say(name, 600, 14.0, 21.0).text_color(move || if calm && !on() { INK } else { INK2 }).whitespace_nowrap())

@@ -10,6 +10,7 @@ use crate::look::*;
 use crate::over::{Go, away, select};
 use crate::query::list;
 use crate::query::*;
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -61,7 +62,7 @@ fn piece(sign: &str, name: String, open: impl Fn() + 'static, gone: impl Fn() + 
         .child(row().flex_shrink(1.0).min_w(p(0.0)).gap(p(5.0)).pl(p(11.0)).pr(p(2.0)).py(p(4.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(open)
             .when(!sign.is_empty(), |v| v.child(icon(sign, 13.0)))
             .child(say(name.clone(), 600, 13.0, 17.55).flex_shrink(1.0)))
-        .child(row().w(p(25.0)).flex_none().justify_center().rounded(p(6.0)).text_color(INK2).hover(|s| s.bg(fade(INK, 0.09, 0.09)).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("Remove {name}")).on_press(gone).child(icon("x", 12.0)))
+        .child(row().w(p(25.0)).flex_none().justify_center().rounded(p(6.0)).text_color(INK2).soft().hover(|s| s.bg(fade(INK, 0.09, 0.09)).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("Remove {name}")).on_press(gone).child(icon("x", 12.0)))
 }
 fn chip(d: Desk, name: String, w: f64, make: impl Fn() -> View + 'static, gone: impl Fn() + 'static) -> View {
     let (me, make) = (element_ref(), Rc::new(make));
@@ -74,7 +75,7 @@ fn chip(d: Desk, name: String, w: f64, make: impl Fn() -> View + 'static, gone: 
 fn add(d: Desk, name: &'static str, w: f64, make: impl Fn() -> View + 'static) -> View {
     let (me, make) = (element_ref(), Rc::new(make));
     let at = me.clone();
-    row().element_ref(&me).h(p(30.0)).px(p(10.0)).gap(p(5.0)).rounded(p(8.0)).border(p(1.0)).border_dashed().border_color(EDGE).text_color(INK2).hover(|s| s.border_color(INK3).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("Add: {name}"))
+    row().element_ref(&me).h(p(30.0)).px(p(10.0)).gap(p(5.0)).rounded(p(8.0)).border(p(1.0)).border_dashed().border_color(EDGE).text_color(INK2).soft().hover(|s| s.border_color(INK3).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("Add: {name}"))
         .on_press(move || {
             let make = make.clone();
             d.sh.panel_by(&at, w, move || make());
@@ -84,7 +85,7 @@ fn add(d: Desk, name: &'static str, w: f64, make: impl Fn() -> View + 'static) -
 /// Tombol kecil tanpa bingkai.
 pub fn mini(sign: &str, name: impl Into<String>, go: impl Fn() + 'static) -> View {
     let name = name.into();
-    row().h(p(28.0)).px(p(9.0)).gap(p(5.0)).rounded(p(8.0)).flex_none().text_color(INK2).hover(|s| s.bg(WASH).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(go)
+    row().h(p(28.0)).px(p(9.0)).gap(p(5.0)).rounded(p(8.0)).flex_none().text_color(INK2).soft().hover(|s| s.bg(WASH).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(go)
         .child(icon(sign, 14.0)).child(say(name, 600, 12.5, 18.75))
 }
 
@@ -463,7 +464,7 @@ fn join_form(d: Desk, at: Option<usize>, q: &Value, now: Signal<Option<Value>>, 
             }
             find_col(&groups, &r).map_or("Missing column".into(), |c| c.1.label.clone())
         });
-        row().h(p(30.0)).px(p(9.0)).flex_1().min_w(p(0.0)).justify_center().rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(if k == "left" { "Left column" } else { "Right column" })
+        row().h(p(30.0)).px(p(9.0)).flex_1().min_w(p(0.0)).justify_center().rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(if k == "left" { "Left column" } else { "Right column" })
             .on_press(move || choose.set(Some((i, k)))).child(say(move || SharedString::from(name()), 600, 12.5, 18.75).truncate())
     };
     let ok = move || {
@@ -595,7 +596,7 @@ pub fn recipe(d: Desk, card: Option<i64>) -> View {
         let (at, cols_at) = (me.clone(), cols.clone());
         let wide_ = list(&q, "columns").len();
         let shown: usize = all.iter().filter(|g| !g.linked).map(|g| g.items.len()).sum();
-        let mut base = vec![row().element_ref(&me).w_full().min_h(p(36.0)).px(p(11.0)).py(p(5.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Data source")
+        let mut base = vec![row().element_ref(&me).w_full().min_h(p(36.0)).px(p(11.0)).py(p(5.0)).gap(p(8.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).soft().hover(|s| s.border_color(INK3)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Data source")
             .on_press(move || d.sh.panel_by(&at, 340.0, move || sources(d.sh, None, card, 340.0, move |db, source| {
                 d.sh.shut();
                 d.set_query(json!({ "db": db, "source": source }), true);

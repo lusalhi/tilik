@@ -6,6 +6,7 @@ use crate::format::{ago, num};
 use crate::look::*;
 use crate::over::select;
 use crate::query::{Book, mark};
+use crate::soft::*;
 use crate::ui::*;
 use nsh_base::text_view::PartStyle;
 use nsh_base::editor::*;
@@ -547,7 +548,7 @@ pub fn questions(d: Desk) -> View {
         let (on, over, name, put) = (open.get() == Some(id), signal(false), c.name.clone(), c.name.clone());
         let more = d.used.with(|u| u.iter().find(|u| u.id == id && (u.cols.is_some() || u.error.is_some())).cloned()).or_else(|| seen.with(|m| m.get(&id).cloned()));
         view().child(row().on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false))
-            .child(row().flex_1().min_w(p(0.0)).min_h(p(30.0)).px(p(10.0)).py(p(4.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(move || toggle(id))
+            .child(row().flex_1().min_w(p(0.0)).min_h(p(30.0)).px(p(10.0)).py(p(4.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).on_press(move || toggle(id))
                 .child(icon(if on { "chevDown" } else { "chevRight" }, 13.0).text_color(INK3))
                 .child(view().flex_1().min_w(p(0.0)).child(say(name, 550, 13.0, 19.5)).when_some(c.copied.as_deref(), |v, at| v.child(say(format!("Copied {}", ago(at)), 450, 12.0, 18.0).text_color(INK3))))
                 .child(say(format!("#{id}"), 450, 12.0, 18.0).text_color(INK3).flex_none()))
@@ -558,7 +559,7 @@ pub fn questions(d: Desk) -> View {
                     let tip = if k.label.is_empty() || k.label == k.name { "Click to insert".into() } else { format!("{}. Click to insert", k.label) };
                     leaf(mark(k.semantic.as_deref(), &k.ty), &k.name, String::new(), move || d.put_in(&put)).tooltip(hint(&tip))
                 }).collect::<Vec<_>>())
-                .child(row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Open this question").on_press(move || d.sh.go(Page::card(id)))
+                .child(row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Open this question").on_press(move || d.sh.go(Page::card(id)))
                     .child(icon("expand", 13.0).text_color(INK3)).child(say("Open this question", 450, 13.0, 19.5)))))
     };
     let title = |t: &str| say(t.to_string(), 650, 12.0, 18.0).text_color(INK2).px(p(10.0)).pt(p(8.0)).pb(p(4.0));
@@ -604,7 +605,7 @@ pub fn tree(d: Desk) -> View {
         })))
 }
 fn leaf(sign: &str, name: &str, note: String, go: impl Fn() + 'static) -> View {
-    row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.to_string()).on_press(go)
+    row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.to_string()).on_press(go)
         .child(icon(sign, 13.0).text_color(INK3)).child(say(name.to_string(), 550, 12.0, 18.0).font_family(MONO).truncate().flex_1()).child(say(note, 450, 12.0, 18.0).text_color(INK3).truncate().flex_none().max_w(p(120.0)))
 }
 fn table(d: Desk, engine: &str, t: &Table, on: bool, open: Signal<Option<i64>>) -> View {

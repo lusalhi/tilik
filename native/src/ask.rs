@@ -19,6 +19,7 @@ use crate::query::list;
 use crate::query::*;
 use crate::recipe::{recipe, sources};
 use crate::saves::*;
+use crate::soft::*;
 use crate::sql;
 use crate::table::{Acts, Hooks, pivot, table};
 use crate::ui::*;
@@ -1025,6 +1026,7 @@ fn desk(d: Desk) -> View {
         if !small.get_untracked() {
             SIDE.set(on);
         }
+        glide();
         side.set(on);
     };
     on_key_with("mod+s", KeyOptions { when: When::Always, ..KeyOptions::default() }, move |_| d.save());
@@ -1036,7 +1038,7 @@ fn desk(d: Desk) -> View {
     });
     let frame = || view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).overflow_hidden();
     let tab = signal(Side::Tables);
-    let left = move || frame().w(p(318.0)).flex_none().child(dynamic(move || if d.hand.get() {
+    let left = move || frame().fade(160.0).w(p(318.0)).flex_none().child(dynamic(move || if d.hand.get() {
         let count = computed(move || d.vars_of().len());
         view().flex_1().min_h(p(0.0))
             .child(dynamic(move || {
@@ -1052,8 +1054,11 @@ fn desk(d: Desk) -> View {
     } else {
         view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))))
     }));
-    let right = move || frame().w(p(312.0)).flex_none()
-        .child(row().justify_between().pl(p(16.0)).pr(p(10.0)).pt(p(12.0)).pb(p(4.0)).flex_none().child(head2("Display")).child(tool("Close", 34.0, icon("x", 16.0)).on_press(move || d.panel.set(false))))
+    let right = move || frame().fade(160.0).w(p(312.0)).flex_none()
+        .child(row().justify_between().pl(p(16.0)).pr(p(10.0)).pt(p(12.0)).pb(p(4.0)).flex_none().child(head2("Display")).child(tool("Close", 34.0, icon("x", 16.0)).on_press(move || {
+            glide();
+            d.panel.set(false);
+        })))
         .child(scroll().flex_1().child(display(d)));
     // Di jendela yang sempit panelnya menutupi hasilnya, bukan mendesaknya.
     let narrow = move || (window().width.0 as f64) < if side.get() { 1180.0 } else { 861.0 };
@@ -1078,9 +1083,11 @@ enum Side {
     Vars,
 }
 fn sides(now: Signal<Side>, all: Vec<(Side, String)>) -> View {
-    row().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label("Panel").children(all.into_iter().map(|(v, name)| {
-        row().h(p(28.0)).px(p(8.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(name.clone())
-            .bg(move || if now.get() == v { LIFT } else { fade(WASH, 0.0, 0.0) }).text_color(move || if now.get() == v { INK } else { INK2 }).hover(|s| s.text_color(INK)).on_press(move || now.set(v)).child(say(name, 600, 12.5, 18.75).whitespace_nowrap())
+    let spots: Vec<(Side, ElementRef)> = all.iter().map(|x| (x.0, element_ref())).collect();
+    let refs = spots.clone();
+    row().bg(WASH).rounded(p(8.0)).p(p(3.0)).gap(p(2.0)).accessible(true).label("Panel").child(pill(move || refs.iter().find(|s| s.0 == now.get()).map(|s| s.1))).children(all.into_iter().zip(spots).map(|((v, name), spot)| {
+        row().element_ref(&spot.1).h(p(28.0)).px(p(8.0)).rounded(p(6.0)).flex_grow(1.0).justify_center().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Tab).label(name.clone())
+            .text_color(move || if now.get() == v { INK } else { INK2 }).soft().hover(|s| s.text_color(INK)).on_press(move || now.set(v)).child(say(name, 600, 12.5, 18.75).whitespace_nowrap())
     }))
 }
 fn head(d: Desk, flip: impl Fn() + 'static) -> View {
@@ -1125,7 +1132,7 @@ fn rename(name: &str, save: impl Fn(String) + 'static) -> View {
         if t.is_empty() { text.set(was.clone()) } else if t != was { save(t) }
     });
     let size = move || text.with(|t| wide(t, 700, 20.0) - t.chars().count() as f64 * 0.4) + 16.0;
-    row().element_ref(&me).h(p(34.0)).pt(p(4.0)).w(move || p(size().clamp(60.0, 620.0))).flex_shrink(1.0).px(p(6.0)).ml(p(-6.0)).rounded(p(8.0)).hover(|s| s.bg(WASH)).focus_within(|s| s.bg(CARD))
+    row().element_ref(&me).h(p(34.0)).pt(p(4.0)).w(move || p(size().clamp(60.0, 620.0))).flex_shrink(1.0).px(p(6.0)).ml(p(-6.0)).rounded(p(8.0)).soft().hover(|s| s.bg(WASH)).focus_within(|s| s.bg(CARD))
         .child(bound(text, "Untitled", false).font_weight(FontWeight(700)).text_size(p(20.0)).letter_spacing(p(-0.4)))
 }
 
@@ -1136,9 +1143,10 @@ fn foot(d: Desk) -> View {
         .child(dynamic(move || {
             let on = d.panel.get();
             let b = small("sliders", "Display").on_press(move || if d.res.with_untracked(|r| r.is_some()) {
+                glide();
                 d.panel.update(|on| *on = !*on);
             });
-            wait(if on { b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).hover(|s| s.bg(ACTION2)) } else { b }, move || d.res.with(|r| r.is_some()))
+            wait(if on { b.bg(ACTION).border_color(ACTION).text_color(ON_ACTION).soft().hover(|s| s.bg(ACTION2)) } else { b }, move || d.res.with(|r| r.is_some()))
         }))
         .child(view().flex_1())
         .child(dynamic(move || {
@@ -1170,7 +1178,7 @@ fn result(d: Desk) -> View {
     let dim = signal(false);
     effect(move || if stale() { _ = set_timeout(Duration::from_millis(200), move || dim.set(true)) } else { dim.set(false) });
     view().flex_1().min_h(p(0.0)).on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0 as f64, b.size.height.0 as f64)))
-        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().opacity(move || if dim.get() { 0.45f32 } else { 1.0 }).child(dynamic(move || {
+        .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().soft().opacity(move || if dim.get() { 0.45f32 } else { 1.0 }).child(dynamic(move || {
             if let Some(e) = d.fail.get() {
                 return scroll().flex_1().child(view().px(p(16.0)).py(p(6.0)).child(problem(&e, Some(Box::new(move || d.run()))))).into_element();
             }
@@ -1186,7 +1194,7 @@ fn slow(d: Desk) -> View {
     let on = signal(false);
     set_timeout(Duration::from_millis(700), move || on.set(true));
     row().absolute().left(p(0.0)).top(p(14.0)).w_full().justify_center().pointer_events(PointerEvents::BoxNone).child(when(move || on.get(), move || {
-        row().gap(p(10.0)).pl(p(14.0)).pr(p(8.0)).py(p(7.0)).rounded(p(8.0)).bg(RAISE).border(p(1.0)).border_color(LINE).shadow(float()).child(spinner(14.0)).child(say("Running\u{2026}", 600, 14.0, 21.0)).child(small("x", "Stop").on_press(move || d.stop()))
+        row().enter(DROP).gap(p(10.0)).pl(p(14.0)).pr(p(8.0)).py(p(7.0)).rounded(p(8.0)).bg(RAISE).border(p(1.0)).border_color(LINE).shadow(float()).child(spinner(14.0)).child(say("Running\u{2026}", 600, 14.0, 21.0)).child(small("x", "Stop").on_press(move || d.stop()))
     }))
 }
 fn drawn(d: Desk, c: Rc<Chart>, w: f64, h: f64, hover: Hover) -> View {

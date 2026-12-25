@@ -14,6 +14,7 @@ use crate::folder::{folder, trash};
 use crate::over::{Dialog, Menu, Panel, Toast, item, overlay, toasts};
 use crate::ui::*;
 use crate::frame::{close, zoom};
+use crate::soft::*;
 use nsh_core::desktop::{WindowAttributes, WindowMode};
 use nsh_core::element::desktop::{WindowRef, current_window, window as app_window};
 use nsh_core::keymap::When;
@@ -260,7 +261,7 @@ fn bar(sh: Shell) -> View {
         row().h(p(34.0)).px(move || p(if slim() { 10.0 } else { 12.0 })).gap(p(7.0)).rounded(p(8.0)).flex_none().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name)
             .bg(move || if here() { WASH } else { fade(PAGE, 0.0, 0.0) })
             .text_color(move || if lit() { INK } else { INK2 })
-            .hover(|s| s.text_color(INK))
+            .soft().hover(|s| s.text_color(INK))
             .on_press(move || sh.go(to.clone()))
             .child(icon(sign, 16.0)).child(when(move || !slim(), move || say(name, 600, 14.0, 21.0)))
     };
@@ -271,7 +272,7 @@ fn bar(sh: Shell) -> View {
         .child(row().mr(p(4.0)).ml(p(-8.0)).child(small("chevLeft", "Back", -1)).child(small("chevRight", "Forward", 1)))
         .child(row().mr(move || p(if slim() { 2.0 } else { 14.0 })).cursor_pointer().accessible(true).label("Tilik, go to home").on_press(move || sh.go(Page::Home)).child(logo()))
         .child(row().gap(p(2.0)).child(link("home", "Home", Page::Home)).child(link("database", "Data", Page::Data)).child(link("folder", "Collection", Page::Folder(None))))
-        .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
+        .child(row().h(p(34.0)).min_w(move || p(if slim() { 36.0 } else { 210.0 })).ml(move || p(if slim() { 2.0 } else { 10.0 })).pl(move || p(if slim() { 10.0 } else { 12.0 })).pr(move || p(if slim() { 10.0 } else { 7.0 })).gap(p(8.0)).rounded(p(8.0)).bg(WELL).text_color(INK2).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Search").on_press(move || sh.find.set(true))
             .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say("Ctrl K", 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
         .child(button(Kind::Main, "plus", "New").on_press(move |e: &PressEvent| fresh(e)))
@@ -316,7 +317,7 @@ fn page(sh: Shell) -> impl IntoElement {
                 Page::Ask(draft) => ask(sh, draft),
                 Page::NewBoard => new_board(sh),
                 Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
-            })),
+            }.enter(RISE))),
         }))
         .child(finder(sh, sh.find))
         .child(hints(sh.hint))

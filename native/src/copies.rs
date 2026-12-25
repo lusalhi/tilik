@@ -3,6 +3,7 @@ use crate::app::{Page, Shell};
 use crate::data::{Copied, Used, del, get, post};
 use crate::format::{ago, count, when as clock};
 use crate::look::*;
+use crate::soft::*;
 use crate::source::browse;
 use crate::ui::*;
 use nsh_core::prelude::*;
@@ -197,7 +198,7 @@ pub fn news(c: &Copied) -> Vec<View> {
 /// Tombol kecil yang membuka kotak di bawahnya.
 pub fn chip(sh: Shell, name: &'static str, mark: impl IntoElement, text: String, warn: bool, w: f64, make: impl Fn() -> View + 'static) -> View {
     let (me, make) = (element_ref(), Rc::new(make));
-    row().element_ref(&me).h(p(28.0)).px(p(8.0)).gap(p(5.0)).min_w(p(0.0)).flex_shrink(1.0).rounded(p(6.0)).text_color(if warn { WARN } else { INK2 }).cursor_pointer().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name)
+    row().element_ref(&me).h(p(28.0)).px(p(8.0)).gap(p(5.0)).min_w(p(0.0)).flex_shrink(1.0).rounded(p(6.0)).text_color(if warn { WARN } else { INK2 }).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name)
         .on_press(move || {
             let make = make.clone();
             sh.panel_by(&me, w, move || make());

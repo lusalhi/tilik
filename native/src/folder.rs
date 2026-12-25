@@ -5,6 +5,7 @@ use crate::format::{ago, count};
 use crate::home::{kind, sign};
 use crate::look::*;
 use crate::over::{Go, Row, away, item, risky, select};
+use crate::soft::*;
 use crate::ui::*;
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -177,7 +178,7 @@ pub fn title(name: &str, note: impl Into<String>, tools: Vec<View>) -> View {
 pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
     let mut out = row().gap(p(5.0)).mb(p(7.0)).text_color(INK3);
     for (i, (name, to)) in ups.into_iter().enumerate() {
-        out = out.when(i > 0, |v| v.child(icon("chevRight", 13.0))).child(say(name.clone(), 600, 13.0, 19.5).hover(|s| s.text_color(LINK)).cursor_pointer().accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || sh.go(to.clone())));
+        out = out.when(i > 0, |v| v.child(icon("chevRight", 13.0))).child(say(name.clone(), 600, 13.0, 19.5).soft().hover(|s| s.text_color(LINK)).cursor_pointer().accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || sh.go(to.clone())));
     }
     out
 }
@@ -189,7 +190,7 @@ pub fn list(rows: Vec<View>) -> View {
     let n = rows.len();
     view().bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).children(rows.into_iter().enumerate().map(move |(i, r)| {
         let (top, end) = (if i == 0 { 11.0 } else { 0.0 }, if i + 1 == n { 11.0 } else { 0.0 });
-        r.min_h(p(if i == 0 { 50.0 } else { 51.0 })).pl(p(16.0)).pr(p(12.0)).gap(p(10.0)).rounded_t(p(top)).rounded_b(p(end)).when(i > 0, |r| r.border_t(p(1.0)).border_t_color(LINE2)).hover(|s| s.bg(fade(WASH, 0.55, 0.55)))
+        r.min_h(p(if i == 0 { 50.0 } else { 51.0 })).pl(p(16.0)).pr(p(12.0)).gap(p(10.0)).rounded_t(p(top)).rounded_b(p(end)).when(i > 0, |r| r.border_t(p(1.0)).border_t_color(LINE2)).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55)))
     }))
 }
 
