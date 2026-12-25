@@ -154,7 +154,7 @@ impl Shell {
     }
     /// Benar kalau salinannya jadi dihapus.
     pub async fn drop_copy(self, id: i64, name: String) -> bool {
-        let text = "The table is deleted from this computer. The question itself stays. Questions that use this copy will stop working.";
+        let text = "The table is deleted from this computer. The peek itself stays. Peeks that use this copy will stop working.";
         if !self.sure(format!("Delete the copy of \"{name}\"?"), ("Delete copy", "Cancel"), Kind::Danger, move || view().child(say(text, 450, 14.0, 21.0))).await {
             return false;
         }
@@ -190,7 +190,7 @@ pub fn news(c: &Copied) -> Vec<View> {
         out.push(note("alert", format!("{} {e}", if c.at.is_some() { "The last update failed, so the older copy is still used." } else { "The copy could not be made." }), false));
     }
     if c.stale && !c.busy {
-        out.push(note("info", "The question has changed since this copy was made. Update it to match.", false));
+        out.push(note("info", "The peek has changed since this copy was made. Update it to match.", false));
     }
     out
 }
@@ -228,7 +228,7 @@ pub fn own(sh: Shell, c: &Copied, name: String, source: String) -> View {
             Some(view().gap(p(12.0))
                 .child(view().child(say(title, 650, 14.0, 21.0)).when(stop.at.is_some(), |v| v.child(say(format!("{} in \u{201c}My files\u{201d}", count(stop.rows.unwrap_or(0), "row")), 450, 14.0, 21.0).text_color(INK2))))
                 .children(news(&stop))
-                .when(stop.at.is_some(), |v| v.child(say(format!("This page reads {source} directly. Only questions on \u{201c}My files\u{201d} use the copy."), 450, 14.0, 21.0).text_color(INK2)))
+                .when(stop.at.is_some(), |v| v.child(say(format!("This page reads {source} directly. Only peeks on \u{201c}My files\u{201d} use the copy."), 450, 14.0, 21.0).text_color(INK2)))
                 .child(row().gap(p(8.0)).child(job(update, "refresh", stop.busy, move || sh.keep_on(sh.keep_copy(id, it.clone()))))
                     .when_some(table, |v, t| v.child(small("", "Open table").on_press(move || sh.opener(t)())))
                     .child(view().flex_1())

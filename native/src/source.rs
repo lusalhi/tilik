@@ -83,7 +83,7 @@ pub fn data(sh: Shell) -> View {
             .child(state.flex_none().pr(p(4.0)))
     };
     let tools = vec![button(Kind::Soft, "upload", "Upload file").on_press(move || pick(sh)), button(Kind::Main, "plus", "Connect database").on_press(move || connect(sh, None))];
-    landing(sh, sheet().child(title("Data", "Databases and files you can ask questions about. Tilik only reads. Your databases are never changed.", tools)).child(dynamic(move || {
+    landing(sh, sheet().child(title("Data", "Databases and files to peek into. Tilik only reads. Your databases are never changed.", tools)).child(dynamic(move || {
         let Some(all) = sh.sources.get() else { return loading() };
         if all.is_empty() { empty("database", "No data yet", "Connect a database or upload CSV and Excel files.") } else { list(all.iter().map(one).collect()) }
     })))
@@ -102,7 +102,7 @@ fn origin(t: &Table, c: Option<&Copied>, o: Option<&Origin>) -> String {
     let own = t.description.clone().filter(|d| !d.is_empty());
     if let Some(c) = c {
         let news = if c.busy { ". Updating\u{2026}" } else if c.error.is_some() { ". The last update failed." } else { "" };
-        return format!("Copied from {} {}{news}", c.source.as_deref().unwrap_or("a question"), ago(c.at.as_deref().unwrap_or_default()));
+        return format!("Copied from {} {}{news}", c.source.as_deref().unwrap_or("a peek"), ago(c.at.as_deref().unwrap_or_default()));
     }
     match o {
         // Keterangan yang dibuat Tilik waktu mengunggah sudah tercakup oleh asalnya.
@@ -148,10 +148,10 @@ pub fn source(sh: Shell, id: i64) -> View {
                 source_id: Option<i64>,
             }
             let n = get::<Vec<Used>>("/api/library").await.unwrap_or_default().iter().filter(|x| x.kind == "card" && x.source_id == Some(id)).count() as i64;
-            let used = if n > 0 { format!("{} using this data will be deleted too. ", count(n, "question")) } else { String::new() };
+            let used = if n > 0 { format!("{} using this data will be deleted too. ", count(n, "peek")) } else { String::new() };
             let kept = if !s.kind.ends_with("uploads") { "The original database is not touched."
             } else if untracked(|| sh.copies.with(|l| l.as_ref().is_some_and(|l| !l.is_empty()))) {
-                "Uploaded tables and copies of questions will be removed from Tilik."
+                "Uploaded tables and copies of peeks will be removed from Tilik."
             } else {
                 "Uploaded tables will be removed from Tilik."
             };
@@ -344,7 +344,7 @@ fn actions(sh: Shell, id: i64, db: i64, label: &str, mine: bool, copy: Option<Co
                 if let Some(c) = copy.clone() {
                     return sh.keep_on(async move { if sh.drop_copy(c.card, c.name.unwrap_or_default()).await { gone() } });
                 }
-                sh.confirm(format!("Delete table \"{label}\"?"), "This uploaded table and its contents will be deleted from this computer. Questions that use it will stop working.", "Delete table", move || {
+                sh.confirm(format!("Delete table \"{label}\"?"), "This uploaded table and its contents will be deleted from this computer. Peeks that use it will stop working.", "Delete table", move || {
                     spawn(async move {
                         match del(format!("/api/tables/{id}")).await {
                             Ok(_) => gone(),

@@ -907,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_from_another_question_waits_for_its_number() {
+    fn a_goal_from_another_peek_waits_for_its_number() {
         let v = json!({ "type": "bar", "goal": { "card": 7, "col": "n" } });
         assert_eq!(wanted(&v), Some(json!({ "card": 7, "col": "n" })));
         assert_eq!(wanted(&json!({ "goal": { "value": 5 } })), None);

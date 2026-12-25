@@ -4,15 +4,18 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 
 ## Next
 
+**New names**
+- Questions are now called **peeks**, and **Collection** is now **Library**. Everything you saved is still there and works the same, and old bookmarks still open.
+
 **Pivot tables**
 - Build a pivot table by dragging: open **Pivot table** next to **Steps**, then drag columns into **Rows**, **Columns**, **Values** or **Filters**. Drag them again to move them, or back to the list to take them out. Without dragging, click a column to add or move it.
 - A pivot table can now have several groups across the top, and several values next to each other.
 - Groups inside groups get their own total, like "Cash total" under its channels. Turn it off with **Total for each group** in **Display**.
 
 **Goals**
-- A goal can now take its number from another question: choose **Use a number from a question** in **Display**. It changes when that number changes, also on dashboards. Dashboard filters do not change the goal.
+- A goal can now take its number from another peek: choose **Use a number from a peek** in **Display**. It changes when that number changes, also on dashboards. Dashboard filters do not change the goal.
 - **Number** can have a goal too, and shows how close you are, like "82% of target". It turns green when you reach the goal, or red when a number that should stay low goes over it.
-- **Gauge** can take its highest value from another question.
+- **Gauge** can take its highest value from another peek.
 - Typing a goal line no longer stops after the first digit.
 
 ## 0.6.0

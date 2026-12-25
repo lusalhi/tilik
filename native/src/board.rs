@@ -649,7 +649,7 @@ fn cards(b: Bench) -> View {
         }
     });
     view().bind_motion(&m).child(dynamic(move || none.get().then(|| {
-        let note = if b.edit.get() { "Add cards from saved questions, headings, or notes with the buttons above." } else { "Press Edit to start adding cards." };
+        let note = if b.edit.get() { "Add cards from saved peeks, headings, or notes with the buttons above." } else { "Press Edit to start adding cards." };
         empty("board", if b.tab.with(Option::is_none) { "This dashboard is empty" } else { "This tab is empty" }, note)
     })))
         .child(view().h(move || p(if none.get() { 0.0 } else { spots.with(|s| s.1) + if b.edit.get() { ROW * 2.0 } else { 0.0 } }))

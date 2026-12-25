@@ -202,7 +202,7 @@ fn ref_json(r: &ColRef) -> Value {
 
 pub fn compile(q: &Query, ctx: &Ctx, cap: Option<u64>, depth: u8) -> Res<Compiled> {
     if depth > MAX_NESTING {
-        return Err(Fail::new("These questions refer to each other too deeply."));
+        return Err(Fail::new("These peeks refer to each other too deeply."));
     }
     let mut used = HashSet::new();
     let (rel, alias) = relation(&q.source, ctx, q.db, depth, &mut used, None)?;
@@ -217,7 +217,7 @@ pub fn compile(q: &Query, ctx: &Ctx, cap: Option<u64>, depth: u8) -> Res<Compile
 /// Kolom pertanyaan SQL adalah yang tercatat saat terakhir disimpan, jadi bisa saja belum ada.
 pub fn saved(c: &CardDef, ctx: &Ctx, depth: u8) -> Res<(Sql, Vec<OutCol>)> {
     if depth > MAX_NESTING {
-        return Err(Fail::new("These questions refer to each other too deeply."));
+        return Err(Fail::new("These peeks refer to each other too deeply."));
     }
     Ok(match &c.ask {
         Ask::Query(q) => {
@@ -241,7 +241,7 @@ fn relation(s: &Source, ctx: &Ctx, db: i64, depth: u8, used: &mut HashSet<String
         Source::Card(id) => {
             let c = (ctx.card)(*id)?;
             if c.ask.db() != db {
-                return Err(Fail::new("The source question uses another database."));
+                return Err(Fail::new("The source peek uses another database."));
             }
             let (sql, cols) = saved(&c, ctx, depth + 1)?;
             if cols.is_empty() {
@@ -320,7 +320,7 @@ impl<'a> Builder<'a> {
             .iter()
             .find(|c| c.name == name)
             .or_else(|| cols.iter().find(|c| c.name.eq_ignore_ascii_case(name) || c.label.eq_ignore_ascii_case(name)))
-            .ok_or_else(|| Fail::new(format!("Column \"{name}\" no longer exists in the source question.")))?;
+            .ok_or_else(|| Fail::new(format!("Column \"{name}\" no longer exists in the source peek.")))?;
         let d = self.d();
         Ok(ColX {
             sql: Sql::raw(format!("{}.{}", d.ident(alias), d.ident(&c.name))),
@@ -1294,7 +1294,7 @@ mod tests {
         let field = |id: i64, name: &str, ty: Ty| Field { id, table_id: 1, name: name.into(), label: name.into(), description: None, ty, db_type: String::new(), semantic: None, fk_field: None, coerce: None, hidden: false, pos: id, stats: None };
         let t = Table { id: 1, db_id: 1, schema: None, name: "sales".into(), label: "Sales".into(), description: None, kind: "table".into(), hidden: false, row_count: None, fields: vec![field(1, "at", Ty::Datetime), field(2, "city", Ty::Text), field(3, "total", Ty::Int)] };
         let meta = Meta { field_table: t.fields.iter().map(|f| (f.id, 1)).collect(), tables: HashMap::from([(1, Arc::new(t))]) };
-        let none = |_: i64| -> Res<CardDef> { Err(Fail::not_found("The question")) };
+        let none = |_: i64| -> Res<CardDef> { Err(Fail::not_found("The peek")) };
         let ctx = Ctx { meta: &meta, d: Dialect::Sqlite, now: dates::parse_moment("2026-12-24 13:45:00").unwrap().0, week: WeekStart::Monday, card: &none };
         let mut q = serde_json::json!({ "db": 1, "source": { "table": 1 } });
         q.as_object_mut().unwrap().extend(query.as_object().unwrap().clone());

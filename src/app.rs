@@ -227,7 +227,7 @@ impl App {
         t
     }
     async fn aim(&self, g: &Goal, t: &mut Target) -> Res<()> {
-        let c = self.store.card(g.card).map_err(|e| if e.status == 404 { Fail::new("This question was deleted.") } else { e })?;
+        let c = self.store.card(g.card).map_err(|e| if e.status == 404 { Fail::new("This peek was deleted.") } else { e })?;
         t.name = c.name;
         let r = self.prepare(&c.ask, &Extra::default(), Some(1))?;
         let got = collect(r.engine.clone(), self.job(&r)).await?;
@@ -235,13 +235,13 @@ impl App {
         t.many = got.truncated || got.rows.len() > 1;
         t.cols = got.cols.iter().filter(|c| fit(c)).map(|c| (c.name.clone(), c.label.clone())).collect();
         let at = match &g.col {
-            Some(n) => got.cols.iter().position(|c| c.name == *n && fit(c)).ok_or_else(|| Fail::new("The chosen column is no longer in this question."))?,
-            None => got.cols.iter().position(|c| fit(c) && c.role == "metric").or_else(|| got.cols.iter().position(fit)).ok_or_else(|| Fail::new("This question has no number to use."))?,
+            Some(n) => got.cols.iter().position(|c| c.name == *n && fit(c)).ok_or_else(|| Fail::new("The chosen column is no longer in this peek."))?,
+            None => got.cols.iter().position(|c| fit(c) && c.role == "metric").or_else(|| got.cols.iter().position(fit)).ok_or_else(|| Fail::new("This peek has no number to use."))?,
         };
         t.col = Some(got.cols[at].name.clone());
-        let v = got.rows.first().ok_or_else(|| Fail::new("This question has no rows right now."))?[at].clone();
+        let v = got.rows.first().ok_or_else(|| Fail::new("This peek has no rows right now."))?[at].clone();
         t.value = Some(v).filter(|v| !v.is_null());
-        if t.value.is_none() { Err(Fail::new("The number in this question is empty right now.")) } else { Ok(()) }
+        if t.value.is_none() { Err(Fail::new("The number in this peek is empty right now.")) } else { Ok(()) }
     }
 
     /// true kalau hasil kartu dashboard boleh disimpan. Bisa dimatikan di Pengaturan.
@@ -415,7 +415,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_goal_reads_one_number_from_another_question() {
+    async fn a_goal_reads_one_number_from_another_peek() {
         let at = std::env::temp_dir().join(format!("tilik-goal-{}", std::process::id()));
         std::fs::create_dir_all(&at).unwrap();
         let path = at.join("data.duckdb");
@@ -436,11 +436,11 @@ mod tests {
         assert_eq!((t.value, t.error), (Some(json!(9.5)), None));
         // Yang tidak ada angkanya menyebut alasannya.
         for (card, col, why) in [
-            (id, Some("dulu"), "The chosen column is no longer in this question."),
-            (save("SELECT 'a' AS nama"), None, "This question has no number to use."),
-            (save("SELECT goal FROM t"), None, "This question has no rows right now."),
-            (save("SELECT CAST(NULL AS INTEGER) AS n"), None, "The number in this question is empty right now."),
-            (999, None, "This question was deleted."),
+            (id, Some("dulu"), "The chosen column is no longer in this peek."),
+            (save("SELECT 'a' AS nama"), None, "This peek has no number to use."),
+            (save("SELECT goal FROM t"), None, "This peek has no rows right now."),
+            (save("SELECT CAST(NULL AS INTEGER) AS n"), None, "The number in this peek is empty right now."),
+            (999, None, "This peek was deleted."),
         ] {
             let t = ask(card, col).await;
             assert_eq!((t.value, t.error.as_deref()), (None, Some(why)));

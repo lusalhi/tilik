@@ -36,7 +36,7 @@ pub fn sources(sh: crate::app::Shell, db: Option<i64>, except: Option<i64>, tall
             sub: String::new(),
             items: s.tables.iter().filter(|t| !t.hidden).map(|t| {
                 let (go, from, id) = (go.clone(), s.source.id, t.id);
-                let sub = if s.copies.iter().any(|c| c.table == Some(id)) { "Copy of a question".into() } else { t.place().unwrap_or_default() };
+                let sub = if s.copies.iter().any(|c| c.table == Some(id)) { "Copy of a peek".into() } else { t.place().unwrap_or_default() };
                 Entry { sub: sub.into(), more: t.name.clone(), hint: t.row_count.map_or(String::new(), |n| num(n as f64, 0, 0)), ..Entry::new("table", t.label.clone(), move || go(from, json!({ "table": id }))) }
             }).collect(),
         }).collect();
@@ -46,8 +46,8 @@ pub fn sources(sh: crate::app::Shell, db: Option<i64>, except: Option<i64>, tall
             let fits = x.kind == "card" && x.trashed_at.is_none() && Some(id) != except && db.is_none_or(|d| d == from);
             fits.then(|| Entry::new(sign(x), x.name.clone(), move || go(from, json!({ "card": id }))))
         };
-        out.push(Section { title: "Saved questions".into(), sub: String::new(), items: lib.iter().filter_map(card).collect() });
-        hunt(out, "Search tables or questions", "No matches.", tall, None)
+        out.push(Section { title: "Saved peeks".into(), sub: String::new(), items: lib.iter().filter_map(card).collect() });
+        hunt(out, "Search tables or peeks", "No matches.", tall, None)
     }))
 }
 

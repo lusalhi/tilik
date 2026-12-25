@@ -963,7 +963,7 @@ fn target(app: &App, source: i64, s: &CommitSheet) -> Res<Option<String>> {
     let meta = app.store.meta();
     let t = meta.table(id).filter(|t| t.db_id == source).ok_or_else(|| Fail::not_found("The target table"))?;
     if copy_of(app, t)?.is_some() {
-        return Err(Fail::new(format!("\"{}\" is a copy of a question, so a file can't be saved into it. Pick another table.", t.label)));
+        return Err(Fail::new(format!("\"{}\" is a copy of a peek, so a file can't be saved into it. Pick another table.", t.label)));
     }
     Ok(Some(t.name.clone()))
 }
@@ -1199,7 +1199,7 @@ fn check_loop(a: &App, id: i64, ask: &Ask) -> Res<()> {
         };
         for c in refs {
             if c == id {
-                return Err(Fail::new("This question would use itself as its source."));
+                return Err(Fail::new("This peek would use itself as its source."));
             }
             if !seen.insert(c) {
                 continue;
