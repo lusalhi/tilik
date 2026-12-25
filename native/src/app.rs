@@ -289,6 +289,9 @@ impl Shell {
                 wait = get::<Boot>("/api/boot").await.is_ok_and(|b| b.preparing);
                 me.load_library();
             }
+            if fresh {
+                me.boot.update(|b| Rc::make_mut(b).preparing = false);
+            }
             if let Some(to) = FIRST.take() {
                 me.go(match to.strip_prefix("ask/").map(str::parse) {
                     _ if to == "sql" => Page::sql(None),
