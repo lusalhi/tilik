@@ -26,6 +26,7 @@ mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
 mod over;
+mod pivot;
 mod plot;
 mod query;
 mod recipe;

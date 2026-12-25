@@ -8,6 +8,7 @@ use crate::home::sign;
 use crate::hunt::{Entry, Section, columns, hunt, link, rule, tap, top};
 use crate::look::*;
 use crate::over::{Go, away, select};
+use crate::pivot::{Load, Zone};
 use crate::query::list;
 use crate::query::*;
 use crate::soft::*;
@@ -64,7 +65,7 @@ fn piece(sign: &str, name: String, open: impl Fn() + 'static, gone: impl Fn() + 
             .child(say(name.clone(), 600, 13.0, 17.55).flex_shrink(1.0)))
         .child(row().w(p(25.0)).flex_none().justify_center().rounded(p(6.0)).text_color(INK2).soft().hover(|s| s.bg(fade(INK, 0.09, 0.09)).text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(format!("Remove {name}")).on_press(gone).child(icon("x", 12.0)))
 }
-fn chip(d: Desk, name: String, w: f64, make: impl Fn() -> View + 'static, gone: impl Fn() + 'static) -> View {
+pub fn chip(d: Desk, name: String, w: f64, make: impl Fn() -> View + 'static, gone: impl Fn() + 'static) -> View {
     let (me, make) = (element_ref(), Rc::new(make));
     let at = me.clone();
     piece("", name, move || {
@@ -97,7 +98,7 @@ impl Desk {
         q[k] = v;
         self.set_query(repair(q, &b), false);
     }
-    fn push(&self, k: &str, v: Value) {
+    pub fn push(&self, k: &str, v: Value) {
         let all: Value = list(&self.query(), k).iter().cloned().chain([v]).collect();
         self.put(k, all);
     }
@@ -108,7 +109,7 @@ impl Desk {
             self.put(k, all.into());
         }
     }
-    fn cut(&self, k: &str, i: usize) {
+    pub fn cut(&self, k: &str, i: usize) {
         if let Some(b) = self.book() {
             self.set_query(without(&self.query(), k, i, &b), false);
         }
@@ -156,7 +157,7 @@ impl Desk {
 // Kolom
 
 /// Pilih kolom dulu, lalu isi syaratnya di kotak yang sama.
-fn new_filter(d: Desk) -> View {
+pub fn new_filter(d: Desk) -> View {
     let (item, fx) = (signal_with(None::<Pick>, SignalEquals::Never), signal(false));
     view().child(dynamic(move || {
         if fx.get() {
@@ -168,15 +169,22 @@ fn new_filter(d: Desk) -> View {
         let Some(c) = item.get() else {
             return columns(&d.columns(), |_| true, move |_, c| item.set(Some(c.clone())), Some(tap("formula", "Write a condition with a formula", None, move || fx.set(true))));
         };
-        let r = c.r.clone();
-        view().child(top(Some(("Other columns", Rc::new(move || item.set(None)))), c.label.clone())).child(editor(d.sh, c, Value::Null, Rc::new(move |mut f| {
-            f["col"] = r.clone();
-            d.sh.shut();
-            d.push("filters", f);
-        }), None))
+        filter_for(d, c, Some(Rc::new(move || item.set(None))))
     }))
 }
-fn old_filter(d: Desk, i: usize) -> View {
+fn filter_for(d: Desk, c: Pick, back: Option<Go>) -> View {
+    let r = c.r.clone();
+    view().child(top(back.map(|b| ("Other columns", b)), c.label.clone())).child(editor(d.sh, c, Value::Null, Rc::new(move |mut f| {
+        f["col"] = r.clone();
+        d.sh.shut();
+        d.push("filters", f);
+    }), None))
+}
+/// Syarat baru untuk kolom yang sudah dipilih.
+pub fn filter_on(d: Desk, c: Pick) -> View {
+    filter_for(d, c, None)
+}
+pub fn old_filter(d: Desk, i: usize) -> View {
     let f = list(&d.query(), "filters").get(i).cloned().unwrap_or_default();
     let gone: Go = Rc::new(move || {
         d.sh.shut();
@@ -266,7 +274,7 @@ fn same_col(a: &Value, b: &Value) -> bool {
 
 const AGGS: [(&str, &str, &str); 8] = [("count", "Number of rows", "number"), ("sum", "Sum of\u{2026}", "sigma"), ("avg", "Average of\u{2026}", "trend"), ("median", "Median of\u{2026}", "trend"), ("min", "Minimum of\u{2026}", "arrowDown"), ("max", "Maximum of\u{2026}", "arrowUp"), ("distinct", "Distinct values of\u{2026}", "layers"), ("stddev", "Standard deviation of\u{2026}", "area")];
 /// Kolom yang masuk akal untuk sebuah hitungan.
-fn fits(f: &str, c: &Pick) -> bool {
+pub fn fits(f: &str, c: &Pick) -> bool {
     match f {
         "distinct" => true,
         "min" | "max" => c.is_num() || c.is_time() || c.ty == "text",
@@ -274,7 +282,7 @@ fn fits(f: &str, c: &Pick) -> bool {
     }
 }
 /// old: hitungan yang sedang diganti.
-fn new_agg(d: Desk, old: Value, save: Rc<dyn Fn(Value)>) -> View {
+pub fn new_agg(d: Desk, old: Value, save: Rc<dyn Fn(Value)>) -> View {
     let mode = signal(if old["fn"] == "expr" { "expr" } else { "" });
     let done: Rc<dyn Fn(Value)> = Rc::new(move |a| {
         d.sh.shut();
@@ -303,7 +311,7 @@ fn new_agg(d: Desk, old: Value, save: Rc<dyn Fn(Value)>) -> View {
         }
     }))
 }
-fn old_agg(d: Desk, i: usize) -> View {
+pub fn old_agg(d: Desk, i: usize) -> View {
     let a = list(&d.query(), "aggs").get(i).cloned().unwrap_or_default();
     let (name, swap) = (signal(a["name"].as_str().unwrap_or_default().to_string()), signal(a["fn"] == "expr"));
     let mut plain = a.clone();
@@ -327,7 +335,7 @@ fn old_agg(d: Desk, i: usize) -> View {
     }))
 }
 
-fn group_edit(d: Desk, i: usize) -> View {
+pub fn group_edit(d: Desk, i: usize) -> View {
     let g = list(&d.query(), "groups").get(i).cloned().unwrap_or_default();
     let all = d.columns();
     let c = find_col(&all, &g["col"]).map(|c| c.1.clone()).unwrap_or_default();
@@ -624,6 +632,11 @@ pub fn recipe(d: Desk, card: Option<i64>) -> View {
         let made = each("groups", &|i, g| chip(d, group_label(g, &all), 260.0, move || group_edit(d, i), move || d.cut("groups", i)));
         out = out.child(step("group", "Group", with(made, add(d, "Group", 320.0, move || columns(&d.columns(), |_| true, move |_, c| {
             let (mut q, Some(b)) = (d.query(), d.book()) else { return };
+            // Grafik yang dulunya tabel silang masih menyimpan susunannya, tapi tetap jadi grafik.
+            if d.viz.with_untracked(|v| v["type"] == "pivot" && v["across"].is_u64()) {
+                d.sh.shut();
+                return d.place(&Load::Field(c.r.clone()), Zone::Rows, usize::MAX);
+            }
             q["groups"] = list(&q, "groups").iter().cloned().chain([group_for(c)]).collect();
             if list(&q, "aggs").is_empty() {
                 q["aggs"] = json!([{ "fn": "count" }]);
