@@ -125,6 +125,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/export/save", post(export_save))
         .route("/api/export/reveal", post(export_reveal))
         .route("/api/image", post(image_save).layer(DefaultBodyLimit::max(64 << 20)))
+        .route("/api/pdf", post(pdf_save).layer(DefaultBodyLimit::max(300 << 20)))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
         .route("/api/pick", post(pick_new))
@@ -673,6 +674,19 @@ async fn image_save(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out 
     }
     let path = desk::free_name(&desk::downloads()?, &format!("{}_{}.png", import::slug(&q.name), a.now().format("%Y-%m-%d")));
     tokio::task::block_in_place(|| std::fs::write(&path, &body))?;
+    Ok(Json(saved(&a, path)))
+}
+
+/// Dashboard sebagai PDF. Yang dikirim gambar PNG tiap halamannya, bersambungan.
+async fn pdf_save(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    let now = a.now();
+    let name = format!("{}_{}.pdf", import::slug(&q.name), now.format("%Y-%m-%d"));
+    let path = tokio::task::block_in_place(|| {
+        let file = pdf::make(&q.name, now, &pdf::split(&body)?)?;
+        let path = desk::free_name(&desk::downloads()?, &name);
+        std::fs::write(&path, file)?;
+        Ok::<_, Fail>(path)
+    })?;
     Ok(Json(saved(&a, path)))
 }
 

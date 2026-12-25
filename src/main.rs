@@ -11,6 +11,7 @@ mod import;
 mod insight;
 mod last;
 mod origin;
+mod pdf;
 mod pick;
 mod query;
 mod sample;
