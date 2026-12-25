@@ -1,6 +1,6 @@
 [package]
 name = "tilik-page"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Tilik's window as a page in the browser."
 license = "MIT OR Apache-2.0"

@@ -31,7 +31,7 @@ Most analytics tools are servers. Someone has to host them, create accounts and 
 Tilik is a single program that opens in its own window. There is no server to set up, no account, and no Java, Node or Docker to install. Your data stays where it is.
 
 > [!NOTE]
-> Tilik is at version 0.5 and still young, so back up your data folder now and then. It is developed and tested on Linux. The Windows and macOS packages have not been tested on real machines yet, and reports from people who try them are very welcome.
+> Tilik is at version 0.6 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package has not been tried by hand on a real Mac yet, and reports from people who try it are very welcome.
 
 ## Install
 
