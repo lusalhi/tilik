@@ -36,7 +36,10 @@ jobs:
           persist-credentials: false
 
       # Diperiksa paling awal, supaya tidak menunggu lama hanya untuk gagal di akhir.
-      - name: Check the version and its notes
+      - name: Check that this version has notes
+        run: python3 tools/kemas/catatan.py --version
+
+      - name: Check that this version can be published
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -177,5 +180,7 @@ jobs:
         run: |
           v=$(python3 tools/kemas/catatan.py --version)
           python3 tools/kemas/catatan.py dist > catatan.md
-          gh release create "v$v" dist/Tilik-* --draft --prerelease --target "$GITHUB_SHA" --title "Tilik $v" --notes-file catatan.md
+          # Sebelum 1.0, semuanya masih versi percobaan.
+          if [[ $v == 0.* ]]; then pre=true; else pre=false; fi
+          gh release create "v$v" dist/Tilik-* --draft --prerelease=$pre --target "$GITHUB_SHA" --title "Tilik $v" --notes-file catatan.md
           gh release edit "v$v" --draft=false
