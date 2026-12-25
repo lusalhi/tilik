@@ -129,11 +129,11 @@ pub fn measure(vals: &[&Value], ty: Ty) -> Stats {
             continue;
         }
         seen.insert(v.to_string());
-        if ty.is_number() {
-            if let Some(x) = num(v) {
-                sum += x;
-                nums += 1;
-            }
+        if ty.is_number()
+            && let Some(x) = num(v)
+        {
+            sum += x;
+            nums += 1;
         }
         if let Some(s) = v.as_str() {
             len += s.chars().count();
@@ -369,12 +369,12 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
                     format!("MIN({c}), MAX({c})")
                 })
                 .collect();
-            if let Ok(r) = collect(e.clone(), job(format!("SELECT {} FROM {from}", cols.join(", ")), 1, 15)).await {
-                if let Some(row) = r.rows.first() {
-                    for (k, i) in span.iter().enumerate() {
-                        plan[*i].stats.min = row[k * 2].clone();
-                        plan[*i].stats.max = row[k * 2 + 1].clone();
-                    }
+            if let Ok(r) = collect(e.clone(), job(format!("SELECT {} FROM {from}", cols.join(", ")), 1, 15)).await
+                && let Some(row) = r.rows.first()
+            {
+                for (k, i) in span.iter().enumerate() {
+                    plan[*i].stats.min = row[k * 2].clone();
+                    plan[*i].stats.max = row[k * 2 + 1].clone();
                 }
             }
         }

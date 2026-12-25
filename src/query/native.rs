@@ -43,10 +43,10 @@ fn scan(src: &str) -> Res<Vec<Tok>> {
     let mut raw = String::new();
     let mut i = 0;
     let flush = |raw: &mut String, stack: &mut Vec<Vec<Tok>>| {
-        if !raw.is_empty() {
-            if let Some(top) = stack.last_mut() {
-                top.push(Tok::Raw(std::mem::take(raw)));
-            }
+        if !raw.is_empty()
+            && let Some(top) = stack.last_mut()
+        {
+            top.push(Tok::Raw(std::mem::take(raw)));
         }
     };
     while i < c.len() {

@@ -88,7 +88,7 @@ fn decode(b: &[u8]) -> String {
 fn delimiter(text: &str) -> u8 {
     let head: String = text.lines().take(30).collect::<Vec<_>>().join("\n");
     let mut best = (0usize, b',');
-    for d in [b',', b';', b'\t', b'|'] {
+    for d in *b",;\t|" {
         let mut r = csv::ReaderBuilder::new().has_headers(false).flexible(true).delimiter(d).from_reader(head.as_bytes());
         let n: Vec<usize> = r.records().flatten().map(|x| x.len()).collect();
         let Some(first) = n.first().copied() else { continue };
@@ -830,7 +830,8 @@ mod tests {
             (s, p.iter().map(|c| ColPick { name: c.name.clone(), kind: c.kind }).collect::<Vec<_>>())
         };
         let (whole, part, text) = (file("n\n1\n2\n"), file("n\n2.5\n"), file("n\nabc\n"));
-        let save = |jobs: &[(&(Sheet, Vec<ColPick>), &str, Mode)]| super::store(&db, &jobs.iter().map(|(f, want, mode)| Job { sheet: &f.0, cols: &f.1, want: want.to_string(), mode: *mode }).collect::<Vec<_>>(), |_| Ok(()));
+        type Read = (Sheet, Vec<ColPick>);
+        let save = |jobs: &[(&Read, &str, Mode)]| super::store(&db, &jobs.iter().map(|(f, want, mode)| Job { sheet: &f.0, cols: &f.1, want: want.to_string(), mode: *mode }).collect::<Vec<_>>(), |_| Ok(()));
         let all = |t: &str| duck::read(&db, |c| Ok(c.query_row(&format!("SELECT string_agg(CAST(n AS VARCHAR), ' ' ORDER BY CAST(n AS VARCHAR)) FROM {t}"), [], |r| r.get::<_, String>(0))?)).unwrap();
 
         // Lembar kedua gagal, jadi yang pertama juga batal dan bisa diulang tanpa isi atau nama yang dobel.

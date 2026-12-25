@@ -332,10 +332,10 @@ async fn source_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.forget_engine(id);
     a.forget_results(Some(id)).await;
     // Hanya berkas buatan Tilik sendiri yang ikut dihapus, bukan database pengguna.
-    if matches!(s.kind.as_str(), "sample" | "uploads") {
-        if let Some(p) = s.spec.path.map(std::path::PathBuf::from).filter(|p| p.parent() == Some(a.dir.as_path())) {
-            let _ = std::fs::remove_file(p);
-        }
+    if matches!(s.kind.as_str(), "sample" | "uploads")
+        && let Some(p) = s.spec.path.map(std::path::PathBuf::from).filter(|p| p.parent() == Some(a.dir.as_path()))
+    {
+        let _ = std::fs::remove_file(p);
     }
     if s.kind == "uploads" {
         a.store.copies_gone()?;
@@ -675,10 +675,10 @@ async fn export_body(a: &Arc<App>, x: ExportIn) -> Result<(String, &'static str,
             s.finish()
         });
         while let Some(m) = rx.recv().await {
-            if let Msg::Rows(rows) = m {
-                if send.send(rows).await.is_err() {
-                    break;
-                }
+            if let Msg::Rows(rows) = m
+                && send.send(rows).await.is_err()
+            {
+                break;
             }
         }
         drop(send);
