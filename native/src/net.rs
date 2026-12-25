@@ -76,7 +76,6 @@ fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
     }
 }
 
-/// Kirim satu berkas ke mesin. Isinya dialirkan, jadi berkas yang besar tidak dimuat ke memori jendela ini.
 /// Berkas yang akan diunggah: letaknya di komputer ini.
 pub type Handed = std::path::PathBuf;
 pub async fn choose_file() -> Result<Option<Handed>, String> {
@@ -111,6 +110,7 @@ fn windows(host: &str, path: &str) -> String {
         _ => path.into(),
     }
 }
+/// Kirim satu berkas ke mesin. Isinya dialirkan, jadi berkas yang besar tidak dimuat ke memori jendela ini.
 pub async fn upload(file: Handed) -> Result<Plan, Fail> {
     away(move || {
         const MARK: &str = "----tilik-berkas-7c1e5a90";

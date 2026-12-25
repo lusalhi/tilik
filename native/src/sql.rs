@@ -10,6 +10,8 @@ use crate::soft::*;
 use crate::ui::*;
 use nsh_base::text_view::PartStyle;
 use nsh_base::editor::*;
+use nsh_core::AccessibilityValue;
+use nsh_core::keymap::Keystroke;
 use nsh_core::element::{StyleRefinement, TouchClaim, set_tokens, tokens};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
@@ -427,6 +429,8 @@ fn looks() -> EditorStyles {
 
 thread_local! { static TALL: Cell<f64> = const { Cell::new(232.0) }; }
 const LEAST: f64 = 110.0;
+/// Sekali tekan panah, setinggi satu baris SQL.
+const STEP: f64 = 22.0;
 
 /// Bagian atas halaman SQL: pilihan database, tombol jalankan, dan penyuntingnya.
 pub fn pane(d: Desk) -> View {
@@ -437,6 +441,11 @@ pub fn pane(d: Desk) -> View {
     let text = computed(move || d.sql());
     let tall = signal(TALL.get());
     let h = move || tall.get().min(window().height.0 as f64 * 0.6).max(LEAST);
+    let resize = move |to: f64| {
+        let to = to.min(untracked(|| window().height.0 as f64) * 0.6).max(LEAST);
+        TALL.set(to);
+        tall.set(to);
+    };
     let from = Rc::new(Cell::new(0.0));
     let start = from.clone();
     // Kueri yang cepat tidak membuat tombolnya berkedip.
@@ -478,14 +487,20 @@ pub fn pane(d: Desk) -> View {
             })))
             .child(view().flex_1())
             .child(dynamic(move || if late.get() { button(Kind::Soft, "x", "Stop").on_press(move || d.stop()) } else { button(Kind::Main, "play", "Run").tooltip(hint("Ctrl+Enter")).on_press(move || d.run()) })))
-        .child(view().h(move || p(h())).child(view().size_full().pt(p(4.0)).overflow_hidden().child(write.flex_1()))
-            .child(row().absolute().right(p(0.0)).bottom(p(0.0)).left(p(0.0)).h(p(8.0)).cursor(Cursor::RowResize).claim_touches(TouchClaim::on_start()).keep_touches(true)
+        .child(view().h(move || p(h())).child(view().flex_1().min_h(p(0.0)).pt(p(4.0)).overflow_hidden().child(write.flex_1()))
+            // Yang bisa ditarik setinggi 24: pitanya sendiri dan 10 di atasnya.
+            .child(row().h(p(14.0)).flex_none().border(p(1.0)).border_color(fade(CARD, 0.0, 0.0)).hit_slop(EdgeInsets { top: p(10.0), ..EdgeInsets::default() }).cursor(Cursor::RowResize).claim_touches(TouchClaim::on_start()).keep_touches(true)
+                .focusable(true).accessible(true).role(AccessibilityRole::Adjustable).label("Height of the SQL editor")
+                .accessibility_value(move || Some(AccessibilityValue { min: Some(LEAST as f32), max: Some((window().height.0 as f64 * 0.6).max(LEAST) as f32), now: Some(h() as f32), ..AccessibilityValue::default() })).focus_visible(|s| s.bg(WASH).border_color(FOCUS))
+                // Halamannya tidak ikut bergulir.
+                .capture_keys(KeyCapture::Keys(["up", "down"].iter().filter_map(|k| Keystroke::parse_with(k, apple()).ok()).collect()))
+                .on_key_down(move |e: &KeyEvent| match e.key.as_str() {
+                    "ArrowUp" => resize(untracked(h) - STEP),
+                    "ArrowDown" => resize(untracked(h) + STEP),
+                    _ => {}
+                })
                 .on_responder_grant(move |_: &ResponderEvent| start.set(untracked(h)))
-                .on_responder_move(move |e: &ResponderEvent| {
-                    let to = (from.get() + e.gesture.delta.y.0 as f64).max(LEAST).min(untracked(|| window().height.0 as f64) * 0.6);
-                    TALL.set(to);
-                    tall.set(to);
-                }))
+                .on_responder_move(move |e: &ResponderEvent| resize(from.get() + e.gesture.delta.y.0 as f64)))
             .child(view().absolute().right(p(3.0)).bottom(p(3.0)).pointer_events(PointerEvents::None).text_color(INK3).child(svg(nsh_core::element::ImageSrc::svg_markup(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-width="1"><path d="M0 8 8 0M4 8l4-4"/></svg>"#)).w(p(8.0)).h(p(8.0)))))
 }
 
@@ -552,7 +567,7 @@ pub fn questions(d: Desk) -> View {
                 .child(icon(if on { "chevDown" } else { "chevRight" }, 13.0).text_color(INK3))
                 .child(view().flex_1().min_w(p(0.0)).child(say(name, 550, 13.0, 19.5)).when_some(c.copied.as_deref(), |v, at| v.child(say(format!("Copied {}", ago(at)), 450, 12.0, 18.0).text_color(INK3))))
                 .child(say(format!("#{id}"), 450, 12.0, 18.0).text_color(INK3).flex_none()))
-            .child(tool("Insert into the SQL", 26.0, icon("plus", 13.0)).opacity(move || if over.get() { 1.0f32 } else { 0.0 }).on_press(move || put_in(d, id, &put))))
+            .child(insert("Insert into the SQL", move || on || over.get(), move || put_in(d, id, &put))))
             .when(on, |v| v.child(view().pl(p(17.0)).pb(p(5.0)).children(more.as_ref().and_then(|m| m.error.clone()).map(bad))
                 .children(more.iter().flat_map(|m| m.cols.iter().flatten()).map(|k| {
                     let put = quote(engine, &k.name);
@@ -604,6 +619,11 @@ pub fn tree(d: Desk) -> View {
             }))
         })))
 }
+/// Tombol sisip di ujung baris. Terlihat saat barisnya ditunjuk atau dibuka, dan saat tombolnya dipilih dengan Tab. Selama tersembunyi, sentuhan di sana tidak menyisipkan apa-apa.
+fn insert(name: &'static str, seen: impl Fn() -> bool + 'static, go: impl Fn() + 'static) -> View {
+    let seen = computed(seen);
+    view().flex_none().soft().opacity(move || if seen.get() { 1.0f32 } else { 0.0 }).pointer_events(move || if seen.get() { PointerEvents::Auto } else { PointerEvents::None }).focus_within(|s| s.opacity(1.0)).child(tool(name, 26.0, icon("plus", 13.0)).on_press(go))
+}
 fn leaf(sign: &str, name: &str, note: String, go: impl Fn() + 'static) -> View {
     row().min_h(p(28.0)).px(p(10.0)).gap(p(7.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.to_string()).on_press(go)
         .child(icon(sign, 13.0).text_color(INK3)).child(say(name.to_string(), 550, 12.0, 18.0).font_family(MONO).truncate().flex_1()).child(say(note, 450, 12.0, 18.0).text_color(INK3).truncate().flex_none().max_w(p(120.0)))
@@ -614,7 +634,7 @@ fn table(d: Desk, engine: &str, t: &Table, on: bool, open: Signal<Option<i64>>) 
     view()
         .child(row().on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false))
             .child(leaf(if on { "chevDown" } else { "chevRight" }, &t.name, count, move || open.set((!on).then_some(id))).flex_1().min_w(p(0.0)))
-            .child(tool("Insert table name", 26.0, icon("plus", 13.0)).opacity(move || if over.get() { 1.0f32 } else { 0.0 }).on_press(move || d.put_in(&put))))
+            .child(insert("Insert table name", move || on || over.get(), move || d.put_in(&put))))
         .when(on, |v| v.child(view().pl(p(17.0)).pb(p(5.0)).children(t.fields.iter().map(|f| {
             let put = quote(engine, &f.name);
             leaf(mark(f.semantic.as_deref(), &f.ty), &f.name, f.db_type.to_lowercase(), move || d.put_in(&put)).tooltip(hint("Click to insert"))

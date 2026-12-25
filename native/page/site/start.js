@@ -10,9 +10,36 @@ const framed = sessionStorage.getItem("window") === "1";
 
 // Nomor halaman hanya berlaku sampai halamannya dimuat ulang. Setelah itu yang dipakai alamatnya.
 const run = String(Math.random());
-let pos = history.state?.pos ?? 0, busy = false, back = 0, muted = false, player;
+let pos = history.state?.pos ?? 0, busy = false, back = 0, muted = false, late = null, player;
 const here = () => location.pathname + location.search + location.hash;
 const arrive = () => player.hostEvent("at", { id: history.state?.run === run ? history.state.id : 0, path: here() });
+
+/** Catat alamatnya. Isi yang terlalu panjang untuk sebuah alamat tidak ikut. Salah: browser menolaknya. */
+const write = (how, state, path) => {
+  for (const to of new Set([path, path.split("#")[0]])) {
+    try { history[how](state, "", to); return true; } catch (e) { console.warn(e); }
+  }
+  return false;
+};
+/** Safari menolak lebih dari 100 perubahan tiap 10 detik, jadi perubahan saat mengetik dicatat paling sering empat kali sedetik. */
+const save = () => {
+  const { id, at, path, timer } = late ?? {}, now = history.state;
+  clearTimeout(timer);
+  late = null;
+  if (id && now?.run === run && now.id === id && path !== here()) write("replaceState", { ...now, at }, path);
+};
+
+/** Ketikan terakhir di halaman yang ditinggal sebelum sempat dicatat di alamatnya. Dicatat begitu halamannya terbuka lagi. */
+const leave = () => {
+  if (late && late.id !== history.state?.id) try { sessionStorage.setItem("left", JSON.stringify({ run, id: late.id, path: late.path })); } catch (e) { console.warn(e); }
+  save();
+};
+const restore = () => {
+  const now = history.state, was = JSON.parse(sessionStorage.getItem("left"));
+  if (!was || now?.run !== was.run || now.id !== was.id) return;
+  sessionStorage.removeItem("left");
+  if (was.path !== here()) write("replaceState", now, was.path);
+};
 
 const does = {
   /** Halaman yang terbuka, atau alamatnya, berubah. */
@@ -20,14 +47,17 @@ const does = {
     document.title = title;
     const now = history.state;
     if (now?.run === run && now.id === id) {
-      if (path !== here()) history.replaceState({ ...now, at }, "", path);
-    } else if (now?.run === run && at > now.at) {
-      history.pushState({ run, id, at, pos: ++pos }, "", path);
+      late = { id, at, path, timer: late?.timer ?? setTimeout(save, 250) };
+      return;
+    }
+    save();
+    if (now?.run === run && at > now.at) {
+      if (write("pushState", { run, id, at, pos: pos + 1 }, path)) pos++;
     } else {
-      history.replaceState({ run, id, at, pos }, "", path);
+      write("replaceState", { run, id, at, pos }, path);
     }
   },
-  turn(by) { history.go(by); },
+  turn(by) { save(); history.go(by); },
   /** Ada perubahan yang belum disimpan. */
   busy(on) { busy = on; },
   /** Browser sudah telanjur pindah, padahal pengguna belum setuju: kembali dulu. */
@@ -43,12 +73,14 @@ addEventListener("popstate", () => {
   // Alamat yang diketik sendiri belum punya catatan, dan selalu berada di depan.
   const to = history.state?.pos ?? pos + 1;
   if (!history.state) history.replaceState({ pos: to }, "", here());
+  leave();
+  restore();
   if (muted) { muted = false; pos = to; return; }
   back = to - pos;
   pos = to;
   arrive();
 });
-addEventListener("beforeunload", (e) => { if (busy) e.preventDefault(); });
+addEventListener("beforeunload", (e) => { save(); if (busy) e.preventDefault(); });
 
 if (framed) {
   // Dipanggil jendela saat tombol tutup ditekan.
@@ -67,8 +99,9 @@ if (framed) {
 try {
   const { createPlayer } = await import("/nsh.js");
   player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call() {}, post: (name, args) => does[name]?.(args) } });
-  player.wasm.tilik_start(Number(location.port), framed, /Mac|iPhone|iPad/.test(navigator.platform));
+  player.wasm.tilik_start(Number(location.port), location.hostname === "127.0.0.1", framed, /Mac|iPhone|iPad/.test(navigator.platform));
   player.runRust();
+  restore();
   arrive();
 } catch (e) {
   console.error(e);
