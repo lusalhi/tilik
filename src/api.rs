@@ -10,7 +10,7 @@ use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
 use crate::store::{Board, Card, Tile};
 use crate::types::{Fail, Res, Table};
 use crate::window::{Cmd, Step};
-use crate::{desk, export, insight};
+use crate::{desk, export, insight, update};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -105,6 +105,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/settings", put(settings))
         .route("/api/quit", post(quit))
         .route("/api/window", post(window))
+        .route("/api/update", get(update_state).post(update_do))
         .route("/api/sources", get(sources).post(source_add))
         .route("/api/sources/test", post(source_test))
         .route("/api/sources/{id}", put(source_edit).delete(source_drop))
@@ -161,7 +162,7 @@ async fn boot(State(a): Ax) -> Out {
         "settings": {
             "theme": s("theme", "system"), "week_start": s("week_start", "monday"), "timezone": s("timezone", "system"),
             "timeout": a.timeout().as_secs(), "currency": s("currency", "Rp"), "number_style": s("number_style", "en"),
-            "remember": s("remember", "on"),
+            "remember": s("remember", "on"), "update": update::source(&a),
         },
     })))
 }
@@ -177,6 +178,8 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
             "timeout" => v.parse::<u64>().is_ok_and(|n| (5..=3600).contains(&n)),
             "currency" => v.chars().count() <= 8,
             "remember" => matches!(v.as_str(), "on" | "off"),
+            // Foldernya sendiri hanya bisa dipilih lewat jendela milik sistem.
+            "update" => matches!(v.as_str(), "github" | "off") || v == "folder" && a.store.setting("update_folder").is_some(),
             _ => false,
         };
         if !ok {
@@ -187,6 +190,9 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
         if k == "remember" && v == "off" && !a.forget_results(None).await {
             a.store.set_setting(k, "on")?;
             return Err(Fail::new("The saved dashboard results could not be deleted, so this setting is still on."));
+        }
+        if k == "update" {
+            update::begin(&a, true);
         }
         if k == "theme" {
             a.window.send(Cmd::Dark(match v.as_str() {
@@ -202,6 +208,47 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
 async fn quit(State(a): Ax) -> Out {
     a.quit.notify_one();
     Ok(Json(json!({ "ok": true })))
+}
+
+async fn update_state(State(a): Ax) -> Json<Value> {
+    Json(update::state(&a))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+enum RenewIn {
+    Check,
+    /// Pilih folder tempat paketnya ditaruh, lalu pakai folder itu.
+    Folder,
+    Restart,
+    /// Tunjukkan versi yang harus dipasang sendiri.
+    Show,
+}
+
+async fn update_do(State(a): Ax, Json(x): Json<RenewIn>) -> Out {
+    match x {
+        RenewIn::Check => {
+            update::begin(&a, false);
+        }
+        RenewIn::Folder => match a.ask_path(What::Folder, a.store.setting("update_folder").map(PathBuf::from)).await? {
+            Asked::At(p) => {
+                a.store.set_setting("update_folder", &p.to_string_lossy())?;
+                a.store.set_setting("update", "folder")?;
+                update::begin(&a, true);
+            }
+            Asked::Cancelled => {}
+            Asked::Unable(why) => return Err(Fail::with("A window for choosing a folder can't be opened on this computer.", why)),
+        },
+        RenewIn::Restart => {
+            if !matches!(a.update.phase(), update::Phase::Ready { .. }) {
+                return Err(Fail::new("No update is ready to install yet."));
+            }
+            a.update.again.store(true, Ordering::Relaxed);
+            a.quit.notify_one();
+        }
+        RenewIn::Show => update::show(&a)?,
+    }
+    Ok(Json(update::state(&a)))
 }
 
 #[derive(Deserialize)]

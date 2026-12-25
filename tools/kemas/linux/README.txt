@@ -19,6 +19,13 @@ Stop
 Uninstall
   ./install.sh --remove   (your data is kept)
 
+Updates
+  Tilik gets new versions by itself and shows "Restart to update".
+  Choose GitHub, a folder, or off in Settings > Updates. Tilik runs what it
+  finds in the folder, so use one that only people you trust can change.
+  If you may not write to the folder that holds the program, Tilik only
+  tells you about the new version.
+
 Your data
   Stored in ~/.local/share/tilik. To make a backup, close Tilik first,
   then copy that folder.

@@ -67,6 +67,7 @@ const does = {
     history.go(-back);
   },
   again() { if (back) history.go(back); },
+  reload() { save(); location.reload(); },
 };
 
 addEventListener("popstate", () => {

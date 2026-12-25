@@ -44,6 +44,7 @@ mod table;
 mod tabs;
 mod tile;
 mod ui;
+mod update;
 mod upload;
 mod vars;
 mod wire;
@@ -79,7 +80,7 @@ pub use frame::start;
 pub fn page() -> nsh_core::element::Root {
     let mut can = nsh_core::access::Capabilities::all();
     // Pesan ke halamannya harus disebut satu per satu.
-    can.host = ["at", "turn", "busy", "stay", "again"].map(String::from).into();
+    can.host = ["at", "turn", "busy", "stay", "again", "reload"].map(String::from).into();
     nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO).capabilities(can)
 }
 #[cfg(target_arch = "wasm32")]

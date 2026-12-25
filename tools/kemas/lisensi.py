@@ -21,7 +21,7 @@ for asal, t in ASAL:
         # Hanya yang benar-benar ikut ke program, bukan alat untuk membangun atau menguji.
         antre += [d["pkg"] for d in simpul[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
 teks, kurang = {}, []
-for i in sorted(pakai, key=lambda i: paket[i]["name"]):
+for i in sorted(pakai, key=lambda i: (paket[i]["name"], paket[i]["version"], i)):
     p = paket[i]
     if p["name"] in ("tilik", "tilik-native", "tilik-page"):
         continue

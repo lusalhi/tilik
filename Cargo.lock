@@ -5244,7 +5244,7 @@ dependencies = [
 
 [[package]]
 name = "tilik"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -5256,6 +5256,7 @@ dependencies = [
  "directories",
  "duckdb",
  "fallible-iterator 0.2.0",
+ "flate2",
  "futures-util",
  "iana-time-zone",
  "libloading",
@@ -5264,6 +5265,7 @@ dependencies = [
  "open",
  "oracledb",
  "postgres-protocol",
+ "ring",
  "rusqlite",
  "rust-embed",
  "rust_xlsxwriter",
@@ -5271,11 +5273,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tao",
+ "tar",
  "tilik-native",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
  "tokio-stream",
+ "ureq",
  "webpki-roots",
  "windows",
  "windows-sys 0.61.2",
@@ -5286,7 +5290,7 @@ dependencies = [
 
 [[package]]
 name = "tilik-native"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono-tz",
  "gtk4",
@@ -5754,6 +5758,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "ureq"
+version = "3.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+dependencies = [
+ "base64 0.23.1",
+ "log",
+ "percent-encoding",
+ "rustls",
+ "rustls-pki-types",
+ "ureq-proto",
+ "utf8-zero",
+ "webpki-roots",
+ "winreg",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5797,6 +5830,12 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -6396,6 +6435,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winreg"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+dependencies = [
+ "cfg-if",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

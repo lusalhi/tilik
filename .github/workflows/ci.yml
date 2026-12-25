@@ -109,6 +109,11 @@ jobs:
       - name: Start Tilik and use it
         run: python3 tools/uji/nyala.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }}
 
+      # Di Windows yang dicoba paketnya, di pekerjaan terakhir di bawah.
+      - name: Update Tilik to a newer version, and back when it is broken
+        if: runner.os == 'Linux'
+        run: python3 tools/uji/perbarui.py target/debug/tilik
+
       - name: Install the Linux web engine
         if: runner.os == 'Linux'
         run: |
@@ -189,6 +194,10 @@ jobs:
 
       - name: Open Tilik's window
         run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --foto jendela.png
+
+      - name: Update it to a newer version, and back when it is broken
+        if: ${{ !cancelled() }}
+        run: python3 tools/uji/perbarui.py paket/Tilik/Tilik.exe
 
       # Memorinya juga dicatat saat grafiknya tampil, bukan hanya di halaman depan.
       - name: Open a dashboard, copy it as an image and zoom in

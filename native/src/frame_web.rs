@@ -32,11 +32,13 @@ pub fn turn(by: isize) {
 enum Gone {
     No,
     Lost,
+    /// Sedang dinyalakan ulang dengan versi baru. Isinya tanda dari mesin yang lama.
+    Updating(Option<i64>),
     Quit,
 }
 thread_local! { static GONE: Cell<Option<Signal<Gone>>> = const { Cell::new(None) }; }
 fn mark(to: Gone) {
-    if let Some(g) = GONE.get().filter(|g| !matches!((g.get_untracked(), to), (Gone::Quit, _)) && g.get_untracked() != to) {
+    if let Some(g) = GONE.get().filter(|g| !matches!((g.get_untracked(), to), (Gone::Quit, _) | (Gone::Updating(_), Gone::Lost | Gone::No)) && g.get_untracked() != to) {
         g.set(to);
     }
 }
@@ -46,22 +48,57 @@ pub fn lost(on: bool) {
 pub fn quit() {
     mark(Gone::Quit);
 }
+pub fn updating(run: Option<i64>) {
+    mark(Gone::Updating(run));
+}
 /// Menutupi halaman selama mesinnya tidak ada, lalu hilang sendiri begitu menyala lagi.
 pub fn veil(sh: Shell) -> AnyElement {
     let gone = signal(Gone::No);
     GONE.set(Some(gone));
-    effect(move || if gone.get() == Gone::Lost {
-        set_interval(Duration::from_millis(2500), || {
-            spawn(async { _ = crate::data::get::<Value>("/api/boot").await });
+    effect(move || {
+        let state = gone.get();
+        if matches!(state, Gone::Lost | Gone::Updating(_)) {
+            set_interval(Duration::from_millis(2500), move || {
+                spawn(async move {
+                    let got = crate::data::get::<Value>("/api/update").await;
+                    // Mesin yang lama masih bisa menjawab sebentar, dan itu bukan tanda bahwa yang baru sudah menyala.
+                    if let (Gone::Updating(run), Ok(v)) = (state, got) && v["run"].as_i64() != run && gone.get_untracked() == state {
+                        gone.set(Gone::No);
+                    }
+                });
+            });
+        }
+    });
+    // Mesinnya sudah berganti versi, jadi halamannya juga harus yang baru, begitu tidak ada lagi yang belum disimpan.
+    let old = signal(false);
+    effect(move || if old.get() && !sh.unsaved() {
+        spawn(async move {
+            // Halamannya mungkin sedang berpindah, dan alamat yang baru belum tercatat.
+            timer(Duration::from_millis(600)).await;
+            if !untracked(|| sh.unsaved()) {
+                host_post("reload", Value::Null);
+            }
         });
+    });
+    let (run, first) = (computed(move || sh.news.with(|n| n.run)), Cell::new(0));
+    effect(move || {
+        let now = run.get();
+        if ![0, now].contains(&first.replace(now)) {
+            spawn(async move {
+                if crate::data::get::<crate::data::Boot>("/api/boot").await.is_ok_and(|b| b.version != sh.boot.with_untracked(|b| b.version.clone())) {
+                    old.set(true);
+                }
+            });
+        }
     });
     let was = Cell::new(false);
     effect(move || {
-        let now = gone.get() == Gone::Lost;
+        let now = matches!(gone.get(), Gone::Lost | Gone::Updating(_));
         // Yang gagal dibaca selama mesinnya mati dibaca lagi.
         if was.replace(now) && !now {
             untracked(|| {
                 sh.toast.set(None);
+                spawn(sh.follow());
                 sh.load_library();
                 spawn(sh.watch_sources());
             });
@@ -71,6 +108,7 @@ pub fn veil(sh: Shell) -> AnyElement {
         let (title, note) = match gone.get() {
             Gone::No => return None,
             Gone::Lost => ("Tilik stopped", "Open Tilik again and this page will reconnect by itself. Your unsaved work is still here."),
+            Gone::Updating(_) => ("Updating Tilik", "This page comes back by itself. If it takes longer than a minute, open Tilik again."),
             Gone::Quit => ("Tilik is closed", "You can close this tab. Double-click Tilik to open it again."),
         };
         Some(view().absolute().left(p(0.0)).right(p(0.0)).top(p(0.0)).bottom(p(0.0)).items_center().justify_center().bg(PAGE).text_color(INK2).on_press(|| ()).child(empty("power", title, note)))
