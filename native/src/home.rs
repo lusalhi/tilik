@@ -38,7 +38,7 @@ fn tint(kind: &str) -> (AdaptiveColor, AdaptiveColor) {
         "folder" => (WARN, WARN_WASH),
         "board" => (LINK, NOTE_WASH),
         "deck" => (SPOT, fade(SPOT, 0.15, 0.2)),
-        // Sedikit lebih gelap dari latar yang sedang ditunjuk, supaya kotaknya tidak hilang di sana.
+        // Lebih gelap dari latar yang sedang ditunjuk, atau lebih terang di mode gelap, supaya kotaknya tidak hilang di sana.
         _ => (INK2, AdaptiveColor::new(WASH.light, NOOK.dark)),
     }
 }

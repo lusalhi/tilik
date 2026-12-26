@@ -112,6 +112,11 @@ fn origin(t: &Table, c: Option<&Copied>, o: Option<&Origin>) -> String {
     }
 }
 
+/// Baris di bawah nama tabel di jendela sempit. Banyak tabel tidak punya keterangan.
+fn below(rows: Option<String>, about: &str) -> String {
+    told([rows, Some(about.to_string()).filter(|a| !a.is_empty())])
+}
+
 pub fn source(sh: Shell, id: i64) -> View {
     spawn(sh.watch_sources());
     spawn(sh.read_copies());
@@ -212,7 +217,7 @@ pub fn source(sh: Shell, id: i64) -> View {
         let rows = t.row_count.map(|n| count(n, "row"));
         // Di jendela sempit, keterangan dan jumlah barisnya pindah ke bawah nama.
         let tight = tight.get();
-        let more = if tight { told([rows.clone(), Some(about.clone())]) } else { String::new() };
+        let more = if tight { below(rows.clone(), &about) } else { String::new() };
         row().opacity(if t.hidden { 0.6f32 } else { 1.0 })
             .child(view().flex_1().min_w(p(0.0)).py(p(if tight { 9.0 } else { 13.0 })).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(t.label.clone())
                 .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.go(browse(db, id)))
@@ -506,6 +511,15 @@ mod tests {
         assert_eq!(place(&src(json!({ "host": "db", "database": "shop", "user": "me" }))).as_deref(), Some("db/shop"));
         assert_eq!(place(&src(json!({ "host": "(DESCRIPTION=(ADDRESS=(Host = ora.local)(PORT=1521)))" }))).as_deref(), Some("ora.local"));
         assert_eq!(place(&Source { kind: "sample".into(), ..src(json!({ "path": "/x" })) }), None);
+    }
+
+    #[test]
+    fn a_table_without_a_description_shows_only_its_rows() {
+        let rows = || Some("8 rows".to_string());
+        assert_eq!(below(rows(), "One row per receipt."), "8 rows \u{b7} One row per receipt.");
+        assert_eq!(below(rows(), ""), "8 rows");
+        assert_eq!(below(None, "View"), "View");
+        assert_eq!(below(None, ""), "");
     }
 
     #[test]
