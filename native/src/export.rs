@@ -1,7 +1,7 @@
 //! Ekspor presentasi ke PowerPoint atau PDF, dengan data terbaru.
 use crate::data::post;
 use crate::deck::{Deck, Dress, H, Slide, W};
-use crate::format::{ago_ms, count, moment};
+use crate::format::{ago_ms, count, moment, past};
 use crate::look::*;
 use crate::pack::{Pack, name_of, shaped};
 use crate::pane::{about, flag};
@@ -26,6 +26,8 @@ struct Pick {
     arial: Signal<bool>,
     notes: Signal<bool>,
     date: Signal<bool>,
+    /// Pengguna setuju memakai angka lama, kalau datanya gagal dibaca lagi.
+    old: Signal<bool>,
 }
 
 pub fn dialog(s: Show) {
@@ -35,7 +37,7 @@ pub fn dialog(s: Show) {
         s.tick.update(|n| *n += 1);
     }
     let noted = s.now.with_untracked(|f| f.deck.slides.iter().any(|x| !x.notes.trim().is_empty()));
-    let k = Pick { ppt: signal(true), only: signal(false), arial: signal(false), notes: signal(noted), date: signal(false) };
+    let k = Pick { ppt: signal(true), only: signal(false), arial: signal(false), notes: signal(noted), date: signal(false), old: signal(false) };
     s.sh.dialog("Export slides", 900.0, move || (body(s, k, noted), foot(s, k)));
 }
 
@@ -52,7 +54,9 @@ fn dress(s: Show, k: Pick) -> Memo<Rc<Dress>> {
 /// Kapan datanya dibaca, untuk ditulis di slide.
 fn read_at(s: Show) -> Option<String> {
     let uses = s.now.with(|f| !f.deck.cards().is_empty());
-    s.read.get().filter(|_| uses).map(|t| format!("Data read {}", moment(t)))
+    // Kalau ada angka lama, yang ditulis waktu yang paling lama.
+    let old = s.state().1.filter(|_| s.stale()).and_then(|t| past(&t)).map(|p| nsh_core::time::unix_ms() - p as f64 * 1000.0);
+    old.or(s.read.get()).filter(|_| uses).map(|t| format!("Data read {}", moment(t)))
 }
 
 fn body(s: Show, k: Pick, noted: bool) -> View {
@@ -79,6 +83,9 @@ fn body(s: Show, k: Pick, noted: bool) -> View {
             if s.now.with(|f| !f.deck.cards().is_empty()) {
                 all.push(flag("Date of the data on each slide", move || k.date.get(), move |v| k.date.set(v)));
             }
+            if s.stale() {
+                all.push(flag("Send the older numbers anyway", move || k.old.get(), move |v| k.old.set(v)));
+            }
             all
         })));
     let look = s.dressed(dress(s, k));
@@ -102,10 +109,11 @@ fn body(s: Show, k: Pick, noted: bool) -> View {
     });
     let promises = dynamic(move || {
         let ppt = k.ppt.get();
+        let when = if s.stale() { "Numbers are written as they were last read." } else { "Numbers are written as they are now." };
         let all: [&str; 3] = if ppt {
-            ["Text, shapes and tables can be edited.", "Charts stay charts. They carry only the numbers they show.", "Numbers are written as they are now."]
+            ["Text, shapes and tables can be edited.", "Charts stay charts. They carry only the numbers they show.", when]
         } else {
-            ["Looks the same on every computer.", "Text can be selected and searched.", "Numbers are written as they are now."]
+            ["Looks the same on every computer.", "Text can be selected and searched.", when]
         };
         let odd = if ppt { shaped(&charts(s, k)) } else { 0 };
         view().gap(p(5.0)).children(all.map(|t| view().flex_row().gap(p(9.0)).child(icon("check", 15.0).text_color(GOOD).mt(p(2.0)).flex_none()).child(say(t, 450, 13.5, 20.0).flex_1())))
@@ -143,13 +151,16 @@ fn foot(s: Show, k: Pick) -> Vec<View> {
         }
         let (busy, _, bad) = s.state();
         let line = |t: String, ink| say(t, 450, 13.0, 19.0).text_color(ink).truncate();
+        let again = || crate::hunt::link("", "Try again", move || s.tick.update(|n| *n += 1));
         match (busy, bad) {
             (true, _) => row().gap(p(8.0)).child(spinner(13.0)).child(line("Reading the latest data".into(), INK2)),
+            (_, Some(_)) if s.stale() => row().gap(p(7.0)).child(icon("alert", 15.0).text_color(WARN)).child(line("Some numbers are old, because their data could not be read.".into(), WARN)).child(again()),
             (_, Some(e)) => row().gap(p(7.0)).text_color(WARN).child(icon("alert", 15.0)).child(line(format!("Some data could not be read. {}", e.message), WARN)),
             _ => row().child(line(s.read.get().map(|t| format!("With the latest data, read {}", ago_ms(t))).unwrap_or_default(), INK2)),
         }
     });
-    let ready = move || !s.busy.get() && !s.state().0;
+    // Angka lama tidak dikirim diam-diam seolah-olah yang terbaru.
+    let ready = move || !s.busy.get() && !s.state().0 && (!s.stale() || k.old.get());
     let look = s.dressed(dress(s, k));
     let go = move || {
         if !untracked(ready) {

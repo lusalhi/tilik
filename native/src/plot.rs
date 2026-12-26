@@ -927,23 +927,28 @@ pub fn cartesian(c: &Rc<Chart>, m: &Rc<Model>, sp: &Spec, w: f64, full: f64, act
         g.text(&t, cx, cy, 600, 11.0, INK, Side::Middle);
     }
     if o.values && stack != "full" {
-        // Nilai tiap batang atau titik: tengahnya, atasnya, nilainya, dan lebar tempatnya. Yang bertumpuk menulis jumlahnya.
-        let mut at: Vec<(f64, f64, f64, f64)> = Vec::new();
+        // Nilai tiap batang atau titik: tengahnya, atasnya, nilainya, lebar tempatnya, dan deretnya. Yang bertumpuk menulis jumlahnya.
+        let mut at: Vec<(f64, f64, f64, f64, usize)> = Vec::new();
         if piled.is_some() {
-            at.extend((0..n).filter(|&i| shown.iter().any(|s| s.values[i].is_some())).map(|i| (xs[i], yy(totals[i]), totals[i], band)));
+            at.extend((0..n).filter(|&i| shown.iter().any(|s| s.values[i].is_some())).map(|i| {
+                // Jumlahnya ditulis di luar tumpukannya, karena yang minus menumpuk ke bawah.
+                let up: f64 = shown.iter().filter_map(|s| s.values[i]).filter(|v| *v > 0.0).sum();
+                (xs[i], if up > 0.0 || totals[i] == 0.0 { yy(up) } else { yy(totals[i]) + 17.0 }, totals[i], band, 0)
+            }));
         } else {
             for (bars_k, &si) in geo.iter().zip(&bar_at) {
                 for (i, b) in bars_k.iter().enumerate().filter_map(|(i, b)| b.map(|b| (i, b))).filter(|(i, _)| !(told && lit == Some(*i))) {
                     let y = if b.up == Some(false) { b.y + b.h + 17.0 } else { b.y };
-                    at.push((b.x + b.w / 2.0, y, shown[si].values[i].unwrap_or(0.0), if group > 1.0 { bw + 2.0 } else { band }));
+                    at.push((b.x + b.w / 2.0, y, shown[si].values[i].unwrap_or(0.0), if group > 1.0 { bw + 2.0 } else { band }, si));
                 }
             }
             for l in &paths {
-                at.extend(l.pts.iter().zip(&shown[l.si].values).filter_map(|(p, v)| Some(((*p)?, (*v)?))).map(|((x, y), v)| (x, y - 3.0, v, band)));
+                at.extend(l.pts.iter().zip(&shown[l.si].values).filter_map(|(p, v)| Some(((*p)?, (*v)?))).map(|((x, y), v)| (x, y - 3.0, v, band, l.si)));
             }
         }
-        for (x, y, v, room) in at {
-            let t = brief(v, mc, mf, 1);
+        for (x, y, v, room, si) in at {
+            let col = &c.res.cols[shown[si].ci];
+            let t = brief(v, col, o.fmt(col), 1);
             // Yang tidak muat tidak ditulis.
             if w11(&t) <= room + 8.0 {
                 g.text(&t, x.min(w - right - w11(&t) / 2.0).max(left + w11(&t) / 2.0), y - 5.0, 600, 11.0, INK, Side::Middle);

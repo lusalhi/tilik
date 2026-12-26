@@ -410,6 +410,7 @@ pub fn play(s: Show) -> View {
     view().absolute().left(p(0.0)).top(p(0.0)).size_full().items_center().justify_center().bg(rgb(0x000000)).cursor(move || if quiet.get() { Cursor::None } else { Cursor::Default }).z_index(20)
         .on_mouse_move(move |e: &MouseEvent| {
             let now = (e.page_position.x.0, e.page_position.y.0);
+            // Browser mengirim satu gerakan begitu layarnya berganti, walau tetikusnya diam. Yang pertama hanya dicatat.
             if mouse.replace(Some(now)).is_some_and(|m| m != now) {
                 stir();
             }

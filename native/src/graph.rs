@@ -1,6 +1,7 @@
 //! Grafik Tilik jadi grafik PowerPoint: angka, warna, dan format yang sama, dalam bentuk yang bisa diubah di sana.
 //! Jenis yang tidak dikenal PowerPoint, misalnya peta panas, tidak ditangani di sini dan ikut sebagai bentuk.
 use crate::cells::slices;
+use crate::data::Col;
 use crate::format::{Fmt, axis, brief, date, num, number, prefs, running, show, show_n};
 use crate::look::*;
 use crate::model::{Axis, Chart, Model, Mood, Moves, Series, grew, key_of, peak, shift, straight, timely, together, verdict};
@@ -22,9 +23,11 @@ fn quoted(s: &str) -> String {
     if s.is_empty() { String::new() } else { format!("\"{}\"", s.replace('"', "")) }
 }
 /// Bagian-bagian sebuah angka yang sudah ditulis: awalan, banyaknya desimal, berapa kali dibagi seribu, persen atau bukan, dan akhiran.
-fn parts(t: &str, v: f64) -> Option<(String, usize, usize, bool, String)> {
+/// pre: awalan yang diatur pengguna. Isinya boleh angka, misalnya "Q1 ", jadi angkanya dicari sesudahnya.
+fn parts(t: &str, v: f64, pre: &str) -> Option<(String, usize, usize, bool, String)> {
     let t = t.trim_start_matches(['\u{2212}', '-']);
-    let from = t.find(|c: char| c.is_ascii_digit())?;
+    let skip = if t.starts_with(pre) { pre.len() } else { 0 };
+    let from = skip + t[skip..].find(|c: char| c.is_ascii_digit())?;
     let len = t[from..].find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').unwrap_or(t.len() - from);
     let (group, point) = if prefs().indonesian { ('.', ',') } else { (',', '.') };
     let digits = t[from..from + len].trim_end_matches([group, point]);
@@ -34,30 +37,31 @@ fn parts(t: &str, v: f64) -> Option<(String, usize, usize, bool, String)> {
     let rest = &t[end..];
     let by = if n == 0.0 || v == 0.0 { if rest.starts_with('%') { -2.0 } else { 0.0 } } else { (v.abs() / n).log10() };
     let pct = rest.starts_with('%') && by < -1.0;
-    Some((t[..from].into(), dec, if pct { 0 } else { (by / 3.0).round().max(0.0) as usize }, pct, if pct { rest[1..].into() } else { rest.into() }))
+    // Minusnya ditulis Excel sendiri.
+    Some((t[..from].trim_end_matches(['\u{2212}', '-']).into(), dec, if pct { 0 } else { (by / 3.0).round().max(0.0) as usize }, pct, if pct { rest[1..].into() } else { rest.into() }))
 }
 /// Format Excel yang menulis angka itu persis seperti di Tilik.
-pub fn code(t: &str, v: f64) -> String {
-    code_with(t, v, None)
+fn code(t: &str, v: f64, f: &Fmt) -> String {
+    code_with(t, v, f, None)
 }
-fn code_with(t: &str, v: f64, least: Option<usize>) -> String {
-    let Some((pre, dec, k, pct, post)) = parts(t, v) else { return "General".into() };
+fn code_with(t: &str, v: f64, f: &Fmt, least: Option<usize>) -> String {
+    let Some((pre, dec, k, pct, post)) = parts(t, v, &f.prefix) else { return "General".into() };
     let dec = least.map_or(dec, |l| dec.max(l));
     let point = if dec > 0 { format!(".{}", "0".repeat(dec)) } else { String::new() };
     format!("{}#,##0{point}{}{}{}", quoted(&pre), ",".repeat(k), if pct { "%" } else { "" }, quoted(&post))
 }
 /// Satu format untuk semua angka sumbu.
-fn axis_code(ticks: &[f64], say: impl Fn(f64) -> String) -> String {
+fn axis_code(ticks: &[f64], f: &Fmt, say: impl Fn(f64) -> String) -> String {
     let Some(top) = ticks.iter().copied().filter(|v| *v != 0.0).max_by(|a, b| a.abs().total_cmp(&b.abs())) else { return "General".into() };
-    let dec = ticks.iter().filter_map(|v| parts(&say(*v), *v)).map(|p| p.1).max();
-    let c = code_with(&say(top), top, dec);
+    let dec = ticks.iter().filter_map(|v| parts(&say(*v), *v, &f.prefix)).map(|p| p.1).max();
+    let c = code_with(&say(top), top, f, dec);
     format!("{c};-{c};{}", quoted(&say(0.0)))
 }
 /// Format untuk angka lengkap di lembar datanya.
-fn full_code(s: &[Option<f64>], c: &crate::data::Col, f: &Fmt) -> String {
+fn full_code(s: &[Option<f64>], c: &Col, f: &Fmt) -> String {
     let say = |v: f64| show(&Value::from(v), c, f);
-    let dec = s.iter().flatten().take(60).filter_map(|v| parts(&say(*v), *v)).map(|p| p.1).max();
-    s.iter().flatten().copied().max_by(|a, b| a.abs().total_cmp(&b.abs())).map_or("General".into(), |v| code_with(&say(v), v, dec))
+    let dec = s.iter().flatten().filter_map(|v| parts(&say(*v), *v, &f.prefix)).map(|p| p.1).max();
+    s.iter().flatten().copied().max_by(|a, b| a.abs().total_cmp(&b.abs())).map_or("General".into(), |v| code_with(&say(v), v, f, dec))
 }
 
 /// Warna untuk satu grafik.
@@ -132,6 +136,8 @@ fn names(x: &Axis, c: &Chart) -> Vec<String> {
 pub fn native(c: &Chart) -> bool {
     let Some(m) = &c.model else { return false };
     !c.res.rows.is_empty() && crate::model::blocked(&c.opts.kind, &c.res).is_none() && matches!(c.opts.kind.as_str(), "line" | "area" | "bar" | "combo" | "row" | "pie" | "scatter") && !m.series.is_empty() && (c.opts.kind == "scatter" || !m.x.keys.is_empty())
+        // Lingkaran hanya bisa membagi angka yang lebih dari nol.
+        && (c.opts.kind != "pie" || m.series[0].values.iter().flatten().any(|v| *v > 0.0))
 }
 
 /// Isi slide untuk satu grafik, diukur dari sudut kiri atasnya. Kosong kalau jenisnya tidak ada di PowerPoint.
@@ -243,7 +249,7 @@ fn up(c: &Rc<Chart>, m: &Model, w: f64, h: f64, d: &Dye, kind: &str, stack: &str
     let scale = if stack == "full" { nice(0.0, 1.0, 4.0, false) } else { nice(lo, hi, (vh / 52.0).floor().clamp(3.0, 6.0), whole) };
     let far = scale.lo.abs().max(scale.hi.abs());
     let said = axis(far, mc, mf);
-    let y_code = if stack == "full" { "0%".into() } else { axis_code(&scale.ticks, &said) };
+    let y_code = if stack == "full" { "0%".into() } else { axis_code(&scale.ticks, mf, &said) };
     let left = if o.lines { most(scale.ticks.iter().map(|v| wide(&said(*v), 500, 11.0))) + 12.0 } else { 0.0 };
     let band = (vw - left - 10.0).max(10.0) / n.max(1) as f64;
 
@@ -251,9 +257,9 @@ fn up(c: &Rc<Chart>, m: &Model, w: f64, h: f64, d: &Dye, kind: &str, stack: &str
     let spot = kind == "bar" && all.len() == 1 && x.col.bin_width.is_none() && !panel && o.spot && past.is_none() && n > 2;
     let lit = if spot { peak(&main.values) } else { None };
     let glow = if main.slot == Some(1) { SERIES[0] } else { SPOT };
-    let note = |v: f64, size: f64| {
-        let t = brief(v, mc, mf, 1);
-        (wide(&t, 600, 11.0) <= size + 8.0).then(|| code(&t, v))
+    let note = |v: f64, size: f64, c: &Col, f: &Fmt| {
+        let t = brief(v, c, f, 1);
+        (wide(&t, 600, 11.0) <= size + 8.0).then(|| code(&t, v, f))
     };
     let group = if stack.is_empty() { all.len().max(1) as f64 } else { 1.0 };
     let mut out: Vec<Value> = Vec::new();
@@ -284,9 +290,9 @@ fn up(c: &Rc<Chart>, m: &Model, w: f64, h: f64, d: &Dye, kind: &str, stack: &str
             }
             if let Some(v) = s.values[i].filter(|_| stack.is_empty() && form != "area") {
                 if o.values {
-                    one["code"] = json!(note(v, if form == "bar" { band * 0.8 / group.min(band) } else { band }));
+                    one["code"] = json!(note(v, if form == "bar" { band * 0.8 / group.min(band) } else { band }, col, f));
                 } else if lit == Some(i) && vh >= 130.0 && o.labels != "none" {
-                    one["code"] = json!(code(&brief(v, mc, mf, 1), v));
+                    one["code"] = json!(code(&brief(v, mc, mf, 1), v, mf));
                 }
             }
             if one.as_object().is_some_and(|m| m.iter().any(|(k, v)| k != "i" && !v.is_null())) {
@@ -310,7 +316,7 @@ fn up(c: &Rc<Chart>, m: &Model, w: f64, h: f64, d: &Dye, kind: &str, stack: &str
         out.append(&mut over);
     }
     if o.values && stack == "stack" {
-        let spots: Vec<Value> = sums.iter().enumerate().filter_map(|(i, v)| Some(json!({ "i": i, "code": note((*v)?, band)? }))).collect();
+        let spots: Vec<Value> = sums.iter().enumerate().filter_map(|(i, v)| Some(json!({ "i": i, "code": note((*v)?, band, mc, mf)? }))).collect();
         out.push(json!({ "name": "Total", "form": "line", "c": d.of(INK), "w": 0, "v": sums, "code": full_code(&sums, mc, mf), "spots": spots, "hush": true }));
     }
     let ends: Vec<String> = lines.iter().map(|(name, _, vals, _)| match vals.first().copied().flatten().filter(|v| goal.is_some_and(|g| g.0 == *v)) {
@@ -373,7 +379,7 @@ fn side(c: &Rc<Chart>, m: &Model, w: f64, d: &Dye, fits: usize) -> Value {
             Mood::Bad => DANGER,
             Mood::Flat => INK2,
         }, true)) }),
-        None => json!({ "i": i, "code": code(&text(i), sums[i]) }),
+        None => json!({ "i": i, "code": code(&text(i), sums[i], f) }),
     };
     let single = all.len() == 1 && !full;
     let mut out: Vec<Value> = all.iter().map(|s| {
@@ -470,7 +476,7 @@ fn dots(c: &Rc<Chart>, m: &Model, w: f64, h: f64, d: &Dye) -> Value {
     let (a, b) = (span(sets.iter().flat_map(|s| s.0.clone()).collect()), span(sets.iter().flat_map(|s| s.1.clone()).collect()));
     let (sx, sy) = (nice(a.0, a.1, (w / ZOOM / 110.0).floor().max(2.0), false), nice(b.0, b.1, (h / ZOOM / 56.0).floor().max(2.0), false));
     let axis_of = |s: &Scale, i: usize| {
-        let code = axis_code(&s.ticks, axis(s.lo.abs().max(s.hi.abs()), &cols[i], c.opts.fmt(&cols[i])));
+        let code = axis_code(&s.ticks, c.opts.fmt(&cols[i]), axis(s.lo.abs().max(s.hi.abs()), &cols[i], c.opts.fmt(&cols[i])));
         json!({ "lo": s.lo, "hi": s.hi, "step": s.ticks.windows(2).next().map(|t| t[1] - t[0]), "code": code, "title": cols[i].label })
     };
     let many = c.res.rows.len() > 600;
@@ -478,7 +484,7 @@ fn dots(c: &Rc<Chart>, m: &Model, w: f64, h: f64, d: &Dye) -> Value {
         let v: Vec<Option<f64>> = p.1.iter().map(|v| Some(*v)).collect();
         json!({ "name": if s.name.is_empty() { &cols[y].label } else { &s.name }, "form": "dots", "c": d.faint(series(s.slot), if many { 0.45 } else { 0.72 }), "at": p.0, "v": v, "code": full_code(&v, &cols[y], c.opts.fmt(&cols[y])) })
     }).collect();
-    with(d.base("dots"), json!({ "series": all, "legend": m.series.len() > 1, "x": axis_of(&sx, x), "y": axis_of(&sy, y), "lines": true }))
+    with(d.base("dots"), json!({ "series": all, "legend": c.opts.legend && m.series.len() > 1, "x": axis_of(&sx, x), "y": axis_of(&sy, y), "lines": true }))
 }
 
 #[cfg(test)]
@@ -517,6 +523,7 @@ mod tests {
 
     #[test]
     fn numbers_keep_their_look_in_excel() {
+        let code = |t: &str, v: f64| code(t, v, &Fmt::default());
         assert_eq!(code("Rp 125.1M", 125_121_500.0), "\"Rp \"#,##0.0,,\"M\"");
         assert_eq!(code("12.4%", 0.124), "#,##0.0%");
         assert_eq!(code("1,175", 1175.0), "#,##0");
@@ -525,7 +532,35 @@ mod tests {
         assert_eq!(code("-", 3.0), "General");
         // Nilai yang memang sudah persen tidak dikali seratus lagi.
         assert_eq!(code("12%", 12.0), "#,##0\"%\"");
-        assert_eq!(axis_code(&[0.0, 500_000.0, 1_000_000.0, 1_500_000.0], |v| if v == 0.0 { "0".into() } else { format!("{}M", v / 1e6) }), "#,##0.0,,\"M\";-#,##0.0,,\"M\";\"0\"");
+        assert_eq!(axis_code(&[0.0, 500_000.0, 1_000_000.0, 1_500_000.0], &Fmt::default(), |v| if v == 0.0 { "0".into() } else { format!("{}M", v / 1e6) }), "#,##0.0,,\"M\";-#,##0.0,,\"M\";\"0\"");
+        // Awalan yang diatur pengguna boleh berisi angka.
+        let own = Fmt { prefix: "Q1 ".into(), suffix: " m2".into(), ..Fmt::default() };
+        assert_eq!(super::code("Q1 1,234 m2", 1234.0, &own), "\"Q1 \"#,##0\" m2\"");
+        assert_eq!(super::code("Q1 \u{2212}1,234 m2", -1234.0, &own), "\"Q1 \"#,##0\" m2\"");
+        // Desimalnya dilihat dari semua angka, bukan hanya yang di awal.
+        let mut many = vec![Some(1000.0); 80];
+        many.push(Some(999.25));
+        assert_eq!(full_code(&many, &Col { ty: "float".into(), ..Col::default() }, &Fmt::default()), "#,##0.00");
+    }
+    #[test]
+    fn a_pie_without_anything_to_share_is_not_promised_as_a_chart() {
+        let made = |a: i64, b: i64| made(json!([{ "name": "c", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }]), json!([["Solo", a], ["Bali", b]]), json!({ "type": "pie" }));
+        for (c, on) in [(made(4, 9), true), (made(0, -3), false)] {
+            assert_eq!((native(&c), graph(&c, 600.0, 300.0, &Skin::new(&Dress::tilik("nila").theme.over("bg"), ""), "").is_some()), (on, on));
+        }
+    }
+    #[test]
+    fn each_series_writes_its_values_its_own_way() {
+        let cols = json!([{ "name": "c", "label": "City", "ty": "text", "role": "dim" }, { "name": "a", "label": "Orders", "ty": "int", "role": "metric" }, { "name": "b", "label": "Returned", "ty": "int", "role": "metric" }]);
+        let g = only(&made(cols, json!([["Solo", 40, 4], ["Bali", 90, 9]]), json!({ "type": "bar", "head": false, "values": true, "stack": "none", "formats": { "b": { "suffix": " pcs" } } })));
+        let code = |k: usize| g["series"][k]["spots"][0]["code"].as_str().unwrap_or_default().to_string();
+        assert_eq!((code(0).as_str(), code(1).as_str()), ("#,##0", "#,##0\" pcs\""), "{g}");
+    }
+    #[test]
+    fn dots_can_go_without_their_legend() {
+        let dots = |viz: Value| only(&made(json!([{ "name": "a", "label": "Price", "ty": "int", "role": "metric" }, { "name": "b", "label": "Sold", "ty": "int", "role": "metric" }, { "name": "k", "label": "Kind", "ty": "text", "role": "dim" }]), json!([[1, 4, "Tea"], [2, 9, "Milk"], [3, 2, "Tea"]]), viz));
+        assert_eq!(dots(json!({ "type": "scatter", "head": false, "by": "k" }))["legend"], true);
+        assert_eq!(dots(json!({ "type": "scatter", "head": false, "by": "k", "legend": false }))["legend"], false);
     }
 
     #[test]

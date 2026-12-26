@@ -51,13 +51,23 @@ fn square(x: f64, y: f64, w: f64, h: f64) -> Option<Path> {
 }
 
 /// Bayangan yang kabur digambar dulu jadi gambar kecil, karena PDF tidak punya bayangan. Hasilnya gambar dan letaknya.
-fn shade(d: &str) -> Option<(Image, (f64, f64, f64, f64))> {
+/// Bentuk yang tembus pandang bayangannya ikut tipis.
+fn shade(op: &Op) -> Option<(Image, (f64, f64, f64, f64))> {
     use resvg::{tiny_skia, usvg};
+    let (d, defs, paint) = match op {
+        Op::Fill { d, c } => (d, String::new(), format!(r##"fill="#000" fill-opacity="{:.4}""##, 0.28 * c.alpha())),
+        Op::Blend { d, a, b, area: [x, y, w, h] } => {
+            let (cx, cy, half) = (x + w / 2.0, y + h / 2.0, (w + h) / 4.0);
+            let stop = |c: &Ink, at: u8| format!(r#"<stop offset="{at}" stop-opacity="{:.4}"/>"#, 0.28 * c.alpha());
+            (d, format!(r#"<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="{}" y1="{}" x2="{}" y2="{}">{}{}</linearGradient>"#, cx - half, cy - half, cx + half, cy + half, stop(a, 0), stop(b, 1)), r##"fill="url(#g)""##.into())
+        }
+        _ => return None,
+    };
     // Sama dengan bayangan di layar: kabur 34, turun 14, kepekatan 28%.
     const FAR: f64 = 52.0;
     let (a, b, c, e) = room(&steps(d))?;
     let (x, y, w, h) = (a - FAR, b + 14.0 - FAR, c - a + FAR * 2.0, e - b + FAR * 2.0);
-    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}"><filter id="b" filterUnits="userSpaceOnUse" x="{x}" y="{y}" width="{w}" height="{h}"><feGaussianBlur stdDeviation="17"/></filter><g filter="url(#b)"><path d="{d}" transform="translate(0 14)" fill="#000" fill-opacity=".28"/></g></svg>"##);
+    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}"><filter id="b" filterUnits="userSpaceOnUse" x="{x}" y="{y}" width="{w}" height="{h}"><feGaussianBlur stdDeviation="17"/></filter>{defs}<g filter="url(#b)"><path d="{d}" transform="translate(0 14)" {paint}/></g></svg>"##);
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
     // Yang kabur tidak butuh titik yang rapat.
     let k = 0.5;
@@ -107,9 +117,9 @@ impl Pen<'_> {
         let mut open: Vec<bool> = Vec::new();
         let mut lift = false;
         for op in ops {
-            if let (true, Op::Fill { d, .. } | Op::Blend { d, .. }) = (lift, op) {
+            if lift && matches!(op, Op::Fill { .. } | Op::Blend { .. }) {
                 lift = false;
-                if let Some((image, (x, y, w, h))) = shade(d) {
+                if let Some((image, (x, y, w, h))) = shade(op) {
                     g.push_transform(&Transform::from_translate(x as f32, y as f32));
                     if let Some(s) = Size::from_wh(w as f32, h as f32) {
                         g.draw_image(image, s);

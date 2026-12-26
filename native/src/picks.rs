@@ -21,6 +21,7 @@ use crate::stage::{Got, outline, sized};
 use crate::ui::*;
 use crate::wire::guess;
 use nsh_core::prelude::*;
+use nsh_core::AccessibilityValue;
 use serde_json::{Value, json};
 use std::rc::Rc;
 
@@ -149,6 +150,8 @@ pub fn add_text(s: Show) {
 }
 /// Pasang grafik atau tabel dari sebuah pertanyaan. spot: tempat kosong yang diisi.
 fn put_card(s: Show, id: i64, spot: Option<El>) {
+    // Slide yang terbuka bisa berganti selama kartunya dibaca.
+    let at = s.at.get_untracked();
     s.home.run(|| spawn(async move {
         let card = match s.learn(id).await {
             Ok(c) => c,
@@ -159,19 +162,19 @@ fn put_card(s: Show, id: i64, spot: Option<El>) {
             Some(e) => {
                 // Tempat tabel yang diisi grafik tetap menampilkan tabel.
                 let viz = if e.want == "table" && !flat { json!({ "type": "table" }) } else if flat { json!({ "type": card.viz["type"].as_str().unwrap_or("table") }) } else { Value::Null };
-                let (at, name) = (s.at.get_untracked(), card.name.clone());
+                let name = card.name.clone();
                 s.edit("", |d| if let Some(l) = d.slides.iter_mut().find(|l| l.id == at) {
                     title(l, &name);
                     if let Some(x) = l.els.iter_mut().find(|x| x.id == e.id) {
                         (x.t, x.card, x.viz, x.want, x.c) = (T::Chart, Some(id), viz, String::new(), String::new());
                     }
                 });
-                s.pick(vec![e.id]);
+                s.pick_on(&at, vec![e.id]);
             }
             None => {
                 let (w, h) = if flat { (600.0, 320.0) } else { (520.0, 300.0) };
                 let viz = if flat { json!({ "type": card.viz["type"].as_str().unwrap_or("table") }) } else { Value::Null };
-                s.add(vec![El { t: T::Chart, card: Some(id), viz, x: (960.0 - w) / 2.0, y: (540.0 - h) / 2.0, w, h, ..El::default() }]);
+                s.add_to(&at, vec![El { t: T::Chart, card: Some(id), viz, x: (960.0 - w) / 2.0, y: (540.0 - h) / 2.0, w, h, ..El::default() }]);
             }
         }
         s.wire(id).await;
@@ -363,12 +366,13 @@ fn filler(s: Show, e: &El) -> View {
         }));
     }
     if e.want == "picture" {
+        let at = s.at.get_untracked();
         return album(s, Rc::new(move |x| {
             s.edit("", |d| for o in d.slides.iter_mut().flat_map(|l| &mut l.els).filter(|o| o.id == e.id) {
                 (o.t, o.want) = (T::Pic, String::new());
                 wear(o, &x);
             });
-            s.pick(vec![e.id.clone()]);
+            s.pick_on(&at, vec![e.id.clone()]);
         }));
     }
     let want = e.want.clone();
@@ -437,7 +441,8 @@ impl Picture {
 pub fn wear(e: &mut El, x: &Picture) {
     (e.pic, e.pw, e.tall, e.alt) = (Some(x.id), x.w, x.h, x.name.clone());
 }
-fn put_picture(s: Show, x: &Picture, at: Option<(f64, f64)>) {
+/// on: slide tempat gambarnya ditaruh, karena yang terbuka bisa berganti selama gambarnya dikirim.
+fn put_picture(s: Show, on: &str, x: &Picture, at: Option<(f64, f64)>) {
     let (mut left, mut top, w, h) = fitted(x.w, x.h);
     if let Some((x, y)) = at.filter(|(x, y)| (0.0..=W).contains(x) && (0.0..=H).contains(y)) {
         // Tengahnya di titik itu, tapi tidak keluar dari slidenya.
@@ -445,7 +450,7 @@ fn put_picture(s: Show, x: &Picture, at: Option<(f64, f64)>) {
     }
     let mut e = fresh(s, El { t: T::Pic, x: left, y: top, w, h, ..El::default() });
     wear(&mut e, x);
-    s.add(vec![e]);
+    s.add_to(on, vec![e]);
 }
 /// Kirim berkas gambar, lalu pakai.
 pub fn send(s: Show, file: Handed, on: Rc<dyn Fn(Picture)>) {
@@ -460,7 +465,8 @@ pub fn send(s: Show, file: Handed, on: Rc<dyn Fn(Picture)>) {
 /// Gambar yang dijatuhkan ke kanvas.
 pub fn take(s: Show, file: Handed, at: Option<(f64, f64)>) {
     s.finish();
-    send(s, file, Rc::new(move |x| put_picture(s, &x, at)));
+    let on = s.at.get_untracked();
+    send(s, file, Rc::new(move |x| put_picture(s, &on, &x, at)));
 }
 pub fn thumb(x: &Picture, w: f64, h: f64) -> View {
     let k = (w / x.w).min(h / x.h);
@@ -507,7 +513,11 @@ fn album(s: Show, on: Rc<dyn Fn(Picture)>) -> View {
 }
 pub fn pictures(s: Show, me: &ElementRef) {
     s.finish();
-    s.sh.panel_by(me, 264.0, move || album(s, Rc::new(move |x| put_picture(s, &x, None))));
+    let on = s.at.get_untracked();
+    s.sh.panel_by(me, 264.0, move || {
+        let on = on.clone();
+        album(s, Rc::new(move |x| put_picture(s, &on, &x, None)))
+    });
 }
 /// Pilih gambar untuk dipakai di tempat lain, misalnya logo template.
 pub fn picture_for(s: Show, me: &ElementRef, on: Rc<dyn Fn(Picture)>) {
@@ -601,9 +611,19 @@ pub fn any(w: f64, now: impl Fn() -> crate::hue::Rgb + 'static, set: impl Fn(&st
             })
             .on_responder_move(move |e: &ResponderEvent| b(from.get().0 + e.gesture.delta.x.0 as f64, from.get().1 + e.gesture.delta.y.0 as f64))
     };
+    let nudge = move |v: View, to: Rc<dyn Fn(f64, f64)>| arrows(v, move |x, y| {
+        tag.set("typed".into());
+        to(x / 100.0, y / 100.0);
+    }).focus_visible(|s| s.border_color(FOCUS));
+    let said = move |t: String| Some(AccessibilityValue { text: Some(t.into()), ..AccessibilityValue::default() });
     let dot = || view().absolute().w(p(14.0)).h(p(14.0)).rounded(p(7.0)).border(p(2.0)).border_color(AdaptiveColor::rgb(0xffffff, 0xffffff)).shadow(vec![shadow(0.0, 2.0, 1.0, 0x00000066)]).pointer_events(PointerEvents::None);
-    let (g1, g2) = (go.clone(), go);
-    let square = drag(view().w(p(w)).h(p(TALL)).rounded(p(8.0)).overflow_hidden().accessible(true).label("Color")
+    let (g1, g2, g3, g4) = (go.clone(), go.clone(), go.clone(), go);
+    // Dari abu-abu atau hitam, memilih rona berarti ingin warnanya kelihatan.
+    let tinted = |h: f64, (_, s, v): (f64, f64, f64)| (h, if s < 0.05 { 0.7 } else { s }, if v < 0.1 { 0.8 } else { v });
+    let square = drag(nudge(view().w(p(w)).h(p(TALL)).rounded(p(8.0)).border(p(1.0)).border_color(LINE_BOX).overflow_hidden(), Rc::new(move |x, y| {
+        let (h, s, v) = at.get_untracked();
+        g3((h, (s + x).clamp(0.0, 1.0), (v + y).clamp(0.0, 1.0)));
+    })).label("Saturation and brightness").accessibility_value(move || said(format!("Saturation {:.0}%, brightness {:.0}%", at.get().1 * 100.0, at.get().2 * 100.0)))
         .bg(move || solid(from_hsv(at.get().0, 1.0, 1.0)))
         .child(view().absolute().inset(p(0.0)).pointer_events(PointerEvents::None).bg_linear_to_r().gradient_from(rgba(0xffffffff)).gradient_to(rgba(0xffffff00)))
         .child(view().absolute().inset(p(0.0)).pointer_events(PointerEvents::None).bg_linear_to_b().gradient_from(rgba(0x00000000)).gradient_to(rgba(0x000000ff)))
@@ -616,11 +636,12 @@ pub fn any(w: f64, now: impl Fn() -> crate::hue::Rgb + 'static, set: impl Fn(&st
         }
         g.painter(false)
     }).w(p(w)).h(p(14.0)).pointer_events(PointerEvents::None);
-    let hue = drag(view().w(p(w)).h(p(14.0)).child(view().rounded(p(7.0)).overflow_hidden().pointer_events(PointerEvents::None).child(rainbow)).child(dot().top(p(0.0)).left(move || p(at.get().0 / 360.0 * w - 7.0))),
+    let hue = drag(nudge(view().w(p(w)).h(p(16.0)).rounded(p(8.0)).border(p(1.0)).border_color(LINE_BOX), Rc::new(move |x, y| {
+        let c = at.get_untracked();
+        g4(tinted((c.0 + (x + y) * 359.9).clamp(0.0, 359.9), c));
+    })).label("Hue").accessibility_value(move || said(format!("{:.0} degrees", at.get().0))).child(view().rounded(p(7.0)).overflow_hidden().pointer_events(PointerEvents::None).child(rainbow)).child(dot().top(p(0.0)).left(move || p(at.get().0 / 360.0 * w - 7.0))),
         Rc::new(move |x, _| {
-            let (_, s, v) = at.get_untracked();
-            // Dari abu-abu atau hitam, memilih rona berarti ingin warnanya kelihatan.
-            g2(((x / w).clamp(0.0, 1.0) * 359.9, if s < 0.05 { 0.7 } else { s }, if v < 0.1 { 0.8 } else { v }));
+            g2(tinted((x / w).clamp(0.0, 1.0) * 359.9, at.get_untracked()));
         }));
     let code = boxed(bound(text, "#4355c9", false).label("Color code").font_family(MONO).text_size(p(13.0)).on_change(move |t: &str| {
         text.set(t.into());
@@ -670,6 +691,16 @@ pub fn templates(s: Show, me: &ElementRef) {
 
 // Satu slide untuk tiap isi kolom
 
+/// Yang tampil selama kolom datanya belum ada: masih dibaca, atau kenapa tidak bisa dibaca.
+pub fn unread(s: Show, books: Signal<Option<Result<(), Fail>>>) -> View {
+    match books.get() {
+        Some(Err(e)) => view().px(p(10.0)).child(problem(&e, Some(Box::new(move || {
+            books.set(None);
+            s.read_books(books);
+        })))),
+        _ => loading().h(p(120.0)),
+    }
+}
 /// Slide yang disalin untuk satu isi kolom.
 fn branch(d: &mut Deck, from: &Slide, id: &str, v: &Value) -> Slide {
     let name = v.as_str().map_or_else(|| v.to_string(), String::from);
@@ -691,8 +722,9 @@ pub fn repeat(s: Show) {
     if crate::deck::cards_of(&from).is_empty() {
         return sh.toast("Add a chart or a number to this slide first. Each copy then shows its own part of the data.", true, None);
     }
-    s.read_books();
     sh.dialog("One slide for each\u{2026}", 900.0, move || {
+        let books = signal(None);
+        s.read_books(books);
         let from = from.clone();
         let field: Signal<Option<Rc<Pick>>> = signal_with(None, SignalEquals::Never);
         let list: Signal<Option<Rc<Result<(Vec<Value>, bool), Fail>>>> = signal_with(None, SignalEquals::Never);
@@ -738,7 +770,7 @@ pub fn repeat(s: Show) {
         let first = from.clone();
         let one = from.clone();
         let two = from.clone();
-        let by_column = move || s.books.with(|b| if b.is_empty() { loading().h(p(120.0)) } else {
+        let by_column = move || s.books.with(|b| if b.is_empty() { unread(s, books) } else {
             let cards: Vec<Rc<Card>> = crate::deck::cards_of(&first).into_iter().filter_map(|c| s.card(c)).collect();
             let all = shared_columns(cards.iter().map(|c| &**c), b);
             view().rounded(p(10.0)).border(p(1.0)).border_color(LINE).child(columns(&all, |c| !c.is_time() && !(c.is_num() && !c.means(&["category", "score"])), move |_, c| take(c.clone()), None))

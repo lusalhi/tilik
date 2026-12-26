@@ -63,6 +63,8 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
 pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
     let headers = vec![("X-Tilik".into(), "1".into())];
     let got = fetch(HttpRequest { method: "GET".into(), url: base() + &path, headers, body: HttpBody::Empty, follow_redirects: true, cache: HttpCache::Default }).await;
+    // Sama seperti `reach`: halamannya memberi tahu kalau mesinnya mati, dan kalau sudah kembali.
+    lost(got.is_err());
     match got {
         Ok(r) if r.ok() => Ok(r.body),
         Ok(r) => Err(read::<serde_json::Value>(r.status(), &r.body).err().unwrap_or_else(|| Fail::new("The request failed.", r.status()))),

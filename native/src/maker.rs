@@ -205,11 +205,14 @@ pub fn look(s: Show) -> Vec<View> {
 /// Huruf dari berkas yang pernah ditambahkan. Yang sedang dipakai template ini selalu ada.
 fn own_fonts(s: Show) -> Signal<Rc<Vec<Typeface>>> {
     let now = s.now.with_untracked(|x| x.deck.look.as_ref().and_then(|l| l.look.file.clone()));
-    let all = signal(Rc::new(now.clone().into_iter().collect::<Vec<_>>()));
+    let all = signal(Rc::new(now.into_iter().collect::<Vec<_>>()));
     spawn(async move {
         let mut got: Vec<Typeface> = get("/api/fonts").await.unwrap_or_default();
-        if let Some(f) = now.filter(|f| got.iter().all(|x| x.face != f.face)) {
-            got.push(f);
+        // Yang sudah ada di daftar tetap ada, termasuk yang ditambahkan selama menunggu.
+        for f in all.get_untracked().iter() {
+            if got.iter().all(|x| x.face != f.face) {
+                got.push(f.clone());
+            }
         }
         all.set(Rc::new(got));
     });

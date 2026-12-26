@@ -97,7 +97,7 @@ pub struct Row {
     pub s: String,
     pub x: f64,
     pub y: f64,
-    pub marks: Vec<(f64, f64)>,
+    pub marks: Vec<(f64, f64, usize)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lines {
@@ -173,7 +173,7 @@ pub fn lay(e: &El, s: &str, spans: &[(usize, usize)], t: &Theme) -> Lines {
             "end" => free,
             _ => 0.0,
         };
-        let marks = spans.iter().filter(|(p, q)| *p < b && *q > a).map(|(p, q)| (x + face.wide(&s[a..(*p).max(a)]), x + face.wide(&s[a..(*q).min(b)]))).collect();
+        let marks = spans.iter().enumerate().filter(|(_, (p, q))| *p < b && *q > a).map(|(n, (p, q))| (x + face.wide(&s[a..(*p).max(a)]), x + face.wide(&s[a..(*q).min(b)]), n)).collect();
         Row { s: text.into(), x, y: i as f64 * line + up, marks }
     }).collect();
     Lines { tall: lines.len() as f64 * line, face, rows }
@@ -345,10 +345,14 @@ pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     let room = |extra: f64| (((h - head - extra) / least).floor() - foot as f64).max(1.0) as usize;
     let (size, across) = (spread(&g, font, w), g.size.len());
     let narrow = size.len() < across;
-    let rows = if g.all <= room(if narrow { NOTE } else { 0.0 }) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
+    let rows = if g.all <= room(if narrow || g.first.is_some() { NOTE } else { 0.0 }) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
     let real = g.sums[..rows].iter().filter(|s| !**s).count();
-    let part = |n: usize, all: usize, what: &str| format!("{} of {} {what}", num(n as f64, 0, 0), num(all as f64, 0, 0));
-    let note = [(rows < g.all).then(|| part(real, g.data, "rows")), narrow.then(|| part(size.len(), across, "columns"))].into_iter().flatten().collect::<Vec<_>>().join("  \u{b7}  ");
+    let one = |n: usize| num(n as f64, 0, 0);
+    // Hasil yang sudah dipotong tidak boleh tampak seperti seluruh datanya. Tabel silang meringkasnya, jadi disebut terpisah.
+    let (short, plain) = (rows < g.all, g.first == Some(g.data));
+    let said = short.then(|| format!("{} of {}{} rows", one(real), if plain { "the first " } else { "" }, one(g.data)));
+    let based = g.first.filter(|_| !(short && plain)).map(|n| if plain { format!("Only the first {} rows", one(n)) } else { format!("From the first {} rows of data", one(n)) });
+    let note = [said, narrow.then(|| format!("{} of {} columns", one(size.len()), one(across))), based].into_iter().flatten().collect::<Vec<_>>().join("  \u{b7}  ");
     let line = ((h - head - if note.is_empty() { 0.0 } else { NOTE }) / (rows + foot).max(1) as f64).clamp(least, font * 1.3 + 17.0);
     g.titles.truncate(size.len());
     g.foot.truncate(size.len());
@@ -467,7 +471,7 @@ pub fn element(g: &mut Sketch, l: &Layer, s: &Stage) {
                 if !r.s.is_empty() {
                     g.word(&r.s, r.x, r.y, lines.face.css(), ink);
                 }
-                for (a, b) in r.marks.iter().filter(|_| s.edit) {
+                for (a, b, _) in r.marks.iter().filter(|_| s.edit) {
                     let y = r.y + lines.face.size * 0.14 + 1.0;
                     g.ops.push(Op::Stroke { d: format!("M{a:.1} {y:.1}H{b:.1}"), color: ink, width: 2.0, dash: &[0.1, 5.0], round: true });
                 }
@@ -622,7 +626,7 @@ mod tests {
         assert_eq!(rows("abcdefgh ij"), ["abcdef", "gh ij"]);
         assert_eq!(rows(""), [""]);
         let mid = lay(&El { a: "mid".into(), ..e.clone() }, "ab", &[(1, 2)], &dress().theme);
-        assert_eq!((mid.rows[0].x, &mid.rows[0].marks), (22.0, &vec![(33.0, 44.0)]));
+        assert_eq!((mid.rows[0].x, &mid.rows[0].marks), (22.0, &vec![(33.0, 44.0, 0)]));
     }
 
     #[test]
@@ -676,6 +680,19 @@ mod tests {
     }
 
     #[test]
+    fn a_table_of_a_shortened_result_says_so() {
+        let made = |n: usize, viz: Value| {
+            let rows: Vec<Value> = (0..n).map(|i| json!([format!("City {i}"), i])).collect();
+            let res: Rc<Res> = Rc::new(serde_json::from_value(json!({ "cols": [{ "name": "c", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }], "rows": rows, "truncated": true })).unwrap());
+            sheet(&Rc::new(chart(res, &Card { viz, ..Card::default() }, "tabel")), 600.0, 300.0)
+        };
+        assert_eq!(made(2000, json!({ "type": "table" })).note, "10 of the first 2,000 rows");
+        let few = made(4, json!({ "type": "table" }));
+        assert_eq!(few.note, "Only the first 4 rows");
+        assert!(few.head + few.rows as f64 * few.line + NOTE <= 300.5);
+    }
+
+    #[test]
     fn a_pivot_table_keeps_its_group_names_and_totals() {
         let dim = |n: &str| json!({ "name": n, "label": n, "ty": "text", "role": "dim" });
         let rows: Vec<Value> = ["Bali", "Solo"].iter().flat_map(|c| ["x", "y"].into_iter().flat_map(move |s| ["2025", "2026"].into_iter().map(move |y| json!([c, s, y, 1, 2])))).collect();
@@ -696,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_wide_table_leaves_out_columns_but_never_cuts_a_number() {
-        let grid = |size: &[f64], right: &[bool]| Grid { titles: Vec::new(), size: size.to_vec(), right: right.to_vec(), rows: Vec::new(), foot: Vec::new(), all: 0, sums: Vec::new(), data: 0 };
+        let grid = |size: &[f64], right: &[bool]| Grid { titles: Vec::new(), size: size.to_vec(), right: right.to_vec(), rows: Vec::new(), foot: Vec::new(), all: 0, sums: Vec::new(), data: 0, first: None };
         // Semuanya muat: lebarnya dibagi rata menurut isinya.
         assert_eq!(spread(&grid(&[100.0, 50.0], &[false, true]), 13.0, 300.0), [200.0, 100.0]);
         // Tulisan panjang menyempit, angkanya tetap utuh.

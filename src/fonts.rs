@@ -101,7 +101,7 @@ pub fn installed(family: &str, bold: bool) -> Option<Typeface> {
     if all.is_empty() {
         // "Montserrat SemiBold" adalah nama satu ketebalan dari keluarga Montserrat.
         let near = |f: &&resvg::usvg::fontdb::FaceInfo| f.families.iter().any(|(n, _)| family.to_lowercase().starts_with(&n.to_lowercase()));
-        let named = |id| db.with_face_data(id, |d, i| Face::parse(d, i).ok().and_then(|f| called(&f, 1)).is_some_and(|n| same(&n))).unwrap_or(false);
+        let named = |id| db.with_face_data(id, |d, i| Face::parse(d, i).ok().is_some_and(|f| [1, 4].into_iter().any(|k| called(&f, k).is_some_and(|n| same(&n))))).unwrap_or(false);
         all = db.faces().filter(near).filter(|f| named(f.id)).map(|f| (f.style != Style::Normal, f.weight.0.abs_diff(want), f.id)).collect();
     }
     all.sort_by_key(|(tilt, far, _)| (*tilt, *far));

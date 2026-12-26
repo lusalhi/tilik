@@ -53,8 +53,16 @@ fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, w
     }
     let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
     let sent = s.write_all(head.as_bytes()).and_then(|_| std::io::copy(body, &mut s));
+    // Yang terkirim kurang dari yang dijanjikan, misalnya berkasnya diubah di tengah jalan. Tanpa ini mesin menunggu sisanya.
+    let short = matches!(sent, Ok(n) if n < size);
+    if short || sent.is_err() {
+        _ = s.shutdown(std::net::Shutdown::Write);
+    }
     let mut raw = Vec::new();
     let got = s.read_to_end(&mut raw);
+    if short {
+        return Err(Fail { message: "This file changed while it was being sent. Try again.".into(), detail: None, code: 0 });
+    }
     // Mesin boleh menolak sebelum semuanya terkirim, dan jawabannya itulah yang menjelaskan sebabnya.
     if raw.is_empty() {
         sent.map_err(stopped)?;
@@ -168,6 +176,17 @@ mod tests {
         assert_eq!(local("https://example.com/a.csv"), None);
         assert_eq!(windows("", "/C:/data/a.csv"), "C:/data/a.csv");
         assert_eq!(windows("nas", "/share/a.csv"), "//nas/share/a.csv");
+    }
+
+    #[test]
+    fn a_file_that_gets_shorter_does_not_wait_forever() {
+        let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        PORT.store(door.local_addr().unwrap().port(), Ordering::Relaxed);
+        // Seperti mesin: menunggu sampai semua yang dijanjikan datang, atau sampai pengirimnya selesai.
+        let engine = std::thread::spawn(move || door.accept().unwrap().0.read_to_end(&mut Vec::new()).unwrap());
+        let said = speak("POST", "/api/image", "application/octet-stream", 10, &mut &b"half"[..], None);
+        assert!(said.unwrap_err().message.contains("changed while"));
+        assert!(engine.join().unwrap() > 4);
     }
 
     #[test]

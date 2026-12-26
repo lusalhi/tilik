@@ -7,6 +7,7 @@ use resvg::usvg::fontdb::{Database, ID, Style};
 use rustybuzz::{Direction, UnicodeBuffer, ttf_parser};
 use std::collections::HashMap;
 use std::sync::Arc;
+use unicode_bidi::{BidiInfo, Level};
 
 macro_rules! font {
     ($f:literal) => {
@@ -74,7 +75,7 @@ impl Faces {
             if let Some(f) = added.get(family) {
                 return Face::new(Arc::new(f.data.clone()), 0, f.axis.then_some(weight as f32));
             }
-            let fixed = CARRIED.iter().find(|f| f.0 == family);
+            let fixed = CARRIED.iter().filter(|f| f.0 == family).min_by_key(|f| f.1 != (weight >= 600));
             match fixed {
                 Some((_, _, data)) => Face::new(Arc::new(*data), 0, None),
                 None => Face::new(Arc::new(BODY), 0, Some(weight.clamp(100, 900) as f32)),
@@ -104,9 +105,27 @@ impl Faces {
             Face::new(Arc::new(data), index, None)
         }).clone()
     }
-    /// Susun tulisan. gap: tambahan jarak antar huruf.
+    /// Susun tulisan dari kiri. gap: tambahan jarak antar huruf.
     pub fn set(&mut self, s: &str, family: &str, weight: u16, size: f64, gap: f64) -> Vec<Piece> {
         let Some(own) = self.own(family, weight) else { return Vec::new() };
+        // Tulisan Arab dan Ibrani dibaca dari kanan. Yang bercampur dengan huruf Latin dipotong dan diurutkan dulu.
+        let info = BidiInfo::new(s, Some(Level::ltr()));
+        let mut out = Vec::new();
+        for p in &info.paragraphs {
+            let (levels, runs) = info.visual_runs(p, p.range.clone());
+            for r in runs {
+                let back = levels[r.start].is_rtl();
+                let mut all = self.pieces(&s[r], &own, weight, size, gap, back);
+                if back {
+                    all.reverse();
+                }
+                out.extend(all);
+            }
+        }
+        out
+    }
+    /// Tulisan yang searah, dipotong menurut huruf yang mengenalnya.
+    fn pieces(&mut self, s: &str, own: &Face, weight: u16, size: f64, gap: f64, back: bool) -> Vec<Piece> {
         let mut runs: Vec<(Face, String)> = Vec::new();
         for c in s.chars() {
             let fits = |f: &Face| c.is_whitespace() || c.is_control() || matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{fe0e}') || f.knows(c);
@@ -114,17 +133,17 @@ impl Faces {
                 text.push(c);
                 continue;
             }
-            let face = if fits(&own) { own.clone() } else { self.spare(c, weight >= 600).unwrap_or_else(|| own.clone()) };
+            let face = if fits(own) { own.clone() } else { self.spare(c, weight >= 600).unwrap_or_else(|| own.clone()) };
             match runs.last_mut().filter(|(f, _)| f.font == face.font) {
                 Some((_, text)) => text.push(c),
                 None => runs.push((face, c.into())),
             }
         }
-        runs.into_iter().map(|(f, text)| shape(&f, text, size, gap)).collect()
+        runs.into_iter().map(|(f, text)| shape(&f, text, size, gap, back)).collect()
     }
 }
 
-fn shape(f: &Face, text: String, size: f64, gap: f64) -> Piece {
+fn shape(f: &Face, text: String, size: f64, gap: f64, back: bool) -> Piece {
     let blank = |text| Piece { font: f.font.clone(), text, glyphs: Vec::new(), wide: 0.0 };
     let Some(mut face) = rustybuzz::Face::from_slice((*f.data).as_ref(), f.index) else { return blank(text) };
     if let Some(w) = f.weight {
@@ -134,7 +153,7 @@ fn shape(f: &Face, text: String, size: f64, gap: f64) -> Piece {
     let mut b = UnicodeBuffer::new();
     b.push_str(&text);
     b.guess_segment_properties();
-    let back = b.direction() == Direction::RightToLeft;
+    b.set_direction(if back { Direction::RightToLeft } else { Direction::LeftToRight });
     let out = rustybuzz::shape(&face, &[], b);
     let more = if size > 0.0 { (gap / size) as f32 } else { 0.0 };
     // Awal tiap gugus huruf, untuk tahu huruf mana mewakili tulisan yang mana.
@@ -216,6 +235,23 @@ mod tests {
             assert_eq!((p.len(), p[0].text.as_str()), (1, "Café 12.4%"));
             assert_eq!(p[0].glyphs.len(), 10);
         }
+    }
+
+    #[test]
+    fn a_family_with_two_weights_uses_the_right_one() {
+        let mut f = Faces::default();
+        let mut wide = |w: u16| f.set("Revenue", "Hanken Grotesk Medium", w, 100.0, 0.0).iter().map(|p| p.wide).sum::<f64>();
+        assert!(wide(700) > wide(500) + 3.0);
+    }
+
+    #[test]
+    fn words_read_from_the_right_keep_their_order() {
+        let mut f = Faces::default();
+        // Hurufnya boleh tidak ada di komputer ini. Yang dilihat urutannya dari kiri.
+        let mut order = |s: &str| f.set(s, "Hanken Grotesk", 500, 20.0, 0.0).iter().flat_map(|p| p.glyphs.iter().map(|g| p.text[g.text_range.clone()].to_string()).collect::<Vec<_>>()).collect::<String>();
+        assert_eq!(order("Q1 12%"), "Q1 12%");
+        assert_eq!(order("a \u{5d0}\u{5d1}\u{5d2} b"), "a \u{5d2}\u{5d1}\u{5d0} b");
+        assert_eq!(order("\u{5d0}\u{5d1} 12"), "12 \u{5d1}\u{5d0}");
     }
 
     #[test]

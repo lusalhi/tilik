@@ -135,6 +135,24 @@ fn ask() {
     }
 }
 
+/// Yang menentukan memenuhi layar atau tidak adalah pengelola jendelanya, jadi keadaannya dicatat dari sini.
+unsafe extern "C" fn on_state(_: Obj, event: Obj, _: *mut c_void) -> c_int {
+    /// GdkEventWindowState.
+    #[repr(C)]
+    struct State {
+        kind: c_int,
+        window: Obj,
+        sent: i8,
+        changed: c_uint,
+        now: c_uint,
+    }
+    const FULLSCREEN: c_uint = 1 << 4;
+    // SAFETY: sinyal ini selalu membawa peristiwa dengan susunan itu.
+    let on = unsafe { (*event.cast::<State>()).now } & FULLSCREEN != 0;
+    ui(|u| u.full = on);
+    0
+}
+
 unsafe extern "C" fn on_title(_: Obj, _: Obj, _: *mut c_void) {
     if let Some((set, win, t)) = ui(|u| (*u.api.gtk_window_set_title, u.win, unsafe { text((u.api.webkit_web_view_get_title)(u.view)) })) {
         unsafe { set(win, c(if t.is_empty() { "Tilik" } else { &t }).as_ptr()) };
@@ -228,10 +246,7 @@ fn handle(cmd: Cmd) {
         }
         Cmd::Full(on) => {
             // Dipanggil di luar `ui`, karena ubahan ukurannya bisa langsung memanggil balik ke sini.
-            if let Some((go, win)) = ui(|u| {
-                u.full = on;
-                (if on { *u.api.gtk_window_fullscreen } else { *u.api.gtk_window_unfullscreen }, u.win)
-            }) {
+            if let Some((go, win)) = ui(|u| (if on { *u.api.gtk_window_fullscreen } else { *u.api.gtk_window_unfullscreen }, u.win)) {
                 unsafe { go(win) };
             }
         }
@@ -344,6 +359,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
         type Cb3e = unsafe extern "C" fn(Obj, c_int, *mut c_void);
         type Cb4i = unsafe extern "C" fn(Obj, Obj, c_int, *mut c_void) -> c_int;
         on(win, c"delete-event", std::mem::transmute::<Cb3i, Any>(on_delete));
+        on(win, c"window-state-event", std::mem::transmute::<Cb3i, Any>(on_state));
         on(view, c"notify::title", std::mem::transmute::<Cb3, Any>(on_title));
         on(view, c"load-changed", std::mem::transmute::<Cb3e, Any>(on_load));
         on(view, c"decide-policy", std::mem::transmute::<Cb4i, Any>(on_decide));

@@ -185,6 +185,7 @@ pub fn easel(s: Show) -> View {
                     let Some(r) = net.get_untracked() else { return };
                     net.set(None);
                     if r.2 > 3.0 || r.3 > 3.0 {
+                        // Yang tampil di semua slide tidak ikut, supaya menghapus atau menggesernya tidak mengubah slide lain. Itu dipilih dengan klik.
                         let hit = |e: &&El| e.x < r.0 + r.2 && e.x + e.w > r.0 && e.y < r.1 + r.3 && e.y + e.h > r.1;
                         let ids = s.here.with_untracked(|h| h.els.iter().filter(hit).map(|e| e.id.clone()).collect::<Vec<_>>());
                         s.pick(ids);
@@ -307,12 +308,8 @@ fn write(s: Show, el: &El, x: f64, y: f64, page: (f64, f64)) {
 /// Urutan bagian tulisan yang berupa angka di titik ini.
 fn number_at(el: &El, l: &Lines, line: f64, x: f64, y: f64) -> Option<usize> {
     let i = (y / line).floor().max(0.0) as usize;
-    l.rows.get(i)?.marks.iter().any(|m| x >= m.0 - 2.0 && x <= m.1 + 2.0).then_some(())?;
-    // Tiap baris menyebut angkanya berurutan, jadi yang ke berapa bisa dihitung dari depan.
-    let before: usize = l.rows[..i].iter().map(|r| r.marks.len()).sum();
-    let nth = before + l.rows[i].marks.iter().position(|m| x >= m.0 - 2.0 && x <= m.1 + 2.0)?;
-    let live: Vec<usize> = el.runs.iter().enumerate().filter(|(_, r)| matches!(r, Run::Live { .. })).map(|(i, _)| i).collect();
-    live.get(nth.min(live.len().checked_sub(1)?)).copied()
+    let nth = l.rows.get(i)?.marks.iter().find(|m| x >= m.0 - 2.0 && x <= m.1 + 2.0)?.2;
+    el.runs.iter().enumerate().filter(|(_, r)| matches!(r, Run::Live { .. })).nth(nth).map(|(i, _)| i)
 }
 
 fn menu(s: Show) -> Vec<Row> {

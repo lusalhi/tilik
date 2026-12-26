@@ -5,6 +5,7 @@ use crate::model::Mood;
 use crate::plot::Tip;
 use crate::soft::*;
 use nsh_core::element::{ImageSrc, Input, input};
+use nsh_core::keymap::OverFocused;
 use nsh_core::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -179,6 +180,20 @@ pub fn switch(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: 
         .child(say(name, 550, 14.0, 21.0).whitespace_nowrap())
 }
 /// Kotak merah berisi apa yang gagal dan rinciannya.
+/// Tombol panah mengubah isi kendali ini selama ia sedang dipilih, bukan menggeser yang ada di halamannya.
+/// step: ke kanan dan ke atas bernilai 1, dan sepuluh kali lebih jauh sambil menekan Shift.
+pub fn arrows(v: View, step: impl Fn(f64, f64) + 'static) -> View {
+    let (on, step) = (signal(false), std::rc::Rc::new(step));
+    effect(move || if on.get() {
+        for (key, x, y) in [("left", -1.0, 0.0), ("right", 1.0, 0.0), ("up", 0.0, 1.0), ("down", 0.0, -1.0)] {
+            for (key, by) in [(key.to_string(), 1.0), (format!("shift+{key}"), 10.0)] {
+                let step = step.clone();
+                on_key_with(&key, KeyOptions { over_focused: OverFocused::Always, repeat: true, ..KeyOptions::default() }, move |_| step(x * by, y * by));
+            }
+        }
+    });
+    v.focusable(true).accessible(true).role(AccessibilityRole::Adjustable).on_focus(move || on.set(true)).on_blur(move || on.set(false))
+}
 pub fn problem(e: &crate::data::Fail, again: Option<Box<dyn Fn()>>) -> View {
     view().flex_row().items_start().gap(p(11.0)).px(p(15.0)).py(p(13.0)).my(p(10.0)).rounded(p(12.0)).bg(DANGER_WASH).accessible(true).role(AccessibilityRole::Alert)
         .child(icon("alert", 20.0).text_color(DANGER).mt(p(1.0)))

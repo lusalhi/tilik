@@ -50,6 +50,8 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Garis di slide. Versinya sama dengan yang sudah dipakai resvg.
 svgtypes = "0.16"
+# Arah baca tulisan di PDF. Versinya sama dengan yang sudah dipakai tokio-postgres.
+unicode-bidi = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
 tokio-postgres = "0.7"
 tokio-postgres-rustls = "0.14"

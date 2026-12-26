@@ -83,7 +83,7 @@ pub fn slide_bar(name: &'static str, now: impl Fn() -> f64 + 'static, (low, high
     let from = start.clone();
     let step = move |by: f64| c("", (now.get_untracked() + by).clamp(low, high));
     row().gap(p(12.0)).child(label(name).w(p(56.0)))
-        .child(row().flex_1().h(p(24.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Adjustable).label(name).on_layout(move |b: &Bounds<Points>| wide.set((b.size.width.0 as f64).max(1.0)))
+        .child(arrows(row().flex_1().h(p(24.0)).cursor_pointer(), move |x, y| step(x + y)).label(name).on_layout(move |b: &Bounds<Points>| wide.set((b.size.width.0 as f64).max(1.0)))
             .claim_touches(TouchClaim::on_start()).keep_touches(true)
             .on_responder_grant(move |e: &ResponderEvent| {
                 tag.set(stroke());
@@ -91,11 +91,6 @@ pub fn slide_bar(name: &'static str, now: impl Fn() -> f64 + 'static, (low, high
                 a(&tag.get_untracked(), to(e.location.x.0 as f64));
             })
             .on_responder_move(move |e: &ResponderEvent| b(&tag.get_untracked(), to(from.get() + e.gesture.delta.x.0 as f64)))
-            .on_key_down(move |e: &KeyEvent| match &*e.key {
-                "ArrowLeft" | "ArrowDown" => step(-1.0),
-                "ArrowRight" | "ArrowUp" => step(1.0),
-                _ => {}
-            })
             .child(view().absolute().left(p(0.0)).right(p(0.0)).h(p(4.0)).rounded(p(2.0)).bg(WASH))
             .child(view().absolute().left(p(0.0)).w(move || p(wide.get() * part())).h(p(4.0)).rounded(p(2.0)).bg(ACTION))
             .child(view().absolute().left(move || p((wide.get() - 16.0) * part())).w(p(16.0)).h(p(16.0)).rounded(p(8.0)).bg(ACTION).pointer_events(PointerEvents::None)))
@@ -147,6 +142,11 @@ pub fn wells(s: Show, now: impl Fn() -> String + Clone + 'static, end: usize, se
         untracked(f)
     }
     let (pick, open, see) = (to.clone(), to, mine.clone());
+    let more = move || {
+        let (open, see) = (open.clone(), see.clone());
+        picks::colors(s, &me, see, move |tag, c| open(tag, c));
+    };
+    let edit = more.clone();
     row().flex_wrap().gap(p(8.0)).py(p(3.0)).child(dynamic(move || {
         let (theme, now) = (s.dress.get().theme.clone(), mine());
         // Warna tulisan yang menyesuaikan sendiri ditandai di warna yang sama rupanya.
@@ -157,14 +157,11 @@ pub fn wells(s: Show, now: impl Fn() -> String + Clone + 'static, end: usize, se
             swatch(*name, (30.0, 30.0), theme.paint(k), now == *k, move || pick("", k))
         }).collect();
         if other {
-            out.push(swatch("Your color", (30.0, 30.0), theme.paint(&now), true, || ()));
+            out.push(swatch("Your color", (30.0, 30.0), theme.paint(&now), true, edit.clone()));
         }
         out
     }))
-        .child(row().element_ref(&me).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("More colors").tooltip(hint("More colors")).child(wheel()).on_press(move || {
-            let (open, see) = (open.clone(), see.clone());
-            picks::colors(s, &me, see, move |tag, c| open(tag, c));
-        }))
+        .child(row().element_ref(&me).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("More colors").tooltip(hint("More colors")).child(wheel()).on_press(more))
 }
 
 pub fn pane(s: Show) -> View {
@@ -582,10 +579,10 @@ fn ask(s: Show, x: Value, was: Value, me: &ElementRef, id: String) {
 }
 /// Buat filter baru: waktu, atau isi salah satu kolom.
 fn add(s: Show, me: &ElementRef) {
-    s.read_books();
     let at = *me;
     s.sh.panel_by(me, 320.0, move || {
-        let pick = signal(false);
+        let (pick, books) = (signal(false), signal(None));
+        s.read_books(books);
         let go = move |mut x: Value| {
             let id = s.now.with_untracked(|f| slug(x["name"].as_str().unwrap_or_default(), &f.deck.params));
             x["id"] = id.as_str().into();
@@ -595,7 +592,7 @@ fn add(s: Show, me: &ElementRef) {
         };
         view().child(dynamic(move || {
             if pick.get() {
-                return s.books.with(|b| if b.is_empty() { loading().h(p(120.0)) } else {
+                return s.books.with(|b| if b.is_empty() { picks::unread(s, books) } else {
                     let cards: Vec<Rc<Card>> = untracked(|| crate::deck::cards_of(&s.here.get()).into_iter().filter_map(|c| s.card(c)).collect());
                     columns(&shared_columns(cards.iter().map(|c| &**c), b), |c| !c.is_time(), move |_, c| {
                         let ty = if c.is_num() && !c.means(&["category", "score"]) { "number" } else { "text" };

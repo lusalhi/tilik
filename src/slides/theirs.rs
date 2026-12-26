@@ -253,8 +253,47 @@ struct Frame {
     y: f64,
     kx: f64,
     ky: f64,
+    /// Putaran dan balikan dari semua kelompok yang membungkusnya.
+    spin: Spin,
+}
+/// Dibalik dulu, lalu diputar, lalu digeser.
+#[derive(Clone, Copy, Default)]
+struct Spin {
+    turn: f64,
+    across: bool,
+    down: bool,
+    dx: f64,
+    dy: f64,
+}
+impl Spin {
+    fn of(n: N, [x, y, w, h]: Rect) -> Spin {
+        let s = Spin { turn: num(n, "rot").unwrap_or(0.0) / 60_000.0, across: yes(n, "flipH"), down: yes(n, "flipV"), dx: 0.0, dy: 0.0 };
+        // Porosnya di tengah.
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let (a, b) = s.at(cx, cy);
+        Spin { dx: cx - a, dy: cy - b, ..s }
+    }
+    fn at(&self, x: f64, y: f64) -> (f64, f64) {
+        let (x, y) = (if self.across { -x } else { x }, if self.down { -y } else { y });
+        let (s, c) = self.turn.to_radians().sin_cos();
+        (x * c - y * s + self.dx, x * s + y * c + self.dy)
+    }
+    /// Yang di dalam dikerjakan dulu, baru yang ini.
+    fn over(&self, inner: Spin) -> Spin {
+        let (dx, dy) = self.at(inner.dx, inner.dy);
+        // Di cermin, putarannya ke arah sebaliknya.
+        let turn = if self.across != self.down { self.turn - inner.turn } else { self.turn + inner.turn };
+        Spin { turn: turn.rem_euclid(360.0), across: self.across != inner.across, down: self.down != inner.down, dx, dy }
+    }
 }
 impl Frame {
+    /// Letak sebuah bentuk sebelum diputar di tengahnya, putarannya, dan balikannya, sesudah semua kelompoknya dihitung.
+    fn put(&self, n: N) -> Option<(Rect, f64, (bool, bool))> {
+        let [x, y, w, h] = self.rect(n)?;
+        let all = self.spin.over(Spin::of(n, [x, y, w, h]));
+        let (cx, cy) = all.at(x + w / 2.0, y + h / 2.0);
+        Some(([cx - w / 2.0, cy - h / 2.0, w, h], all.turn, (all.across, all.down)))
+    }
     fn rect(&self, n: N) -> Option<Rect> {
         let (o, e) = (kid(n, "off")?, kid(n, "ext")?);
         Some([self.x + num(o, "x")? * self.kx, self.y + num(o, "y")? * self.ky, num(e, "cx")? * self.kx, num(e, "cy")? * self.ky])
@@ -264,8 +303,17 @@ impl Frame {
         let (o, e) = (kid(n, "chOff")?, kid(n, "chExt")?);
         let (cw, ch) = (num(e, "cx")?, num(e, "cy")?);
         let (kx, ky) = (if cw > 0.0 { w / cw } else { self.kx }, if ch > 0.0 { h / ch } else { self.ky });
-        Some(Frame { x: x - num(o, "x")? * kx, y: y - num(o, "y")? * ky, kx, ky })
+        Some(Frame { x: x - num(o, "x")? * kx, y: y - num(o, "y")? * ky, kx, ky, spin: self.spin.over(Spin::of(n, [x, y, w, h])) })
     }
+}
+/// Seperempat putaran yang ke berapa, kalau putarannya memang tegak lurus.
+fn quarter(turn: f64) -> Option<u8> {
+    let q = (turn / 90.0).round();
+    ((turn - q * 90.0).abs() < 0.5).then_some(q.rem_euclid(4.0) as u8)
+}
+/// Kotak dengan titik tengah yang sama, setelah lebar dan tingginya bertukar.
+fn swapped([x, y, w, h]: Rect) -> Rect {
+    [x + (w - h) / 2.0, y + (h - w) / 2.0, h, w]
 }
 /// Di slide yang bukan 16:9, yang kecil tidak ikut melar. Jaraknya ke tepi terdekat yang dijaga.
 fn kept([x, y, w, h]: Rect, squash: f64) -> Rect {
@@ -508,6 +556,15 @@ struct Reader<'a> {
     /// Banyaknya isi yang tidak bisa dibawa.
     left: usize,
 }
+/// Cara sebuah gambar dipasang: dipotong, dibalik, lalu diputar. `slant`: ukuran kotak, sudut, dan bentuknya kalau miring.
+#[derive(Debug)]
+struct Pose {
+    crop: Option<Rect>,
+    flip: (bool, bool),
+    quarter: u8,
+    slant: Option<((f64, f64), f64, &'static str)>,
+}
+const PLAIN: Pose = Pose { crop: None, flip: (false, false), quarter: 0, slant: None };
 struct Sheet<'a> {
     p: &'a Palette,
     links: &'a Links,
@@ -524,21 +581,43 @@ impl Reader<'_> {
         json!({ "id": self.id(), "t": t, "x": near(r[0]), "y": near(r[1]), "w": near(r[2]), "h": near(r[3]) }).as_object().cloned().unwrap_or_default()
     }
     /// Gambar di dalam berkasnya, sesudah dipotong dan dibalik seperti di sana.
-    fn photo(&mut self, links: &Links, id: &str, crop: Option<Rect>, flip: (bool, bool), name: &str) -> Option<Value> {
+    fn photo(&mut self, links: &Links, id: &str, pose: &Pose, name: &str) -> Option<Value> {
         let path = links.get(id)?.1.clone();
-        let key = format!("{path} {crop:?} {flip:?}");
+        let key = format!("{path} {pose:?}");
         if let Some(v) = self.photos.get(&key) {
             return v.clone();
         }
         let made = self.book.part(&path).and_then(|data| {
             let mut p = decks::picture(name, &data).ok()?;
-            if crop.is_some() || flip != (false, false) {
-                p = p.cut(crop.unwrap_or([0.0, 0.0, 1.0, 1.0]), flip).ok()?;
+            if pose.crop.is_some() || pose.flip != (false, false) || pose.quarter > 0 {
+                p = p.cut(pose.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]), pose.flip, pose.quarter).ok()?;
+            }
+            if let Some((size, angle, form)) = pose.slant {
+                p = p.turned(size, angle, form).ok()?;
             }
             self.store.save_picture(&p).ok()
         });
         self.photos.insert(key, made.clone());
         made
+    }
+    /// Gambar di letak itu, setelah diputar dan dibalik.
+    fn posed(&mut self, links: &Links, ids: &[&str], crop: Option<Rect>, (r, turn, flip): (Rect, f64, (bool, bool)), form: &str, name: &str) -> Option<Map<String, Value>> {
+        let form = if form == "ellipse" { "ellipse" } else { "" };
+        let (pose, r) = match quarter(turn) {
+            Some(q) => (Pose { crop, flip, quarter: q, slant: None }, if q % 2 == 1 { swapped(r) } else { r }),
+            None => {
+                let (s, c) = turn.to_radians().sin_cos();
+                let [x, y, w, h] = r;
+                let (bw, bh) = ((w * c).abs() + (h * s).abs(), (w * s).abs() + (h * c).abs());
+                (Pose { crop, flip, quarter: 0, slant: Some(((w, h), turn, form)) }, [x + (w - bw) / 2.0, y + (h - bh) / 2.0, bw, bh])
+            }
+        };
+        let photo = ids.iter().find_map(|id| self.photo(links, id, &pose, name))?;
+        let mut e = self.wear(r, &photo, name);
+        if form == "ellipse" && pose.slant.is_none() {
+            e.insert("form".into(), "circle".into());
+        }
+        Some(e)
     }
     fn wear(&mut self, r: Rect, photo: &Value, alt: &str) -> Map<String, Value> {
         let mut e = self.el("pic", r);
@@ -578,7 +657,12 @@ impl Reader<'_> {
             };
             let about = n.children().find(|c| c.is_element() && c.tag_name().name().starts_with("nv"));
             let named = about.and_then(|a| kid(a, "cNvPr"));
-            if named.is_some_and(|c| yes(c, "hidden")) || about.and_then(|a| at(a, "nvPr/ph")).is_some() || out.len() > 80 {
+            if named.is_some_and(|c| yes(c, "hidden")) || about.and_then(|a| at(a, "nvPr/ph")).is_some() {
+                continue;
+            }
+            // Slide yang seramai ini berat dibuka. Sisanya dihitung, supaya bisa diberitahukan.
+            if out.len() > 80 {
+                self.left += matches!(n.tag_name().name(), "sp" | "cxnSp" | "pic" | "grpSp" | "graphicFrame" | "contentPart") as usize;
                 continue;
             }
             let name = named.and_then(|c| attr(c, "name")).unwrap_or("Picture");
@@ -593,8 +677,8 @@ impl Reader<'_> {
                 "sp" | "cxnSp" => self.shape(s, n, name, at_, small, d, out),
                 "pic" => {
                     let Some(sp) = kid(n, "spPr") else { continue };
-                    let Some(r) = kid(sp, "xfrm").and_then(|x| at_.rect(x)) else { continue };
-                    let Some(e) = self.pic(s, n, sp, r, named.and_then(|c| attr(c, "descr")).filter(|t| !t.is_empty()).unwrap_or(name)) else {
+                    let Some(place) = kid(sp, "xfrm").and_then(|x| at_.put(x)) else { continue };
+                    let Some(e) = self.pic(s, n, sp, place, named.and_then(|c| attr(c, "descr")).filter(|t| !t.is_empty()).unwrap_or(name)) else {
                         self.left += 1;
                         continue;
                     };
@@ -606,21 +690,17 @@ impl Reader<'_> {
             }
         }
     }
-    fn pic(&mut self, s: &Sheet, n: N, sp: N, r: Rect, alt: &str) -> Option<Map<String, Value>> {
+    fn pic(&mut self, s: &Sheet, n: N, sp: N, (r, turn, flip): (Rect, f64, (bool, bool)), alt: &str) -> Option<Map<String, Value>> {
         let bf = kid(n, "blipFill")?;
         let blip = kid(bf, "blip")?;
         let crop = kid(bf, "srcRect").map(|c| ["l", "t", "r", "b"].map(|k| (num(c, k).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0))).filter(|c| c.iter().any(|v| *v > 0.0)).map(|[l, t, r, b]| [l, t, 1.0 - l - r, 1.0 - t - b]).filter(|c| c[2] > 0.01 && c[3] > 0.01);
-        let x = kid(sp, "xfrm")?;
-        let flip = (yes(x, "flipH"), yes(x, "flipV"));
         // Gambar vektor biasanya disertai salinan PNG. Kalau salinannya tidak terbaca, dicoba aslinya.
         let svg = blip.descendants().find(|c| c.tag_name().name() == "svgBlip").and_then(|c| attr(c, "embed"));
-        let photo = [attr(blip, "embed"), svg].into_iter().flatten().find_map(|id| self.photo(s.links, id, crop, flip, alt))?;
-        let mut e = self.wear(kept(r, self.squash), &photo, alt);
-        let h = r[3].min(r[2]);
-        match kid(sp, "prstGeom").and_then(|g| attr(g, "prst")) {
-            Some("ellipse") => _ = e.insert("form".into(), "circle".into()),
-            Some("roundRect") => _ = e.insert("r".into(), json!((h * 0.16667).round())),
-            _ => {}
+        let ids: Vec<&str> = [attr(blip, "embed"), svg].into_iter().flatten().collect();
+        let form = kid(sp, "prstGeom").and_then(|g| attr(g, "prst")).unwrap_or_default();
+        let mut e = self.posed(s.links, &ids, crop, (kept(r, self.squash), turn, flip), form, alt)?;
+        if form == "roundRect" && quarter(turn).is_some() {
+            e.insert("r".into(), json!((r[3].min(r[2]) * 0.16667).round()));
         }
         if let Some(a) = kid(blip, "alphaModFix").and_then(|a| num(a, "amt")).filter(|a| *a < 99_000.0) {
             e.insert("o".into(), json!((a / 1000.0).round() as u8));
@@ -631,7 +711,7 @@ impl Reader<'_> {
     fn shape(&mut self, s: &Sheet, n: N, name: &str, at_: Frame, small: bool, d: &mut Drawing, out: &mut Vec<Map<String, Value>>) {
         let Some(sp) = kid(n, "spPr") else { return };
         let Some(x) = kid(sp, "xfrm") else { return };
-        let Some(r) = at_.rect(x) else { return };
+        let Some((r, turn, flip)) = at_.put(x) else { return };
         let style = |k: &str| at(n, &format!("style/{k}"));
         let area = fill(s.p, sp, None).or_else(|| {
             let f = style("fillRef")?;
@@ -647,36 +727,34 @@ impl Reader<'_> {
         };
         let thick = ln.and_then(|l| num(l, "w")).unwrap_or(9525.0) / 12700.0;
         let form = kid(sp, "prstGeom").and_then(|g| attr(g, "prst")).unwrap_or_default();
-        let turn = (num(x, "rot").unwrap_or(0.0) / 60_000.0).rem_euclid(360.0);
-        let quarter = (turn / 90.0).round();
-        let square = (turn - quarter * 90.0).abs() < 0.5;
+        let square = quarter(turn);
+        let aside = square.is_some_and(|q| q % 2 == 1);
         let bar = matches!(form, "line" | "straightConnector1");
         let wire = bar || form.contains("Connector") && !form.starts_with("flow");
         let r = kept(r, self.squash);
+        // Bentuk di Tilik tidak punya garis tepi, jadi yang bertepi dengan warna lain digambar.
+        let rimmed = ln.is_some() && thick > 0.0 && edge.as_ref().is_some_and(|e| e.a > 0.01 && !matches!(&area, Fill::Flat(c) if c.c == e.c));
         if let Fill::Photo(id) = &area {
-            match self.photo(s.links, id, None, (false, false), name) {
-                Some(p) => {
+            match self.posed(s.links, &[id], None, (r, turn, flip), form, name) {
+                Some(mut e) => {
                     self.flush(d, out);
-                    let mut e = self.wear(r, &p, "");
-                    if form == "ellipse" {
-                        e.insert("form".into(), "circle".into());
-                    }
+                    e.insert("alt".into(), "".into());
                     out.push(e);
                 }
                 None => self.left += 1,
             }
-        } else if bar && square && (r[2] < 0.5 || r[3] < 0.5) {
+        } else if bar && square.is_some() && (r[2] < 0.5 || r[3] < 0.5) {
             if let Some(c) = edge {
                 self.flush(d, out);
+                let r = if aside { swapped(r) } else { r };
                 let r = if r[3] < 0.5 { [r[0], r[1] - thick / 2.0, r[2], thick] } else { [r[0] - thick / 2.0, r[1], thick, r[3]] };
                 let mut e = self.el("box", r);
                 e.insert("c".into(), c.say().into());
                 out.push(e);
             }
-        } else if let (true, true, false, Some((c, a))) = (matches!(form, "rect" | "ellipse" | "roundRect") && !matches!(area, Fill::Glow(..)), square, small, worn(&area)) {
+        } else if let (true, true, false, Some((c, a))) = (matches!(form, "rect" | "ellipse" | "roundRect") && !matches!(area, Fill::Glow(..)) && !rimmed, square.is_some(), small, worn(&area)) {
             self.flush(d, out);
-            // Diputar seperempat atau tiga perempat: lebar dan tingginya bertukar.
-            let r = if quarter as i64 % 2 == 1 { [r[0] + (r[2] - r[3]) / 2.0, r[1] + (r[3] - r[2]) / 2.0, r[3], r[2]] } else { r };
+            let r = if aside { swapped(r) } else { r };
             let mut e = self.el("box", r);
             e.insert("c".into(), c.into());
             if a < 0.995 {
@@ -696,7 +774,7 @@ impl Reader<'_> {
             out.push(e);
         } else if !matches!(area, Fill::No) || edge.is_some() {
             match outline(sp, r[2].max(0.01), r[3].max(0.01)) {
-                Some(path) => d.add(r, &path, &area, edge.filter(|_| ln.is_some() || wire).map(|c| (c, thick)), (turn, yes(x, "flipH"), yes(x, "flipV")), name),
+                Some(path) => d.add(r, &path, &area, edge.filter(|_| ln.is_some() || wire).map(|c| (c, thick)), (turn, flip.0, flip.1), name),
                 None => self.left += 1,
             }
         }
@@ -752,7 +830,7 @@ impl Reader<'_> {
         match &f {
             Fill::Photo(id) => {
                 // Gambar dari gaya temanya disambungkan lewat berkas temanya, yang tidak dibuka di sini.
-                let p = links.then(|| self.photo(s.links, id, None, (false, false), "Background")).flatten();
+                let p = links.then(|| self.photo(s.links, id, &PLAIN, "Background")).flatten();
                 let Some(p) = p else {
                     self.left += 1;
                     return None;
@@ -1103,7 +1181,7 @@ pub fn template(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
     }
 
     let (kx, ky) = (W / size.0, H / size.1);
-    let mut r = Reader { book, store, squash: kx / ky, base: Frame { x: 0.0, y: 0.0, kx, ky }, grow, photos: HashMap::new(), seq: 0, left: 0 };
+    let mut r = Reader { book, store, squash: kx / ky, base: Frame { x: 0.0, y: 0.0, kx, ky, spin: Spin::default() }, grow, photos: HashMap::new(), seq: 0, left: 0 };
     let mut all: Vec<Batch> = sources.iter().filter_map(|s| r.batch(s, &look)).filter(|b| !b.kinds.is_empty()).collect();
     if all.is_empty() {
         return Err(Fail::new("This file has no slide layouts, so there is nothing to make a template from."));
@@ -1204,6 +1282,7 @@ mod tests {
         add("ppt/slideMasters/_rels/slideMaster1.xml.rels", links(&all).as_bytes());
         add("ppt/media/image1.png", &png);
         for (i, (kind, more, inside)) in layouts.iter().enumerate() {
+            add(&format!("ppt/slideLayouts/_rels/slideLayout{}.xml.rels", i + 1), links(&[("rId50", "image", "../media/image1.png")]).as_bytes());
             add(&format!("ppt/slideLayouts/slideLayout{}.xml", i + 1), format!(r#"<p:sldLayout {NS} type="{kind}" {more}><p:cSld name="Jenis {}"><p:spTree>{inside}</p:spTree></p:cSld></p:sldLayout>"#, i + 1).as_bytes());
         }
         z.finish().unwrap().into_inner()
@@ -1261,6 +1340,41 @@ mod tests {
         assert_eq!((bar["c"].as_str(), bar["fix"].as_bool(), bar["under"].as_bool()), (Some("s"), Some(true), Some(true)));
         let arrow = &t["kinds"][1]["els"][0];
         assert_eq!((arrow["x"].as_f64(), arrow["w"].as_f64()), (Some(700.0), Some(200.0)));
+    }
+
+    #[test]
+    fn turned_and_mirrored_things_end_up_where_powerpoint_shows_them() {
+        let paint = r#"<a:solidFill><a:schemeClr val="accent2"/></a:solidFill>"#;
+        // Kotak di seperempat kiri kelompoknya.
+        let group = |how: &str| {
+            let at = place(400, 200, 200, 100).replace("<a:xfrm>", &format!("<a:xfrm {how}>")).replace("</a:xfrm>", &format!(r#"<a:chOff x="{0}" y="{1}"/><a:chExt cx="{0}" cy="{2}"/></a:xfrm>"#, 1000, 0, 500));
+            let part = r#"<a:xfrm><a:off x="1000" y="0"/><a:ext cx="250" cy="500"/></a:xfrm>"#;
+            format!(r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="4" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>{at}</p:grpSpPr>{}</p:grpSp>"#, shape_of("rect", part, paint))
+        };
+        let photo = |how: &str| format!(r#"<p:pic><p:nvPicPr><p:cNvPr id="5" name="Foto"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId50"/></p:blipFill><p:spPr>{}<a:prstGeom prst="rect"/></p:spPr></p:pic>"#, place(100, 100, 80, 40).replace("<a:xfrm>", &format!("<a:xfrm {how}>")));
+        let rim = format!(r#"{paint}<a:ln w="25400"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#);
+        let (said, t) = read(&deck(&[
+            ("blank", r#"showMasterSp="0""#, group(r#"rot="5400000""#)),
+            ("blank", r#"showMasterSp="0""#, group(r#"flipH="1""#)),
+            ("blank", r#"showMasterSp="0""#, group("")),
+            ("blank", r#"showMasterSp="0""#, photo(r#"rot="5400000""#)),
+            ("blank", r#"showMasterSp="0""#, photo(r#"rot="2700000""#)),
+            ("blank", r#"showMasterSp="0""#, shape_of("rect", &place(100, 100, 80, 40), &rim)),
+        ]));
+        assert_eq!(said["left"], 0);
+        let one = |i: usize| {
+            let e = &t["kinds"][i]["els"][0];
+            (e["t"].as_str().unwrap().to_string(), [&e["x"], &e["y"], &e["w"], &e["h"]].map(|v| v.as_f64().unwrap().round()))
+        };
+        assert_eq!(one(0), ("box".into(), [450.0, 150.0, 100.0, 50.0]));
+        // Lebarnya 50, dan pindah dari kiri ke kanan.
+        assert_eq!(one(1), ("box".into(), [550.0, 200.0, 50.0, 100.0]));
+        assert_eq!(one(2), ("box".into(), [400.0, 200.0, 50.0, 100.0]));
+        assert_eq!(one(3), ("pic".into(), [120.0, 80.0, 40.0, 80.0]));
+        assert_eq!((t["kinds"][3]["els"][0]["pw"].as_f64(), t["kinds"][3]["els"][0]["tall"].as_f64()), (Some(20.0), Some(40.0)));
+        assert_eq!(one(4), ("pic".into(), [98.0, 78.0, 85.0, 85.0]));
+        // Garis tepinya ikut digambar, jadi kotaknya sedikit lebih besar.
+        assert_eq!(one(5), ("pic".into(), [98.0, 98.0, 84.0, 44.0]));
     }
 
     #[test]

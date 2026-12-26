@@ -84,8 +84,8 @@ pub enum Order {
     Focus,
     /// true gelap, false terang, None ikut sistem.
     Dark(Option<bool>),
-    /// Masuk atau keluar layar penuh.
-    Full,
+    /// Masuk atau keluar layar penuh. None berarti kebalikan dari yang sekarang.
+    Full(Option<bool>),
     Exit,
 }
 

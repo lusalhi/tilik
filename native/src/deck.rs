@@ -410,22 +410,43 @@ pub fn told(runs: &[Run], live: impl Fn(&Link) -> Option<String>) -> (String, Ve
 }
 /// Pecah lagi tulisan yang selesai diketik. Angka yang masih utuh tetap mengikuti datanya, yang diubah jadi tulisan biasa.
 pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) -> Vec<Run> {
-    let (mut out, mut rest) = (Vec::new(), text);
-    for r in old {
-        let Run::Live { live: l, s } = r else { continue };
-        let shown = live(l).unwrap_or_else(|| s.clone());
-        if let Some(i) = rest.find(&shown).filter(|_| !shown.is_empty()) {
-            if i > 0 {
-                out.push(Run::word(&rest[..i]));
-            }
-            out.push(Run::Live { live: l.clone(), s: shown.clone() });
-            rest = &rest[i + shown.len()..];
+    let (was, spans) = told(old, live);
+    let links = old.iter().filter_map(|r| if let Run::Live { live, .. } = r { Some(live) } else { None });
+    // Awal dan akhir yang tidak disentuh letaknya pasti. Di antaranya, angka yang sama bisa muncul lebih dari sekali.
+    let head = same(was.chars(), text.chars());
+    let tail = same(was[head..].chars().rev(), text[head..].chars().rev());
+    // Angka yang ditempeli angka lain sudah jadi angka yang berbeda.
+    let glued = |s: &str, a: usize, b: usize| s[..a].ends_with(|c: char| c.is_ascii_digit()) || s[b..].starts_with(|c: char| c.is_ascii_digit());
+    let (mut out, mut from) = (Vec::new(), 0);
+    for (link, (a, b)) in links.zip(spans) {
+        let shown = &was[a..b];
+        let fits = |i: &usize| *i >= from && (glued(&was, a, b) || !glued(text, *i, *i + shown.len()));
+        let at = if shown.is_empty() {
+            None
+        } else if b <= head {
+            Some(a).filter(fits)
+        } else if a >= was.len() - tail {
+            Some(text.len() - (was.len() - a)).filter(fits)
+        } else {
+            // Yang tulisan di kiri dan kanannya paling mirip dengan sebelum diubah.
+            let near = |i: usize| same(was[..a].chars().rev(), text[..i].chars().rev()) + same(was[b..].chars(), text[i + shown.len()..].chars());
+            text.match_indices(shown).map(|m| m.0).filter(fits).min_by_key(|i| (std::cmp::Reverse(near(*i)), *i))
+        };
+        let Some(i) = at else { continue };
+        if i > from {
+            out.push(Run::word(&text[from..i]));
         }
+        out.push(Run::Live { live: link.clone(), s: shown.into() });
+        from = i + shown.len();
     }
-    if !rest.is_empty() {
-        out.push(Run::word(rest));
+    if from < text.len() {
+        out.push(Run::word(&text[from..]));
     }
     out
+}
+/// Panjang bagian awal yang sama, dalam byte.
+fn same(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum()
 }
 
 /// Kotak: kiri, atas, lebar, tinggi.
@@ -586,6 +607,14 @@ mod tests {
         assert_eq!(split(&old, now, "Up to 12 from 20!"), [Run::word("Up to "), live(1, "12"), Run::word(" from "), live(2, "20"), Run::word("!")]);
         assert_eq!(split(&old, now, "Up to 13 from 20"), [Run::word("Up to 13 from "), live(2, "20")]);
         assert!(split(&old, now, "").is_empty());
+        // Angka yang sama di tulisan biasa tidak merebut sambungannya.
+        let old = [Run::word("Top 5 cities sold "), live(1, "5"), Run::word(" items")];
+        let same = |_: &Link| None;
+        assert_eq!(split(&old, same, "The top 5 cities sold 5 items"), [Run::word("The top 5 cities sold "), live(1, "5"), Run::word(" items")]);
+        assert_eq!(split(&old, same, "In 5 towns, cities sold 5 items a day"), [Run::word("In 5 towns, cities sold "), live(1, "5"), Run::word(" items a day")]);
+        // Angka yang ditambah angka lain bukan lagi angka dari datanya.
+        assert_eq!(split(&old, same, "Top 5 cities sold 55 items"), [Run::word("Top 5 cities sold 55 items")]);
+        assert_eq!(split(&old, same, "Top 5 caf\u{e9}s sold 5 items"), [Run::word("Top 5 caf\u{e9}s sold "), live(1, "5"), Run::word(" items")]);
     }
 
     #[test]

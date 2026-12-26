@@ -80,6 +80,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
         let pages = PAGES.map(|(name, path, icon)| Found { group: "Pages", name: name.into(), more: String::new(), hint: String::new(), icon, goal: match path {
             "/peek" => Goal::Here(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
             "/sql" => Goal::Here(Page::sql(None)),
+            "/slides/new" => Goal::Here(Page::NewSlides(None)),
             "/library" => Goal::Here(Page::Folder(None)),
             "/trash" => Goal::Here(Page::Trash),
             "/data" => Goal::Here(Page::Data),

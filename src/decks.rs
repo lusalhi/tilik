@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS picture(
 ";
 /// Sisi terpanjang gambar yang disimpan. Slide paling besar ditampilkan selebar layar, jadi yang lebih rinci hanya memberatkan berkasnya.
 const SIDE: u32 = 2400;
+/// Gambar yang isinya lebih besar dari ini tidak dibuka, karena bisa menghabiskan memori. Cukup untuk foto 170 megapiksel.
+const ROOM: u64 = 512 << 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Deck {
@@ -87,6 +89,9 @@ pub fn picture(name: &str, data: &[u8]) -> Res<Picture> {
         return Ok(Picture { name, mime: "image/png".into(), w, h, data });
     };
     let mut reader = ImageReader::with_format(Cursor::new(data), kind).into_decoder().map_err(|e| bad(&e))?;
+    if reader.total_bytes() > ROOM {
+        return Err(Fail::new("This picture has too many pixels to open. Make it smaller first."));
+    }
     let turn = reader.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(reader).map_err(|e| bad(&e))?;
     let same = turn == image::metadata::Orientation::NoTransforms;
@@ -137,8 +142,9 @@ pub fn sketched(name: &str, svg: &[u8]) -> Res<Picture> {
     Ok(Picture { name: name.chars().take(200).collect(), mime: "image/png".into(), w, h, data })
 }
 impl Picture {
-    /// Potongan gambar ini, sebagai bagian dari lebar dan tingginya, lalu dibalik mendatar atau tegak.
-    pub fn cut(self, [x, y, w, h]: [f64; 4], (across, down): (bool, bool)) -> Res<Picture> {
+    /// Potongan gambar ini, sebagai bagian dari lebar dan tingginya, lalu dibalik mendatar atau tegak, lalu diputar
+    /// searah jarum jam sekian perempat putaran.
+    pub fn cut(self, [x, y, w, h]: [f64; 4], (across, down): (bool, bool), quarter: u8) -> Res<Picture> {
         let bad = |e: image::ImageError| Fail::with("This picture can't be cut.", e);
         let img = image::load_from_memory(&self.data).map_err(bad)?;
         let (iw, ih) = (img.width() as f64, img.height() as f64);
@@ -149,6 +155,12 @@ impl Picture {
         if down {
             img = img.flipv();
         }
+        img = match quarter % 4 {
+            1 => img.rotate90(),
+            2 => img.rotate180(),
+            3 => img.rotate270(),
+            _ => img,
+        };
         let mut out = Cursor::new(Vec::new());
         if self.mime == "image/jpeg" {
             img.to_rgb8().write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)).map_err(bad)?;
@@ -156,6 +168,35 @@ impl Picture {
             img.write_to(&mut out, ImageFormat::Png).map_err(bad)?;
         }
         Ok(Picture { w: img.width(), h: img.height(), data: out.into_inner(), ..self })
+    }
+    /// Gambar ini memenuhi sebuah bentuk selebar w dan setinggi h, lalu diputar sekian derajat. Sudut yang kosong jadi bening.
+    pub fn turned(self, (w, h): (f64, f64), angle: f64, form: &str) -> Res<Picture> {
+        use resvg::tiny_skia::{FillRule, FilterQuality, Paint, PathBuilder, Pattern, Pixmap, PremultipliedColorU8, Rect, SpreadMode, Transform};
+        let bad = |e: &dyn std::fmt::Display| Fail::with("This picture can't be turned.", e);
+        let img = image::load_from_memory(&self.data).map_err(|e| bad(&e))?.to_rgba8();
+        let (iw, ih) = img.dimensions();
+        let mut from = Pixmap::new(iw, ih).ok_or_else(|| bad(&"It is empty."))?;
+        for (to, p) in from.pixels_mut().iter_mut().zip(img.pixels()) {
+            let [r, g, b, a] = p.0;
+            let soft = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
+            *to = PremultipliedColorU8::from_rgba(soft(r), soft(g), soft(b), a).unwrap_or(PremultipliedColorU8::TRANSPARENT);
+        }
+        let (s, c) = angle.to_radians().sin_cos();
+        let (bw, bh) = ((w * c).abs() + (h * s).abs(), (w * s).abs() + (h * c).abs());
+        // Serinci gambar aslinya, tapi tidak lebih besar dari yang berguna di slide.
+        let k = (iw as f64 / w).max(ih as f64 / h).min(1600.0 / bw.max(bh));
+        let (pw, ph) = ((bw * k).round().max(1.0) as u32, (bh * k).round().max(1.0) as u32);
+        let mut to = Pixmap::new(pw, ph).ok_or_else(|| bad(&"It is empty."))?;
+        let area = Rect::from_xywh(0.0, 0.0, w as f32, h as f32).ok_or_else(|| bad(&"It is empty."))?;
+        let path = match form {
+            "ellipse" => PathBuilder::from_oval(area).ok_or_else(|| bad(&"It is empty."))?,
+            _ => PathBuilder::from_rect(area),
+        };
+        let fit = Transform::from_scale(w as f32 / iw as f32, h as f32 / ih as f32);
+        let paint = Paint { shader: Pattern::new(from.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, fit), anti_alias: true, ..Paint::default() };
+        let place = Transform::from_translate(-w as f32 / 2.0, -h as f32 / 2.0).post_rotate(angle as f32).post_scale(k as f32, k as f32).post_translate(pw as f32 / 2.0, ph as f32 / 2.0);
+        to.fill_path(&path, &paint, FillRule::Winding, place, None);
+        Ok(Picture { mime: "image/png".into(), w: pw, h: ph, data: to.encode_png().map_err(|e| bad(&e))?, ..self })
     }
 }
 
@@ -335,6 +376,39 @@ mod tests {
         assert_eq!(s.tidy_pictures().unwrap(), 1);
     }
 
+    #[test]
+    fn a_picture_can_be_turned() {
+        // Kiri merah, kanan biru.
+        let two = image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba(if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] }));
+        let mut out = Cursor::new(Vec::new());
+        two.write_to(&mut out, ImageFormat::Png).unwrap();
+        let data = out.into_inner();
+        let dot = |p: &Picture, x: u32, y: u32| image::load_from_memory(&p.data).unwrap().to_rgba8().get_pixel(x, y).0;
+        let q = picture("a", &data).unwrap().cut([0.0, 0.0, 1.0, 1.0], (false, false), 1).unwrap();
+        assert_eq!((q.w, q.h, dot(&q, 10, 2), dot(&q, 10, 38)), (20, 40, [255, 0, 0, 255], [0, 0, 255, 255]));
+        let t = picture("a", &data).unwrap().turned((40.0, 20.0), 45.0, "").unwrap();
+        assert_eq!((t.w, t.h), (42, 42));
+        // Searah jarum jam: yang tadinya kiri naik ke kiri atas, dan sudut kotaknya bening.
+        assert_eq!((dot(&t, 13, 13), dot(&t, 28, 28), dot(&t, 1, 1)[3], dot(&t, 40, 2)[3]), ([255, 0, 0, 255], [0, 0, 255, 255], 0, 0));
+    }
+    #[test]
+    fn a_picture_that_needs_too_much_memory_is_refused() {
+        // Hanya kepala berkasnya yang perlu benar.
+        let mut huge = png(1, 1);
+        huge[16..24].copy_from_slice(&[0, 0, 200, 0, 0, 0, 200, 0]);
+        let sum = {
+            let mut c = !0u32;
+            for b in &huge[12..29] {
+                c ^= *b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 == 1 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        };
+        huge[29..33].copy_from_slice(&sum.to_be_bytes());
+        assert!(picture("a.png", &huge).err().unwrap().message.contains("too many pixels"));
+    }
     #[test]
     fn pictures_are_made_fit_for_slides() {
         let small = png(10, 20);

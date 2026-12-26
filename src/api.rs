@@ -719,9 +719,16 @@ async fn slides_save(State(a): Ax, Json(ask): Json<crate::slides::Ask>) -> Out {
     let dir = desk::downloads()?;
     let path = tokio::task::block_in_place(|| {
         let (end, data) = crate::slides::file(&a.store, &ask)?;
-        let path = desk::free_name(&dir, &format!("{}_{}.{end}", import::slug(&ask.name), a.now().format("%Y-%m-%d")));
-        std::fs::write(&path, &data)?;
-        Ok::<_, Fail>(path)
+        let file = format!("{}_{}.{end}", import::slug(&ask.name), a.now().format("%Y-%m-%d"));
+        // Baru diberi namanya setelah utuh, supaya yang gagal di tengah jalan tidak meninggalkan berkas rusak.
+        let part = dir.join(format!(".{file}.{}.part", std::process::id()));
+        let done = std::fs::write(&part, &data).and_then(|_| {
+            let path = desk::free_name(&dir, &file);
+            std::fs::rename(&part, &path).map(|_| path)
+        });
+        Ok::<_, Fail>(done.inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?)
     })?;
     Ok(Json(saved(&a, path)))
 }
@@ -1319,6 +1326,8 @@ async fn template_save_as(State(a): Ax, Path(id): Path<i64>, Json(x): Json<Templ
 }
 async fn template_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.store.drop_template(id)?;
+    a.store.tidy_pictures()?;
+    a.store.tidy_fonts()?;
     Ok(Json(json!({ "ok": true })))
 }
 

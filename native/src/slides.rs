@@ -49,7 +49,8 @@ pub struct Typing {
 }
 pub struct Old {
     pub at: String,
-    pub deck: Deck,
+    /// Isinya saat dibuka, untuk tahu apakah sudah diubah.
+    seen: Rc<File>,
     back: Rc<File>,
 }
 /// Hasil kueri menurut permintaannya.
@@ -289,6 +290,12 @@ impl Show {
             self.sel.set(Rc::new(ids));
         }
     }
+    /// Pilih elemen di slide ini, kalau slidenya masih terbuka.
+    pub fn pick_on(&self, at: &str, ids: Vec<String>) {
+        if self.at.with_untracked(|a| a == at) {
+            self.pick(ids);
+        }
+    }
     /// Satu-satunya elemen yang dipilih.
     pub fn one(&self) -> Option<String> {
         self.sel.with(|s| if let [one] = &s[..] { Some(one.clone()) } else { None })
@@ -324,8 +331,13 @@ impl Show {
     }
     /// Taruh elemen baru di slide yang terbuka, lalu pilih.
     pub fn add(&self, all: Vec<El>) {
+        self.add_to(&self.at.get_untracked(), all);
+    }
+    /// Tambahkan ke slide ini, walau yang terbuka sudah slide lain. Yang slidenya sudah dihapus tidak jadi ditambahkan.
+    pub fn add_to(&self, at: &str, all: Vec<El>) {
         self.finish();
-        let (at, dress, picked) = (self.at.get_untracked(), self.dress.get_untracked(), self.here.get_untracked().picked.clone());
+        let (dress, slide) = (self.dress.get_untracked(), self.now.with_untracked(|f| f.deck.slides.iter().find(|s| s.id == at).map(|s| s.picked.clone())));
+        let Some(picked) = slide else { return };
         let mut ids = Vec::new();
         self.edit("", |d| {
             let new: Vec<El> = all.into_iter().map(|e| {
@@ -338,7 +350,7 @@ impl Show {
                 s.els.extend(new);
             }
         });
-        self.pick(ids);
+        self.pick_on(at, ids);
     }
     pub fn remove(&self) {
         let (ids, at) = (self.sel.get_untracked(), self.at.get_untracked());
@@ -663,7 +675,7 @@ impl Show {
                             Err(e) => a.error = Some(e.clone()),
                         }
                     });
-                    if me.pool.with_untracked(|p| p.values().all(|a| !a.busy)) {
+                    if untracked(|| !me.state().0 && !me.stale()) {
                         me.read.set(Some(nsh_core::time::unix_ms()));
                     }
                 });
@@ -690,6 +702,10 @@ impl Show {
         let all: Vec<Answer> = self.now.with(|f| wanted(&f.deck, "")).iter().filter_map(|(c, p)| self.answer(*c, p)).collect();
         (all.iter().any(|a| a.busy), all.iter().filter_map(|a| a.at.clone()).min(), all.iter().filter(|a| !a.busy).find_map(|a| a.error.clone()))
     }
+    /// Ada hasil lama yang masih tampil karena datanya gagal dibaca lagi.
+    pub fn stale(&self) -> bool {
+        self.now.with(|f| wanted(&f.deck, "")).iter().filter_map(|(c, p)| self.answer(*c, p)).any(|a| !a.busy && a.error.is_some() && a.res.is_some())
+    }
     pub async fn book_for(self, ask: &Value) -> Result<(), Fail> {
         let db = db_of(ask);
         let had = self.books.with_untracked(|b| b.get(&db).cloned());
@@ -699,16 +715,19 @@ impl Show {
         }
         Ok(())
     }
-    /// Baca isi database semua kartu yang dipakai di slide ini.
-    pub fn read_books(&self) {
+    /// Baca isi database semua kartu yang dipakai di slide ini. Hasilnya ditaruh di `done`: masih dibaca, selesai, atau galatnya.
+    pub fn read_books(&self, done: Signal<Option<Result<(), Fail>>>) {
         let me = *self;
         let asks: Vec<Value> = untracked(|| cards_of(&self.here.get()).into_iter().filter_map(|c| self.card(c)).map(|c| c.ask.clone()).collect());
         self.home.run(|| spawn(async move {
+            let mut out = Ok(());
             for ask in asks {
                 if let Err(e) = me.book_for(&ask).await {
-                    return me.sh.failed(&e);
+                    out = Err(e);
                 }
             }
+            // Kotaknya bisa sudah ditutup.
+            _ = done.try_set(Some(out));
         }));
     }
     /// Hubungkan semua filter ke kolom sebuah kartu, kalau belum.
@@ -783,6 +802,7 @@ impl Show {
     pub fn send_file(&self, meta: Value) {
         let me = *self;
         let mut f = (*self.now.get_untracked()).clone();
+        let sent = (f.name.clone(), f.about.clone());
         if let Some(m) = meta.as_object() {
             (f.name, f.about, f.folder) = (m["name"].as_str().unwrap_or_default().into(), m["description"].as_str().map(String::from), m["folder_id"].as_i64());
         } else if let Some(x) = self.item() {
@@ -819,10 +839,16 @@ impl Show {
             }
             let was = me.old.with_untracked(Option::is_some);
             batch(|| {
-                // Yang diubah selama menunggu tetap belum tersimpan.
+                // Yang diubah selama menunggu tetap belum tersimpan, termasuk nama dan keterangannya.
                 me.now.update(|n| {
                     let n = Rc::make_mut(n);
-                    (n.name, n.about, n.folder) = (f.name.clone(), f.about.clone(), f.folder);
+                    n.folder = f.folder;
+                    if n.name == sent.0 {
+                        n.name = f.name.clone();
+                    }
+                    if n.about == sent.1 {
+                        n.about = f.about.clone();
+                    }
                 });
                 me.saved.set(Rc::new(f));
                 me.old.set(None);
@@ -844,7 +870,7 @@ impl Show {
                 }
                 all.extend(cards.into_iter().filter_map(|c| Some((c.id?, Some(Rc::new(c))))));
             });
-            self.old.set(Some(Rc::new(Old { at: v["at"].as_str().unwrap_or_default().into(), deck: f.deck.clone(), back: was })));
+            self.old.set(Some(Rc::new(Old { at: v["at"].as_str().unwrap_or_default().into(), seen: f.clone(), back: was })));
             self.sel.set(Rc::default());
             self.past.set(Vec::new());
             self.next.set(Vec::new());
@@ -864,7 +890,7 @@ impl Show {
     }
     /// Versi lama yang belum diubah.
     pub fn looking(&self) -> bool {
-        self.old.with(|o| o.as_ref().is_some_and(|o| self.now.with(|n| n.deck == o.deck)))
+        self.old.with(|o| o.as_ref().is_some_and(|o| self.now.with(|n| *n == o.seen)))
     }
     /// Semua yang tampil di slide yang terbuka, untuk mencari apa yang ditunjuk.
     pub fn hit(&self, x: f64, y: f64) -> Option<(From, El)> {

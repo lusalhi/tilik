@@ -159,7 +159,7 @@ pub fn bars(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>, off:
     let (full, n) = (o.stack == "full", x.keys.len());
     let mut parts = Vec::new();
     let mut top = 0.0;
-    if m.series.len() > 1 && let Some((sketch, find, tall)) = legend(&m.series.iter().map(|s| Chip::of(s, false)).collect::<Vec<_>>(), None, w, h, false, Some(off), act) {
+    if m.series.len() > 1 && o.legend && let Some((sketch, find, tall)) = legend(&m.series.iter().map(|s| Chip::of(s, false)).collect::<Vec<_>>(), None, w, h, false, Some(off), act) {
         parts.push(Part { h: tall, tall, sketch, find: Some(find), ..Part::default() });
         top = tall + 6.0;
     }

@@ -53,7 +53,9 @@ fn of(c: &Chart, y: usize) -> Vec<Fact> {
         Fact { id: "grow".into(), name, full: of(1), short: of(0) }
     };
     let past = res.versus.as_ref().and_then(|v| Some((earlier(cols, y)?, past_name(v, false))));
-    let Some(x) = c.pick.x.filter(|_| res.rows.len() > 1 || c.opts.kind == "trend") else {
+    // Kartu angka dan meteran hanya menampilkan baris pertamanya, jadi angka di tulisan juga dari sana.
+    let first = matches!(c.opts.kind.as_str(), "number" | "gauge");
+    let Some(x) = c.pick.x.filter(|_| res.rows.len() > 1 && !first || c.opts.kind == "trend") else {
         let at = |i: usize| number(&res.rows[0][i]);
         let mut out: Vec<Fact> = at(y).map(|v| fact("now", col.label.clone(), v)).into_iter().collect();
         if let Some((i, name)) = past {
@@ -165,6 +167,9 @@ mod tests {
         let one = made(json!([{ "name": "r", "label": "Revenue", "ty": "int", "role": "metric" }]), json!([[118000]]), "sum", "number");
         assert_eq!(told(&one), [("now".into(), "Revenue".into(), "118,000".into())]);
         assert_eq!(facts(&one)[0].short, "118K");
+        // Kartu angka hanya menampilkan baris pertama, jadi itu juga yang ditawarkan.
+        let many = made(json!([{ "name": "r", "label": "Revenue", "ty": "int", "role": "metric" }]), json!([[700], [300]]), "sum", "number");
+        assert_eq!(told(&many), [("now".into(), "Revenue".into(), "700".into())]);
         let cols = json!([{ "name": "m", "label": "Month", "ty": "date", "role": "dim", "bucket": "month" }, { "name": "r", "label": "Revenue", "ty": "int", "role": "metric" }]);
         let rows = json!([["2020-02-01", 300], ["2020-01-01", 200]]);
         let t = told(&made(cols.clone(), rows.clone(), "sum", "trend"));
