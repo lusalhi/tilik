@@ -14,10 +14,12 @@ from nyala import keadaan, minta, potret, powershell
 BATAS = 90  # detik
 KUNCI = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik"
 
-# Tombolnya dicari dari namanya, dan ditunggu sampai bisa ditekan.
+# Tombolnya dicari dari namanya dan ditunggu sampai bisa ditekan, lalu diklik dengan tetikus.
 TEKAN = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace U -Name T -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);'
+[void][U.T]::SetProcessDPIAware()
 $A = [Windows.Automation.AutomationElement]
 $nama = New-Object Windows.Automation.AndCondition((New-Object Windows.Automation.PropertyCondition($A::NameProperty, $env:TOMBOL)), (New-Object Windows.Automation.PropertyCondition($A::IsEnabledProperty, $true)))
 for ($i = 0; $i -lt 160; $i++) {
@@ -27,14 +29,19 @@ for ($i = 0; $i -lt 160; $i++) {
   Start-Sleep -Milliseconds 250
 }
 if (-not $e) { throw "$env:TOMBOL tidak ditemukan" }
-if ($env:CARA -eq 'centang') { $e.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
-if ($env:CARA -eq 'tekan') { $e.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+if ($env:KLIK) {
+  $r = $e.Current.BoundingRectangle
+  [void][U.T]::SetCursorPos($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
+  Start-Sleep -Milliseconds 200
+  [U.T]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [U.T]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 500
+}
 'beres'
 """
 
 
-def tombol(jendela, nama, cara="tekan"):
-    hasil = powershell(TEKAN, JENDELA=jendela, TOMBOL=nama, CARA=cara)
+def tombol(jendela, nama, klik=True):
+    hasil = powershell(TEKAN, JENDELA=jendela, TOMBOL=nama, KLIK="ya" if klik else "")
     assert hasil == "beres", f"tombol {nama} di jendela {jendela}: {hasil}"
 
 
@@ -67,11 +74,11 @@ def tujuan(pintasan):
 def pasang(installer, versi, foto, lokal, rumah, data, pintasan):
     assert daftar() is None and not rumah.exists() and not data.exists(), "mesinnya sudah punya Tilik"
     p = subprocess.Popen([installer])
-    tombol("Tilik Setup", "Install", "lihat")
+    tombol("Tilik Setup", "Install", klik=False)
     if foto:
         print(potret(foto) or "")
     tombol("Tilik Setup", "Install")
-    tombol("Tilik Setup", "Add an icon to the desktop", "centang")
+    tombol("Tilik Setup", "Add an icon to the desktop")
     if foto:
         print(potret(foto.with_stem(foto.stem + "-selesai")) or "")
     tombol("Tilik Setup", "Finish")
@@ -127,7 +134,7 @@ def hapus(installer, foto, lokal, rumah, data, pintasan):
 
     assert subprocess.run([installer, "/S"], timeout=BATAS).returncode == 0
     subprocess.Popen([rumah / "uninstall.exe"])
-    tombol("Tilik Uninstall", "Delete all of that too. This can't be undone.", "centang")
+    tombol("Tilik Uninstall", "Delete all of that too. This can't be undone.")
     if foto:
         print(potret(foto) or "")
     tombol("Tilik Uninstall", "Remove")
