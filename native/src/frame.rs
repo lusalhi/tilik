@@ -73,6 +73,23 @@ pub fn updating(_: Option<i64>) {}
 pub fn veil(_: crate::app::Shell) -> AnyElement {
     dynamic(|| None::<View>)
 }
+thread_local! {
+    /// Keadaan jendelanya sebelum memenuhi layar, misalnya dimaksimalkan.
+    static BEFORE: std::cell::Cell<WindowMode> = const { std::cell::Cell::new(WindowMode::Normal) };
+}
+/// Penuhi layar, atau kembali seperti semula.
+fn cover(me: &WindowRef, on: bool) {
+    let now = untracked(|| me.state()).map(|s| s.mode).unwrap_or_default();
+    if on && now != WindowMode::FullScreen {
+        BEFORE.set(now);
+        me.set_mode(WindowMode::FullScreen);
+    } else if !on && now == WindowMode::FullScreen {
+        me.set_mode(BEFORE.get());
+    }
+}
+pub fn fill(on: bool) {
+    cover(&nsh_core::element::desktop::current_window(), on);
+}
 /// Tilik tampil di jendelanya sendiri, bukan di tab browser.
 pub fn framed() -> bool {
     true
@@ -83,10 +100,7 @@ pub fn obey(_: crate::app::Shell, me: WindowRef) {
             match o {
                 Order::Focus => me.focus(),
                 Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
-                Order::Full => {
-                    let full = untracked(|| me.state()).is_some_and(|s| s.mode == WindowMode::FullScreen);
-                    me.set_mode(if full { WindowMode::Normal } else { WindowMode::FullScreen });
-                }
+                Order::Full(on) => cover(&me, on.unwrap_or_else(|| untracked(|| me.state()).is_none_or(|s| s.mode != WindowMode::FullScreen))),
                 Order::Exit => close(),
             }
         }
@@ -152,7 +166,7 @@ mod win {
             }
             // Bit 30: tombolnya sudah tertekan sejak tadi.
             if m.message == WM_KEYDOWN && m.wParam.0 == F11 && m.lParam.0 & (1 << 30) == 0 {
-                crate::tell(Order::Full);
+                crate::tell(Order::Full(None));
             }
             unsafe {
                 let _ = TranslateMessage(&m);

@@ -34,6 +34,14 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
 async fn away<T: DeserializeOwned + Send + 'static>(work: impl FnOnce() -> Result<(u16, Vec<u8>), Fail> + Send + 'static) -> Result<T, Fail> {
     blocking(move || work().and_then(|(code, body)| read(code, &body))).await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
+/// Isi sebuah berkas dari mesin, apa adanya.
+pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
+    let got = blocking(move || speak("GET", &path, "application/json", 0, &mut std::io::empty(), None)).await;
+    match got.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))? {
+        (200, body) => Ok(body),
+        (code, body) => Err(read::<serde_json::Value>(code, &body).err().unwrap_or_else(|| Fail::new("The request failed.", code))),
+    }
+}
 fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<(u16, Vec<u8>), Fail> {
     let port = PORT.load(Ordering::Relaxed);
     let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);
@@ -45,8 +53,16 @@ fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, w
     }
     let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
     let sent = s.write_all(head.as_bytes()).and_then(|_| std::io::copy(body, &mut s));
+    // Yang terkirim kurang dari yang dijanjikan, misalnya berkasnya diubah di tengah jalan. Tanpa ini mesin menunggu sisanya.
+    let short = matches!(sent, Ok(n) if n < size);
+    if short || sent.is_err() {
+        _ = s.shutdown(std::net::Shutdown::Write);
+    }
     let mut raw = Vec::new();
     let got = s.read_to_end(&mut raw);
+    if short {
+        return Err(Fail { message: "This file changed while it was being sent. Try again.".into(), detail: None, code: 0 });
+    }
     // Mesin boleh menolak sebelum semuanya terkirim, dan jawabannya itulah yang menjelaskan sebabnya.
     if raw.is_empty() {
         sent.map_err(stopped)?;
@@ -80,6 +96,24 @@ fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
 pub type Handed = std::path::PathBuf;
 pub async fn choose_file() -> Result<Option<Handed>, String> {
     file_dialog().title("Choose a file").filter(FileFilter::new("Tables", crate::upload::TYPES)).open_file().await
+}
+pub async fn choose(name: &'static str, types: &'static [&'static str]) -> Result<Option<Handed>, String> {
+    file_dialog().title("Choose a file").filter(FileFilter::new(name, types.iter().copied())).open_file().await
+}
+pub fn file_name(file: &Handed) -> String {
+    file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+/// Kirim isi sebuah berkas apa adanya, seperti gambar, paling besar 50 MB.
+pub async fn send_file<T: DeserializeOwned + Send + 'static>(path: String, file: Handed) -> Result<T, Fail> {
+    away(move || {
+        let bad = |e: std::io::Error| Fail::new("This file can't be opened.", e);
+        let open = std::fs::File::open(&file).map_err(bad)?;
+        let info = open.metadata().map_err(bad)?;
+        if !info.is_file() || info.len() > 50 << 20 {
+            return Err(Fail { message: "This file can't be opened, or it is larger than 50 MB.".into(), detail: None, code: 0 });
+        }
+        speak("POST", &path, "application/octet-stream", info.len(), &mut open.take(info.len()), None)
+    }).await
 }
 /// Berkas pertama yang dijatuhkan ke jendela.
 pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
@@ -142,6 +176,17 @@ mod tests {
         assert_eq!(local("https://example.com/a.csv"), None);
         assert_eq!(windows("", "/C:/data/a.csv"), "C:/data/a.csv");
         assert_eq!(windows("nas", "/share/a.csv"), "//nas/share/a.csv");
+    }
+
+    #[test]
+    fn a_file_that_gets_shorter_does_not_wait_forever() {
+        let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        PORT.store(door.local_addr().unwrap().port(), Ordering::Relaxed);
+        // Seperti mesin: menunggu sampai semua yang dijanjikan datang, atau sampai pengirimnya selesai.
+        let engine = std::thread::spawn(move || door.accept().unwrap().0.read_to_end(&mut Vec::new()).unwrap());
+        let said = speak("POST", "/api/image", "application/octet-stream", 10, &mut &b"half"[..], None);
+        assert!(said.unwrap_err().message.contains("changed while"));
+        assert!(engine.join().unwrap() > 4);
     }
 
     #[test]

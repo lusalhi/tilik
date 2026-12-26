@@ -515,6 +515,10 @@ pub struct Opts {
     pub spot: bool,
     pub icon: Option<String>,
     pub head: bool,
+    /// Garis skala, keterangan deret, dan nilai di tiap batang. Diatur dari slide.
+    pub lines: bool,
+    pub legend: bool,
+    pub values: bool,
 }
 thread_local! { static PLAIN: &'static Fmt = Box::leak(Box::default()); }
 impl Opts {
@@ -839,6 +843,9 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
         spot: flag("spot") != Some(false),
         icon: Some(text("icon")).filter(|s| !s.is_empty()),
         head: flag("head") != Some(false),
+        lines: flag("lines") != Some(false),
+        legend: flag("legend") != Some(false),
+        values: flag("values") == Some(true),
         kind: kind.clone(),
     };
     // Kolom yang isinya menentukan warna. Kosong berarti warnanya menempel ke ukuran.

@@ -4,6 +4,13 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 
 ## Next
 
+**Slides**
+- Make slides from a dashboard or from scratch. Place text, charts, tables, shapes and pictures anywhere, in any color.
+- Numbers on slides follow your data, also inside a sentence. Each slide can have its own filter.
+- Export to PowerPoint, where text, tables and most charts stay editable, or to PDF. Every export reads your data again first.
+- Pick one of six templates or make your own, with your colors, font, logo and kinds of slide. A template can also be made from a PowerPoint file.
+- Present full screen, and write notes for each slide.
+
 **New names**
 - Questions are now called **peeks**, and **Collection** is now **Library**. Everything you saved is still there and works the same, and old bookmarks still open.
 

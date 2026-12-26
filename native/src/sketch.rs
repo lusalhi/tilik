@@ -14,13 +14,26 @@ pub enum Side {
 pub enum Op {
     Fill { d: String, color: AdaptiveColor },
     Stroke { d: String, color: AdaptiveColor, width: f64, dash: &'static [f32], round: bool },
-    Text { s: String, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side, halo: bool },
+    /// halo: warna tepinya, supaya tulisan kecil tetap terbaca di atas gambar.
+    Text { s: String, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side, halo: Option<AdaptiveColor> },
+    /// Tulisan besar yang jarak antar hurufnya diubah. gap: bagian dari ukuran hurufnya.
+    Tight { s: String, x: f64, y: f64, size: f64, gap: f64, color: AdaptiveColor },
     /// Tulisan dengan huruf selain huruf biasa.
     Word { s: String, x: f64, y: f64, font: String, color: AdaptiveColor },
     Turn { x: f64, y: f64, angle: f64 },
     Grow { x: f64, y: f64, by: f64 },
     /// Yang digambar setelahnya hanya tampil di kotak ini.
     Clip { x: f64, y: f64, w: f64, h: f64 },
+    /// Sama dengan Clip, tapi bentuknya bebas.
+    Cut { d: String },
+    /// Dua warna yang menyatu miring, dari kiri atas ke kanan bawah kotaknya: x, y, lebar, tinggi.
+    Blend { d: String, from: AdaptiveColor, to: AdaptiveColor, area: (f64, f64, f64, f64) },
+    /// Gambar yang tersimpan di Tilik.
+    Image { id: i64, x: f64, y: f64, w: f64, h: f64 },
+    /// Yang digambar setelahnya transparan sebanyak ini.
+    Dim { by: f64 },
+    /// Yang digambar setelahnya punya bayangan.
+    Lift,
     Back,
 }
 #[derive(Clone, Debug, Default)]
@@ -52,12 +65,12 @@ impl Sketch {
     }
     pub fn text(&mut self, s: &str, x: f64, y: f64, weight: u16, size: f64, color: AdaptiveColor, side: Side) {
         if !s.is_empty() {
-            self.ops.push(Op::Text { s: s.into(), x, y, weight, size, color, side, halo: false });
+            self.ops.push(Op::Text { s: s.into(), x, y, weight, size, color, side, halo: None });
         }
     }
     /// Angka kecil di atas gambar, dengan tepi sewarna latarnya supaya tetap terbaca.
     pub fn cap(&mut self, s: &str, x: f64, y: f64, side: Side) {
-        self.ops.push(Op::Text { s: s.into(), x, y, weight: 600, size: 11.0, color: INK, side, halo: true });
+        self.ops.push(Op::Text { s: s.into(), x, y, weight: 600, size: 11.0, color: INK, side, halo: Some(TILE) });
     }
     /// Garis yang ujungnya rata.
     pub fn blunt(&mut self, d: impl Into<String>, color: AdaptiveColor, width: f64) {
@@ -65,10 +78,8 @@ impl Sketch {
     }
     /// Tulisan besar dengan jarak antar huruf yang sedikit dirapatkan. gap: bagian dari ukuran hurufnya. Hasilnya lebar tulisan.
     pub fn tight(&mut self, s: &str, x: f64, y: f64, size: f64, gap: f64, color: AdaptiveColor) -> f64 {
-        let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
-        for (n, w) in ends.windows(2).enumerate() {
-            let at = if n == 0 { 0.0 } else { wide(&s[..w[1]], 700, size) - wide(&s[w[0]..w[1]], 700, size) };
-            self.text(s[w[0]..w[1]].trim(), x + at + n as f64 * gap * size, y, 700, size, color, Side::Left);
+        if !s.is_empty() {
+            self.ops.push(Op::Tight { s: s.into(), x, y, size, gap, color });
         }
         tight_wide(s, size, gap)
     }
@@ -102,7 +113,15 @@ impl Sketch {
     pub fn painter(&self, dark: bool) -> Painter {
         let of = |c: &AdaptiveColor| if dark { c.dark } else { c.light };
         let mut p = Painter::new();
+        // Kabur dan jauhnya bayangan tidak ikut mengecil bersama gambarnya, jadi perbesarannya diingat di sini.
+        let mut zoom = vec![1.0];
         for op in &self.ops {
+            match op {
+                Op::Grow { by, .. } => zoom.push(zoom[zoom.len() - 1] * by),
+                Op::Turn { .. } | Op::Clip { .. } | Op::Cut { .. } | Op::Dim { .. } | Op::Lift => zoom.push(zoom[zoom.len() - 1]),
+                Op::Back => _ = zoom.pop(),
+                _ => {}
+            }
             p = match op {
                 Op::Fill { d, color } => p.fill_style(of(color)).fill_svg(d),
                 Op::Stroke { d, color, width, dash, round } => {
@@ -117,15 +136,39 @@ impl Sketch {
                         Side::Right => CanvasTextAlign::Right,
                     };
                     p = p.font(&font(*weight, *size)).text_align(align);
-                    if *halo {
-                        p = p.stroke_style(of(&TILE)).line_width(4.0f32).line_join(LineJoin::Round).line_dash(&[]).stroke_text(s, *x as f32, *y as f32);
+                    if let Some(c) = halo {
+                        p = p.stroke_style(of(c)).line_width(4.0f32).line_join(LineJoin::Round).line_dash(&[]).stroke_text(s, *x as f32, *y as f32);
                     }
                     p.fill_style(of(color)).fill_text(s, *x as f32, *y as f32)
+                }
+                Op::Tight { s, x, y, size, gap, color } => {
+                    p = p.font(&font(700, *size)).text_align(CanvasTextAlign::Left).fill_style(of(color));
+                    // Kanvas tidak mengenal jarak antar huruf, jadi hurufnya ditulis satu per satu.
+                    let ends: Vec<usize> = s.char_indices().map(|(i, _)| i).chain([s.len()]).collect();
+                    for (n, w) in ends.windows(2).enumerate() {
+                        let at = if n == 0 { 0.0 } else { wide(&s[..w[1]], 700, *size) - wide(&s[w[0]..w[1]], 700, *size) };
+                        p = p.fill_text(s[w[0]..w[1]].trim(), (x + at + n as f64 * gap * size) as f32, *y as f32);
+                    }
+                    p
                 }
                 Op::Turn { x, y, angle } => p.save().translate(*x as f32, *y as f32).rotate(angle.to_radians() as f32),
                 Op::Word { s, x, y, font, color } => p.font(font).text_align(CanvasTextAlign::Left).fill_style(of(color)).fill_text(s, *x as f32, *y as f32),
                 Op::Grow { x, y, by } => p.save().translate(*x as f32, *y as f32).scale(*by as f32, *by as f32),
                 Op::Clip { x, y, w, h } => p.save().begin_path().rect(Bounds::new(point(px(*x as f32), px(*y as f32)), size(px(*w as f32), px(*h as f32)))).clip(),
+                Op::Cut { d } => p.save().clip_path(&nsh_core::canvas::svg_path(d), nsh_core::canvas::FillRule::NonZero),
+                Op::Blend { d, from, to, area: (x, y, w, h) } => {
+                    // Sama dengan linear-gradient(135deg) di CSS: panjangnya pas dari sudut ke sudut.
+                    let (cx, cy, half) = (x + w / 2.0, y + h / 2.0, (w + h) / 4.0);
+                    let at = |s: f64| point(px((cx + s * half) as f32), px((cy + s * half) as f32));
+                    let fade = nsh_core::canvas::CanvasGradient::linear(at(-1.0), at(1.0)).add_color_stop(Percentage(0.0), of(from)).add_color_stop(Percentage(1.0), of(to));
+                    p.fill_style(fade).fill_svg(d)
+                }
+                Op::Image { id, x, y, w, h } => p.draw_image(&crate::data::address(&format!("/api/pictures/{id}")), Bounds::new(point(px(*x as f32), px(*y as f32)), size(px(*w as f32), px(*h as f32)))),
+                Op::Dim { by } => p.save().global_alpha(*by as f32),
+                Op::Lift => {
+                    let z = zoom[zoom.len() - 1] as f32;
+                    p.save().shadow(Hsla::from(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.28 }), px(34.0 * z), point(px(0.0), px(14.0 * z)))
+                }
                 Op::Back => p.restore(),
             };
         }

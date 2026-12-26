@@ -6,6 +6,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
     plan.remote.link(Some(Box::new(|c| match c {
         Cmd::Focus => tell(Order::Focus),
         Cmd::Dark(d) => tell(Order::Dark(d)),
+        Cmd::Full(on) => tell(Order::Full(Some(on))),
         Cmd::Exit => tell(Order::Exit),
         _ => {}
     })));

@@ -8,7 +8,7 @@ use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
-use tao::window::{Theme, Window, WindowBuilder};
+use tao::window::{Fullscreen, Theme, Window, WindowBuilder};
 use wry::{NewWindowResponse, PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 fn theme(dark: Option<bool>) -> Option<Theme> {
@@ -127,6 +127,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
                     let _ = view.zoom(shape.step(s));
                     shape.save(&plan.dir);
                 }
+                Cmd::Full(on) => win.set_fullscreen(on.then_some(Fullscreen::Borderless(None))),
                 Cmd::Dark(d) => win.set_theme(theme(d)),
                 Cmd::Ask => close(&view),
                 Cmd::Exit => {

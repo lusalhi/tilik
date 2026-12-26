@@ -18,6 +18,8 @@ pub enum Cmd {
     Focus,
     #[cfg_attr(not(web_window), allow(dead_code))]
     Zoom(Step),
+    /// Penuhi layar, atau kembali seperti semula.
+    Full(bool),
     /// true gelap, false terang, None ikut sistem.
     Dark(Option<bool>),
     /// Halaman sudah tergambar, jadi jendelanya boleh muncul.

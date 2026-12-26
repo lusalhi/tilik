@@ -361,15 +361,15 @@ pub fn dyed(c: &Chart) -> Vec<(String, usize)> {
 }
 
 /// Bagian-bagian dari satu keseluruhan.
-struct Slice {
-    name: String,
-    v: f64,
-    slot: Option<usize>,
-    rest: bool,
+pub struct Slice {
+    pub name: String,
+    pub v: f64,
+    pub slot: Option<usize>,
+    pub rest: bool,
     /// Letaknya di sumbu.
     i: usize,
 }
-fn slices(c: &Chart, m: &Model, max: usize) -> (Vec<Slice>, f64) {
+pub fn slices(c: &Chart, m: &Model, max: usize) -> (Vec<Slice>, f64) {
     let mut list: Vec<(usize, f64)> = m.series[0].values.iter().enumerate().map(|(i, v)| (i, v.unwrap_or(0.0).max(0.0))).filter(|p| p.1 > 0.0).collect();
     let total: f64 = list.iter().map(|p| p.1).sum();
     let mut rest = (0, 0.0);

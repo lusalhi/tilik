@@ -61,10 +61,10 @@ pub struct Dialog {
 /// Kotak melayang yang isinya bebas, misalnya penyunting filter. Menu tetap bisa dibuka di atasnya.
 #[derive(Clone)]
 pub struct Panel {
-    x: f64,
+    pub x: f64,
     /// Tepi atas dan bawah tombol yang membukanya.
     top: f64,
-    low: f64,
+    pub low: f64,
     w: f64,
     make: Rc<dyn Fn() -> View>,
 }

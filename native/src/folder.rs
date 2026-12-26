@@ -40,7 +40,7 @@ fn natural(a: &str, b: &str) -> Ordering {
 fn within(lib: &[Item], id: Option<i64>, q: &str) -> Vec<Item> {
     let q = q.trim().to_lowercase();
     let mut out: Vec<Item> = lib.iter().filter(|x| x.trashed_at.is_none() && if q.is_empty() { x.folder_id == id } else { format!("{} {}", x.name, x.description.as_deref().unwrap_or_default()).to_lowercase().contains(&q) }).cloned().collect();
-    let rank = |x: &Item| ["folder", "board"].iter().position(|k| *k == x.kind).unwrap_or(2);
+    let rank = |x: &Item| ["folder", "board", "deck"].iter().position(|k| *k == x.kind).unwrap_or(3);
     out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| natural(&a.name, &b.name)));
     out
 }
@@ -156,6 +156,7 @@ impl Shell {
         match x.kind.as_str() {
             "board" => self.go(Page::Board(x.id, Rc::default())),
             "folder" => self.go(Page::Folder(Some(x.id))),
+            "deck" => self.go(Page::Slides(x.id)),
             _ => self.go(Page::card(x.id)),
         }
     }
@@ -213,7 +214,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
                 sh.menu_under(e, 34.0, 34.0, true, sh.acts(&x, move || sh.go(Page::Folder(up))));
             }));
         }
-        let note = if id.is_none() { "All saved peeks and dashboards." } else { "" };
+        let note = if id.is_none() { "All saved peeks, dashboards, and slides." } else { "" };
         Some(view().when(id.is_some(), |v| v.child(crumbs(sh, std::iter::once(("Library".to_string(), Page::Folder(None))).chain(ups[..ups.len().saturating_sub(1)].iter().map(|f| (f.name.clone(), Page::Folder(Some(f.id))))).collect()))).child(title(me.as_ref().map_or("Library", |x| &x.name), note, tools)))
     });
     let find = row().h(p(40.0)).px(p(13.0)).gap(p(9.0)).mb(p(12.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3)
@@ -225,7 +226,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
         if all.is_empty() {
             return match look {
                 true => empty("search", "No matches", ""),
-                false => empty("folder", "Nothing here yet", "Peeks and dashboards you save here will appear in this list.").child(button(Kind::Main, "", "Take a peek").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
+                false => empty("folder", "Nothing here yet", "Peeks, dashboards, and slides you save here will appear in this list.").child(button(Kind::Main, "", "Take a peek").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
             };
         }
         list(all.into_iter().map(|x| {

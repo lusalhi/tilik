@@ -1,4 +1,4 @@
-//! Riwayat versi pertanyaan dan dashboard. Setiap simpanan yang mengubah isinya menyisakan keadaan sebelumnya.
+//! Riwayat versi pertanyaan, dashboard, dan presentasi. Setiap simpanan yang mengubah isinya menyisakan keadaan sebelumnya.
 use crate::store::Store;
 use crate::types::{Fail, Res};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -55,6 +55,11 @@ pub fn body(c: &Connection, kind: &str, id: i64) -> Res<Option<Body>> {
             b.v["tiles"] = Value::Array(tiles.collect::<Result<_, _>>()?);
             Ok(Some(b))
         }
+        "deck" => Ok(c
+            .query_row("SELECT name, description, body, updated_at FROM deck WHERE id = ?1", [id], |r| {
+                Ok(Body { at: r.get(3)?, v: json!({ "name": r.get::<_, String>(0)?, "description": r.get::<_, Option<String>>(1)?, "body": parsed(r.get(2)?) }) })
+            })
+            .optional()?),
         _ => Err(Fail::new("Unknown item type.")),
     }
 }
@@ -83,6 +88,12 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
     };
     add(a["name"] != b["name"], "name");
     add(a["description"].as_str().unwrap_or("") != b["description"].as_str().unwrap_or(""), "description");
+    if a["body"].is_object() || b["body"].is_object() {
+        for what in slides(&a["body"], &b["body"]) {
+            add(true, what);
+        }
+        return out;
+    }
     // Pertanyaan
     let (x, y) = (&a["ask"], &b["ask"]);
     if x.get("query").is_some() && y.get("query").is_some() {
@@ -150,6 +161,41 @@ fn changes(a: &Value, b: &Value) -> Vec<&'static str> {
         add(place(&p, &m, &n) != place(&q, &n, &m), "layout");
     }
     add(written, "text");
+    out
+}
+
+/// Yang berbeda di antara dua isi presentasi. Slide dikenali dari nomornya, jadi yang hanya pindah tempat tidak dianggap baru.
+fn slides(a: &Value, b: &Value) -> Vec<&'static str> {
+    let of = |v: &Value| v["slides"].as_array().cloned().unwrap_or_default();
+    let (p, q) = (of(a), of(b));
+    let ids = |l: &[Value]| l.iter().map(|s| s["id"].clone()).collect::<Vec<_>>();
+    let (m, n) = (ids(&p), ids(&q));
+    let mut out = vec![];
+    if a["template"] != b["template"] || a["look"] != b["look"] {
+        out.push("template");
+    }
+    if m.iter().any(|x| !n.contains(x)) || n.iter().any(|x| !m.contains(x)) {
+        out.push("slides");
+    } else if m != n {
+        out.push("order");
+    }
+    let both: Vec<(&Value, &Value)> = p.iter().filter_map(|s| Some((s, q.iter().find(|t| t["id"] == s["id"])?))).collect();
+    let but = |s: &Value, skip: &[&str]| {
+        let mut s = s.clone();
+        if let Some(m) = s.as_object_mut() {
+            skip.iter().for_each(|k| drop(m.shift_remove(*k)));
+        }
+        s
+    };
+    if both.iter().any(|(s, t)| but(s, &["notes", "picked"]) != but(t, &["notes", "picked"])) || but(a, &["slides", "template", "look", "params"]) != but(b, &["slides", "template", "look", "params"]) {
+        out.push("content");
+    }
+    if a["params"] != b["params"] || both.iter().any(|(s, t)| s["picked"] != t["picked"]) {
+        out.push("filters");
+    }
+    if both.iter().any(|(s, t)| s["notes"].as_str().unwrap_or_default() != t["notes"].as_str().unwrap_or_default()) {
+        out.push("notes");
+    }
     out
 }
 
@@ -421,6 +467,21 @@ mod tests {
         let plain = json!({ "tiles": [head(json!({ "text": "Satu" }), 0)] });
         let split = json!({ "tiles": [head(json!({ "text": "Tab 1", "tab": "t1" }), 0), head(json!({ "text": "Satu" }), 1), head(json!({ "text": "Tab 2", "tab": "t2" }), 2)] });
         assert_eq!((changes(&left, &plain), changes(&left, &split)), (vec![], vec!["tabs"]));
+    }
+
+    #[test]
+    fn versions_of_slides_tell_what_changed() {
+        let slide = |id: &str, text: &str| json!({ "id": id, "els": [{ "t": "text", "runs": [text] }], "notes": "" });
+        let of = |l: Vec<Value>| json!({ "name": "Rapat", "body": { "template": "nila", "slides": l } });
+        let was = of(vec![slide("a", "Satu"), slide("b", "Dua")]);
+        assert_eq!(changes(&was, &of(vec![slide("b", "Dua"), slide("a", "Satu")])), ["order"]);
+        assert_eq!(changes(&was, &of(vec![slide("a", "Satu"), slide("b", "Tiga"), slide("c", "")])), ["slides", "content"]);
+        let mut now = was.clone();
+        now["body"]["slides"][0]["notes"] = json!("Mulai dari sini");
+        now["body"]["slides"][1]["picked"] = json!({ "p": { "op": "=", "args": ["Dago"] } });
+        now["body"]["template"] = json!("bata");
+        assert_eq!(changes(&was, &now), ["template", "filters", "notes"]);
+        assert!(changes(&was, &was.clone()).is_empty());
     }
 
     #[test]

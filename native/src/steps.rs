@@ -510,6 +510,7 @@ pub fn scatter(c: &Rc<Chart>, m: &Rc<Model>, w: f64, full: f64, act: Option<Act>
     let mut g = Sketch::default();
     let (mut top, mut legend_find) = (0.0, None);
     if m.series.len() > 1
+        && c.opts.legend
         && let Some((sketch, find, tall)) = legend(&m.series.iter().map(|s| Chip::of(s, false)).collect::<Vec<_>>(), None, w, full, false, None, act)
     {
         g.place(sketch, 0.0, 0.0);

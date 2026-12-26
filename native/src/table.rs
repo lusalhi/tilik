@@ -200,12 +200,13 @@ impl Plan {
     }
 }
 /// Rupa isi satu sel: tulisan, tebal, warna, latar, dan panah di depannya.
-struct Face {
-    text: String,
-    weight: u16,
-    ink: AdaptiveColor,
-    bg: Option<AdaptiveColor>,
-    sign: &'static str,
+#[derive(Clone)]
+pub struct Face {
+    pub text: String,
+    pub weight: u16,
+    pub ink: AdaptiveColor,
+    pub bg: Option<AdaptiveColor>,
+    pub sign: &'static str,
 }
 fn face(c: &Chart, i: usize, v: &Value, rules: &[Value]) -> Face {
     let col = &c.res.cols[i];
@@ -734,6 +735,40 @@ fn write(g: &mut Sketch, f: &Face, (x, w): (f64, f64), (y, h): (f64, f64), size:
 }
 fn plain(text: &str, weight: u16, ink: AdaptiveColor) -> Face {
     Face { text: text.into(), weight, ink, bg: None, sign: "" }
+}
+
+/// Isi tabel tanpa letaknya, untuk slide. Lebar kolomnya untuk tulisan berukuran 13.
+pub struct Grid {
+    /// Kepala tiap kolom, dari atas ke bawah. Semua kolom punya tingkat yang sama banyak.
+    pub titles: Vec<Vec<String>>,
+    pub size: Vec<f64>,
+    pub right: Vec<bool>,
+    pub rows: Vec<Vec<Face>>,
+    pub foot: Vec<String>,
+    /// Banyaknya baris yang ditulis kalau semuanya muat, termasuk jumlah tiap kelompok.
+    pub all: usize,
+    /// Baris yang hanya jumlah sebuah kelompok, untuk baris yang sudah dibaca, dan banyaknya baris data seluruhnya.
+    pub sums: Vec<bool>,
+    pub data: usize,
+    /// Banyaknya baris hasil pertanyaannya, kalau hasil itu sendiri sudah dipotong.
+    pub first: Option<usize>,
+}
+/// most: baris paling banyak yang perlu dibaca.
+pub fn grid(c: &Rc<Chart>, most: usize) -> Grid {
+    let first = c.res.truncated.then_some(c.res.rows.len());
+    if c.opts.kind == "pivot" && !c.res.rows.is_empty() {
+        let t = Weave::new(c, 0.0);
+        let rows = (0..t.n.min(most)).map(|r| (0..t.titles.len()).map(|k| {
+            let (bg, ink) = t.wash(r, k);
+            Face { text: t.texts[k][r].clone(), weight: t.weight(r, k), ink, bg, sign: "" }
+        }).collect()).collect();
+        let sums = (0..t.n.min(most)).map(|r| t.x.is_sum(r)).collect();
+        return Grid { right: (0..t.titles.len()).map(|k| k >= t.side).collect(), all: t.x.lines.len(), data: t.x.all, first, sums, rows, titles: t.titles, size: t.size, foot: t.foot };
+    }
+    let Plan { vis, titles, rules, size, right } = Plan::new(c, 0.0);
+    let rows: Vec<Vec<Face>> = c.res.rows.iter().take(most).map(|r| vis.iter().zip(&rules).map(|(&i, rules)| face(c, i, &r[i], rules)).collect()).collect();
+    let all = c.res.rows.len();
+    Grid { titles: titles.into_iter().map(|t| vec![t]).collect(), size, right, sums: vec![false; rows.len()], rows, foot: Vec::new(), all, data: all, first }
 }
 
 /// Bagian tabel yang sedang tampil, sebagai gambar. card: di dalam kartu, jadi garisnya sampai ke tepi kartunya.

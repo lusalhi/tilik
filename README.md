@@ -115,6 +115,20 @@ Tilik remembers where a file came from. When the file changes, **Update from fil
 
 **Update all** on the "My files" page updates every file and folder whose location Tilik knows, and every copy. It names the tables that still need you to choose a file. Your own files are only ever read.
 
+### Turn your data into slides
+
+Start from a dashboard, and every card becomes a chart, a table or a number on a slide. Or start from scratch and place what you want: text, charts, shapes and pictures go anywhere on the slide, in any color. Numbers follow your data, also inside a sentence, and each slide can have its own filter.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/slides-dark.png">
+  <img src="docs/images/slides-light.png" alt="The slide editor with a cover slide, and the slides made from a dashboard on the left">
+</picture>
+
+- **Send as PowerPoint or PDF.** In PowerPoint, text, shapes and tables stay editable, and most charts stay charts. Charts that PowerPoint doesn't have, such as flow and heatmap, are sent as shapes. Before it writes a file, Tilik reads your data again, so the numbers are the latest.
+- **Templates.** Six are included. Make your own with your colors, heading font and logo, and choose which kinds of slide it has, such as a cover, a chart, or four numbers. Slides follow their template when you change it.
+- **From PowerPoint.** Make a template from a PPTX or POTX file. Tilik takes over its colors, heading font, backgrounds, shapes, logo and slide layouts. It tells you when something could not be taken over.
+- **Present full screen,** with your notes kept out of view.
+
 ### And the rest
 
 - **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time. Goals for charts, numbers and gauges can be typed or taken from another peek.
@@ -124,7 +138,7 @@ Tilik remembers where a file came from. When the file changes, **Update from fil
 - **From one dashboard to another:** a click on a card can open another dashboard, with the clicked value and the current filters already filled in.
 - **Quick to open:** a dashboard shows its last results right away, then updates them. If the database can't be reached, the last results stay visible, marked with their age. Point at the status next to the title to see which cards are still updating or could not be updated.
 - **Automatic summaries:** one click turns a table into a dashboard.
-- **Version history:** look at earlier versions of a peek or dashboard, and go back to one. Tilik keeps up to 50 of each.
+- **Version history:** look at earlier versions of a peek, dashboard or slides, and go back to one. Tilik keeps up to 50 of each.
 - **Copy as image:** one click puts a chart, a table or a whole dashboard on the clipboard, ready to paste into a chat or a slide.
 - **Export:** results as Excel, CSV or JSON.
 - **Library:** folders, stars, search and a trash you can restore from.
@@ -153,9 +167,10 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **No login.** Anyone who can use your computer account can open Tilik.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.
 - **Copies are kept on this computer.** Tilik copies a peek only when you ask for it. The copy stays in `my-files.duckdb`, which is not encrypted, until you delete it, permanently delete the peek, or remove its data source.
+- **A sent file holds only what it shows.** A PowerPoint or PDF file carries the numbers on its slides, not the rows behind them. Pictures and fonts that you add to slides are copied into the data folder.
 - **Passwords are not encrypted.** Database passwords are saved as plain text in the data folder. Protect that folder like any other secret.
 
-Your peeks, dashboards and uploads are stored here. To make a backup, close Tilik and copy the folder.
+Your peeks, dashboards, slides and uploads are stored here. To make a backup, close Tilik and copy the folder.
 
 | System | Data folder |
 | --- | --- |
@@ -214,6 +229,7 @@ cargo test --manifest-path native/Cargo.toml
 | `src/` | The engine: web API (axum), import, export and storage |
 | `src/query/` | Turns peeks and formulas into SQL |
 | `src/drivers/` | PostgreSQL, MySQL, Oracle, SQLite and DuckDB connections |
+| `src/slides/` | Writes slides to PowerPoint and PDF, and reads PowerPoint templates |
 | `src/window/` | Opens the app window on Windows, macOS and Linux |
 | `native/` | The interface, in Rust with nsh |
 | `native/page/` | Turns the interface into a web page, for browsers and for the macOS and Linux windows |

@@ -59,6 +59,19 @@ pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, p
     }
 }
 
+/// Isi sebuah berkas dari mesin, apa adanya.
+pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
+    let headers = vec![("X-Tilik".into(), "1".into())];
+    let got = fetch(HttpRequest { method: "GET".into(), url: base() + &path, headers, body: HttpBody::Empty, follow_redirects: true, cache: HttpCache::Default }).await;
+    // Sama seperti `reach`: halamannya memberi tahu kalau mesinnya mati, dan kalau sudah kembali.
+    lost(got.is_err());
+    match got {
+        Ok(r) if r.ok() => Ok(r.body),
+        Ok(r) => Err(read::<serde_json::Value>(r.status(), &r.body).err().unwrap_or_else(|| Fail::new("The request failed.", r.status()))),
+        Err(e) => Err(Fail::new("Tilik's engine did not answer.", e)),
+    }
+}
+
 /// Batas kiriman di mesin. Browser tidak meneruskan penolakannya, jadi yang terlalu besar tidak usah dikirim.
 /// 4 KB disisakan untuk pembungkusnya.
 const MOST: usize = (300 << 20) - 4096;
@@ -70,6 +83,21 @@ pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
 }
 pub async fn choose_file() -> Result<Option<Handed>, String> {
     Ok(pick_files(FilePickRequest::new(false, 1).max_size(MOST as u64).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
+}
+pub async fn choose(name: &'static str, types: &'static [&'static str]) -> Result<Option<Handed>, String> {
+    Ok(pick_files(FilePickRequest::new(false, 1).max_size(PLAIN as u64).filter(FileFilter::new(name, types.iter().copied()))).await.into_iter().next())
+}
+/// Berkas yang dikirim apa adanya, seperti gambar, paling besar 50 MB.
+const PLAIN: usize = 50 << 20;
+pub fn file_name(file: &Handed) -> String {
+    file.name.to_string()
+}
+/// Kirim isi sebuah berkas apa adanya.
+pub async fn send_file<T: DeserializeOwned + Send + 'static>(path: String, file: Handed) -> Result<T, Fail> {
+    if file.status != PickedStatus::Read || file.data.bytes().len() > PLAIN {
+        return Err(Fail { message: "This file can't be opened, or it is larger than 50 MB.".into(), detail: None, code: 0 });
+    }
+    reach("POST", path, "application/octet-stream", file.data.bytes().to_vec(), None).await
 }
 pub async fn upload(file: Handed) -> Result<Plan, Fail> {
     if file.status != PickedStatus::Read || file.data.bytes().len() > MOST {

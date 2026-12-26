@@ -3,6 +3,8 @@
 mod api;
 mod app;
 mod copies;
+mod decks;
+mod fonts;
 mod desk;
 mod drivers;
 mod export;
@@ -14,6 +16,7 @@ mod origin;
 mod pick;
 mod query;
 mod sample;
+mod slides;
 mod starter;
 mod store;
 mod sync;

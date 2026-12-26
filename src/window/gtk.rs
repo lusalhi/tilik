@@ -36,6 +36,8 @@ api! {
         gtk_window_set_icon_from_file(Obj, *const c_char, *mut Obj) -> c_int;
         gtk_window_set_default_icon_name(*const c_char);
         gtk_window_maximize(Obj);
+        gtk_window_fullscreen(Obj);
+        gtk_window_unfullscreen(Obj);
         gtk_window_is_maximized(Obj) -> c_int;
         gtk_window_get_size(Obj, *mut c_int, *mut c_int);
         gtk_window_present_with_time(Obj, u32);
@@ -95,6 +97,8 @@ struct Ui {
     shape: Shape,
     system_dark: bool,
     shown: bool,
+    /// Memenuhi layar, jadi ukurannya tidak diingat.
+    full: bool,
     gone: bool,
 }
 
@@ -129,6 +133,24 @@ fn ask() {
         remote.closing();
         unsafe { run(view, c(CLOSING).as_ptr(), null_mut(), null_mut(), null_mut()) };
     }
+}
+
+/// Yang menentukan memenuhi layar atau tidak adalah pengelola jendelanya, jadi keadaannya dicatat dari sini.
+unsafe extern "C" fn on_state(_: Obj, event: Obj, _: *mut c_void) -> c_int {
+    /// GdkEventWindowState.
+    #[repr(C)]
+    struct State {
+        kind: c_int,
+        window: Obj,
+        sent: i8,
+        changed: c_uint,
+        now: c_uint,
+    }
+    const FULLSCREEN: c_uint = 1 << 4;
+    // SAFETY: sinyal ini selalu membawa peristiwa dengan susunan itu.
+    let on = unsafe { (*event.cast::<State>()).now } & FULLSCREEN != 0;
+    ui(|u| u.full = on);
+    0
 }
 
 unsafe extern "C" fn on_title(_: Obj, _: Obj, _: *mut c_void) {
@@ -222,6 +244,12 @@ fn handle(cmd: Cmd) {
                 u.shape.save(&u.plan.dir);
             });
         }
+        Cmd::Full(on) => {
+            // Dipanggil di luar `ui`, karena ubahan ukurannya bisa langsung memanggil balik ke sini.
+            if let Some((go, win)) = ui(|u| (if on { *u.api.gtk_window_fullscreen } else { *u.api.gtk_window_unfullscreen }, u.win)) {
+                unsafe { go(win) };
+            }
+        }
         Cmd::Dark(d) => {
             if let Some((set, gs, v)) = ui(|u| unsafe {
                 let mut v = Value::default();
@@ -244,7 +272,7 @@ fn handle(cmd: Cmd) {
                     u.shape.maximized = (u.api.gtk_window_is_maximized)(u.win) != 0;
                     (u.api.gtk_window_get_size)(u.win, &mut w, &mut h);
                 }
-                if !u.shape.maximized && w > 0 && h > 0 {
+                if !u.shape.maximized && !u.full && w > 0 && h > 0 {
                     (u.shape.width, u.shape.height) = (w as f64, h as f64);
                 }
                 u.shape.save(&u.plan.dir);
@@ -331,6 +359,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
         type Cb3e = unsafe extern "C" fn(Obj, c_int, *mut c_void);
         type Cb4i = unsafe extern "C" fn(Obj, Obj, c_int, *mut c_void) -> c_int;
         on(win, c"delete-event", std::mem::transmute::<Cb3i, Any>(on_delete));
+        on(win, c"window-state-event", std::mem::transmute::<Cb3i, Any>(on_state));
         on(view, c"notify::title", std::mem::transmute::<Cb3, Any>(on_title));
         on(view, c"load-changed", std::mem::transmute::<Cb3e, Any>(on_load));
         on(view, c"decide-policy", std::mem::transmute::<Cb4i, Any>(on_decide));
@@ -338,7 +367,7 @@ pub fn run(plan: Plan) -> Result<(), String> {
         on(view, c"web-process-terminated", std::mem::transmute::<Cb3e, Any>(on_crash));
 
         let (add, load, main, destroy, start) = (*api.g_idle_add_full, *api.webkit_web_view_load_uri, *api.gtk_main, *api.gtk_widget_destroy, c(&plan.start()));
-        UI.with(|u| *u.borrow_mut() = Some(Ui { api, plan, win, view, shape, system_dark, shown: false, gone: false }));
+        UI.with(|u| *u.borrow_mut() = Some(Ui { api, plan, win, view, shape, system_dark, shown: false, full: false, gone: false }));
         remote.link(Some(Box::new(move |cmd| {
             add(0, idle, Box::into_raw(Box::new(cmd)).cast(), null_mut());
         })));

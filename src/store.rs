@@ -1,6 +1,6 @@
 //! Penyimpanan milik Tilik sendiri: sambungan, metadata, pertanyaan, dan dashboard.
 use crate::drivers::ConnSpec;
-use crate::{copies, history, origin};
+use crate::{copies, decks, history, origin};
 use crate::query::sql::Dialect;
 use crate::query::{Ask, CardDef};
 use crate::types::{Fail, Field, Meta, OutCol, Res, Table, Ty};
@@ -143,17 +143,17 @@ pub struct Board {
     pub trashed_at: Option<String>,
 }
 
-pub const KINDS: [&str; 3] = ["card", "board", "folder"];
+pub const KINDS: [&str; 4] = ["card", "board", "deck", "folder"];
 
 fn kind_table(kind: &str) -> Res<&'static str> {
     KINDS.iter().find(|k| **k == kind).copied().ok_or_else(|| Fail::new("Unknown item type."))
 }
 
-fn js<T: serde::de::DeserializeOwned + Default>(s: Option<String>) -> T {
+pub fn js<T: serde::de::DeserializeOwned + Default>(s: Option<String>) -> T {
     s.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-fn clean(name: &str, what: &str) -> Res<String> {
+pub fn clean(name: &str, what: &str) -> Res<String> {
     let n = name.trim();
     if n.is_empty() {
         return Err(Fail::new(format!("The {what} name is empty.")));
@@ -196,7 +196,7 @@ fn card_row(r: &Row) -> rusqlite::Result<Option<Card>> {
 
 /// Nomor item yang terhapus bisa dipakai lagi, jadi bintang dan riwayatnya ikut dibuang.
 fn forget_gone(c: &Connection) -> Res<()> {
-    for kind in ["card", "board", "folder"] {
+    for kind in KINDS {
         for t in ["star", "recent", "version"] {
             c.execute(&format!("DELETE FROM {t} WHERE kind = '{kind}' AND item_id NOT IN (SELECT id FROM {kind})"), [])?;
         }
@@ -238,6 +238,8 @@ impl Store {
         conn.execute_batch(history::SCHEMA)?;
         conn.execute_batch(copies::SCHEMA)?;
         conn.execute_batch(origin::SCHEMA)?;
+        conn.execute_batch(decks::SCHEMA)?;
+        conn.execute_batch(crate::fonts::SCHEMA)?;
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.
@@ -648,13 +650,14 @@ impl Store {
         );
     }
 
-    /// Semua folder, dashboard, dan pertanyaan dalam satu daftar ringkas.
+    /// Semua folder, dashboard, presentasi, dan pertanyaan dalam satu daftar ringkas.
     pub fn library(&self) -> Res<Vec<Value>> {
         let c = self.conn();
         let mut st = c.prepare(
             "SELECT i.*, s.item_id IS NOT NULL AS starred, r.at AS seen_at, c.at AS copied_at FROM (
                SELECT 'folder' AS kind, id, name, NULL AS description, parent_id AS folder_id, NULL AS shape, NULL AS source_id, created_at AS updated_at, trashed_at FROM folder
                UNION ALL SELECT 'board', id, name, description, folder_id, NULL, NULL, updated_at, trashed_at FROM board
+               UNION ALL SELECT 'deck', id, name, description, folder_id, NULL, NULL, updated_at, trashed_at FROM deck
                UNION ALL SELECT 'card', id, name, description, folder_id, COALESCE(json_extract(viz, '$.type'), 'table'), source_id, updated_at, trashed_at FROM card
              ) i LEFT JOIN star s ON s.kind = i.kind AND s.item_id = i.id LEFT JOIN recent r ON r.kind = i.kind AND r.item_id = i.id
              LEFT JOIN copy c ON i.kind = 'card' AND c.card_id = i.id

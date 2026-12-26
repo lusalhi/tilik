@@ -293,7 +293,7 @@ mod tests {
 
     fn said(g: &Sketch) -> Vec<String> {
         g.ops.iter().filter_map(|o| match o {
-            Op::Text { s, .. } | Op::Word { s, .. } => Some(s.clone()),
+            Op::Text { s, .. } | Op::Word { s, .. } | Op::Tight { s, .. } => Some(s.clone()),
             _ => None,
         }).collect()
     }

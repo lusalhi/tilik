@@ -1,6 +1,7 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
 use crate::app::{Answer, App, Extra, Goal, Held};
 use crate::copies::{Copy, free_label};
+use crate::decks::{self, Deck, Template};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
 use crate::origin::{self, Asked, Done, Folder, Found, Mark, Origin};
@@ -56,6 +57,19 @@ async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
     if !mine.contains(&host) || !from_us || !marked {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Request refused because it didn't come from Tilik." }))).into_response();
     }
+    // Tidak semua jawaban memakai isi permintaannya. Kalau sambungannya ditutup sebelum isinya sampai, Windows bisa ikut
+    // membuang jawabannya. Jadi isi yang kecil selalu dibaca dulu sampai habis.
+    const SMALL: usize = 64 << 10;
+    let small = get(header::CONTENT_LENGTH).parse().is_ok_and(|n: usize| (1..=SMALL).contains(&n));
+    let req = if small {
+        let (head, body) = req.into_parts();
+        match axum::body::to_bytes(body, SMALL).await {
+            Ok(b) => Request::from_parts(head, Body::from(b)),
+            Err(e) => return Fail::with("The request stopped halfway.", e).into_response(),
+        }
+    } else {
+        req
+    };
     let mut r = next.run(req).await;
     let set = r.headers_mut();
     set.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
@@ -130,6 +144,16 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
         .route("/api/pick", post(pick_new))
         .route("/api/pick/{token}", post(pick_deep))
+        .route("/api/decks", post(deck_save))
+        .route("/api/decks/{id}", get(deck_one).put(deck_save_as))
+        .route("/api/templates", get(templates).post(template_save))
+        .route("/api/templates/{id}", put(template_save_as).delete(template_drop))
+        .route("/api/slides/save", post(slides_save).layer(DefaultBodyLimit::max(200 << 20)))
+        .route("/api/templates/read", post(template_read).layer(DefaultBodyLimit::max(50 << 20)))
+        .route("/api/pictures", get(pictures).post(picture_add).layer(DefaultBodyLimit::max(50 << 20)))
+        .route("/api/pictures/{id}", get(picture_one))
+        .route("/api/fonts", get(fonts).post(font_add).layer(DefaultBodyLimit::max(50 << 20)))
+        .route("/api/fonts/{id}", get(font_one))
         .route("/api/library", get(library))
         .route("/api/library/{kind}/{id}", put(library_edit).delete(library_drop))
         .route("/api/versions/{kind}/{id}", get(versions))
@@ -263,6 +287,10 @@ enum WindowIn {
     Zoom {
         step: Step,
     },
+    /// Penuhi layar selama presentasi.
+    Full {
+        on: bool,
+    },
     /// Buka halaman ini di browser.
     Browser,
 }
@@ -277,6 +305,9 @@ async fn window(State(a): Ax, headers: HeaderMap, Json(x): Json<WindowIn>) -> Ou
         WindowIn::Hold => w.answer(false),
         WindowIn::Zoom { step } => {
             w.send(Cmd::Zoom(step));
+        }
+        WindowIn::Full { on } => {
+            w.send(Cmd::Full(on));
         }
         WindowIn::Browser => {
             // Alamatnya sudah diperiksa di `guard`, jadi pasti Tilik sendiri.
@@ -693,6 +724,25 @@ async fn image_save(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out 
     }
     let path = desk::free_name(&desk::downloads()?, &format!("{}_{}.png", import::slug(&q.name), a.now().format("%Y-%m-%d")));
     tokio::task::block_in_place(|| std::fs::write(&path, &body))?;
+    Ok(Json(saved(&a, path)))
+}
+
+/// Presentasi jadi PowerPoint atau PDF di folder Downloads. Slidenya sudah disusun antarmuka dengan angka yang tampil saat itu.
+async fn slides_save(State(a): Ax, Json(ask): Json<crate::slides::Ask>) -> Out {
+    let dir = desk::downloads()?;
+    let path = tokio::task::block_in_place(|| {
+        let (end, data) = crate::slides::file(&a.store, &ask)?;
+        let file = format!("{}_{}.{end}", import::slug(&ask.name), a.now().format("%Y-%m-%d"));
+        // Baru diberi namanya setelah utuh, supaya yang gagal di tengah jalan tidak meninggalkan berkas rusak.
+        let part = dir.join(format!(".{file}.{}.part", std::process::id()));
+        let done = std::fs::write(&part, &data).and_then(|_| {
+            let path = desk::free_name(&dir, &file);
+            std::fs::rename(&part, &path).map(|_| path)
+        });
+        Ok::<_, Fail>(done.inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })?)
+    })?;
     Ok(Json(saved(&a, path)))
 }
 
@@ -1131,6 +1181,8 @@ async fn library_drop(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Ou
     // Hasilnya tidak mencatat milik pertanyaan mana, jadi semuanya dibuang. Dashboard berikutnya mengisinya lagi.
     a.forget_results(None).await;
     a.tidy_copies().await;
+    a.store.tidy_pictures()?;
+    a.store.tidy_fonts()?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1183,6 +1235,7 @@ async fn card_one(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.store.touch("card", id);
     let mut v = json!(c);
     v["boards"] = json!(a.store.boards_with(id)?);
+    v["decks"] = json!(a.store.decks_with(id)?);
     v["from"] = source_of(&a, &c.ask);
     v["copy"] = a.store.copy(id)?.map_or(Value::Null, |c| a.copy_view(&c));
     Ok(Json(v))
@@ -1232,14 +1285,95 @@ async fn card_save_as(State(a): Ax, Path(id): Path<i64>, Json(mut c): Json<Card>
     Ok(Json(json!({ "id": id })))
 }
 
+fn card_view(c: &Card) -> Value {
+    json!({ "id": c.id, "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz, "cols": c.cols, "trashed": c.trashed_at.is_some() })
+}
+
 /// Lengkapi kotak dashboard dengan isi pertanyaannya yang sekarang.
 fn fill_tiles(a: &App, v: &mut Value) -> Res<()> {
     for t in v["tiles"].as_array_mut().into_iter().flatten() {
         let Some(c) = t["card_id"].as_i64() else { continue };
         let c = a.store.card(c)?;
-        t["card"] = json!({ "id": c.id, "name": c.name, "description": c.description, "ask": c.ask, "viz": c.viz, "cols": c.cols, "trashed": c.trashed_at.is_some() });
+        t["card"] = card_view(&c);
     }
     Ok(())
+}
+
+// Presentasi
+
+/// Pertanyaan yang disebut di sebuah isi. Yang sudah dihapus permanen tidak ikut, dan slide memberi tahu bahwa isinya hilang.
+fn cards_of(a: &App, body: &Value) -> Value {
+    let mut ids = std::collections::BTreeSet::new();
+    decks::named(body, "card", &mut ids);
+    ids.into_iter().filter_map(|id| a.store.card(id).ok()).map(|c| card_view(&c)).collect()
+}
+
+async fn deck_one(State(a): Ax, Path(id): Path<i64>) -> Out {
+    let d = a.store.deck(id)?;
+    a.store.touch("deck", id);
+    let mut v = json!(d);
+    v["cards"] = cards_of(&a, &d.body);
+    Ok(Json(v))
+}
+fn put_deck(a: &App, id: i64, mut d: Deck) -> Out {
+    d.id = id;
+    let id = a.store.save_deck(&d)?;
+    a.store.touch("deck", id);
+    Ok(Json(json!({ "id": id })))
+}
+async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
+    put_deck(&a, 0, d)
+}
+async fn deck_save_as(State(a): Ax, Path(id): Path<i64>, Json(d): Json<Deck>) -> Out {
+    put_deck(&a, id, d)
+}
+
+async fn templates(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.templates()?)))
+}
+async fn template_save(State(a): Ax, Json(x): Json<Template>) -> Out {
+    Ok(Json(json!({ "id": a.store.save_template(&Template { id: 0, ..x })? })))
+}
+async fn template_save_as(State(a): Ax, Path(id): Path<i64>, Json(x): Json<Template>) -> Out {
+    Ok(Json(json!({ "id": a.store.save_template(&Template { id, ..x })? })))
+}
+async fn template_drop(State(a): Ax, Path(id): Path<i64>) -> Out {
+    a.store.drop_template(id)?;
+    a.store.tidy_pictures()?;
+    a.store.tidy_fonts()?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Template baru dari berkas PowerPoint.
+async fn template_read(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    Ok(Json(tokio::task::block_in_place(|| crate::slides::theirs::template(&a.store, &q.name, &body))?))
+}
+
+async fn pictures(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.pictures()?)))
+}
+async fn picture_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    let p = tokio::task::block_in_place(|| decks::picture(&q.name, &body))?;
+    Ok(Json(a.store.save_picture(&p)?))
+}
+/// Isi sebuah gambar tidak pernah berubah, jadi browser boleh menyimpannya.
+async fn picture_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
+    let p = a.store.load_picture(id)?;
+    Ok(([(header::CONTENT_TYPE, p.mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], p.data).into_response())
+}
+
+async fn fonts(State(a): Ax) -> Out {
+    Ok(Json(json!(a.store.fonts()?)))
+}
+async fn font_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    let f = tokio::task::block_in_place(|| crate::fonts::typeface(&q.name, &body))?;
+    Ok(Json(a.store.save_font(&f)?))
+}
+/// Huruf untuk dipasang di layar, dengan namanya di layar.
+async fn font_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
+    let f = a.store.load_font(id)?;
+    let data = crate::fonts::renamed(&f.data, &crate::fonts::family(id)).ok_or_else(|| Fail::not_found("The font"))?;
+    Ok(([(header::CONTENT_TYPE, "font/ttf"), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], data).into_response())
 }
 
 async fn board_one(State(a): Ax, Path(id): Path<i64>) -> Out {
@@ -1256,6 +1390,9 @@ async fn versions(State(a): Ax, Path((kind, id)): Path<(String, i64)>) -> Out {
 async fn version_one(State(a): Ax, Path((kind, id, version)): Path<(String, i64, i64)>) -> Out {
     let mut v = a.store.version(&kind, id, version)?;
     fill_tiles(&a, &mut v)?;
+    if kind == "deck" {
+        v["cards"] = cards_of(&a, &v["body"]);
+    }
     Ok(Json(v))
 }
 
@@ -1287,4 +1424,29 @@ async fn board_save(State(a): Ax, Json(b): Json<Value>) -> Out {
 }
 async fn board_save_as(State(a): Ax, Path(id): Path<i64>, Json(b): Json<Value>) -> Out {
     put_board(&a, id, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn answers_wait_for_the_whole_request() {
+        let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = door.local_addr().unwrap().port();
+        // Seperti /api/quit, yang tidak melihat isi permintaannya.
+        let all = Router::new().route("/", post(|| async { "bye" })).route("/say", post(|b: Bytes| async { b })).layer(from_fn_with_state(port, guard));
+        tokio::spawn(async move { axum::serve(door, all).await });
+        for (path, said) in [("/", "bye"), ("/say", "{}")] {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(format!("POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut got = Vec::new();
+            assert!(tokio::time::timeout(Duration::from_millis(150), s.read_to_end(&mut got)).await.is_err(), "{path} answered too early");
+            s.write_all(b"{}").await.unwrap();
+            s.read_to_end(&mut got).await.unwrap();
+            let got = String::from_utf8(got).unwrap();
+            assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(said), "{got}");
+        }
+    }
 }
