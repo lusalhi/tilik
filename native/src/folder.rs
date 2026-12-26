@@ -51,6 +51,11 @@ fn path(lib: &[Item], id: Option<i64>) -> Vec<Item> {
     out.reverse();
     out
 }
+/// Letak satu isi koleksi, misalnya "Finance / Taxes".
+fn place(lib: &[Item], x: &Item) -> String {
+    let ups = path(lib, x.folder_id);
+    if ups.is_empty() { "Library".into() } else { ups.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(" / ") }
+}
 /// Semua folder sebagai pilihan bertingkat. Folder tidak bisa dipindah ke dalam dirinya sendiri.
 pub fn places(lib: &[Item], skip: Option<i64>) -> Vec<(Option<i64>, String)> {
     fn walk(lib: &[Item], up: Option<i64>, skip: Option<i64>, deep: usize, out: &mut Vec<(Option<i64>, String)>) {
@@ -183,8 +188,16 @@ pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
     }
     out
 }
+/// Ikon di atas warna jenisnya, supaya dashboard, slide, dan folder terbaca sekilas di antara peek.
 fn badge(x: &Item) -> View {
-    row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(NOOK).text_color(INK2).child(icon(sign(x), 17.0))
+    let (ink, back) = match x.kind.as_str() {
+        "folder" => (WARN, WARN_WASH),
+        "board" => (LINK, NOTE_WASH),
+        "deck" => (SPOT, fade(SPOT, 0.15, 0.2)),
+        // Sedikit lebih gelap dari latar barisnya, supaya kotaknya tidak hilang saat barisnya ditunjuk.
+        _ => (INK2, AdaptiveColor::new(WASH.light, NOOK.dark)),
+    };
+    row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(back).text_color(ink).child(icon(sign(x), 17.0))
 }
 /// Daftar berbingkai. Garis pemisahnya milik baris di bawahnya.
 pub fn list(rows: Vec<View>) -> View {
@@ -193,6 +206,83 @@ pub fn list(rows: Vec<View>) -> View {
         let (top, end) = (if i == 0 { 11.0 } else { 0.0 }, if i + 1 == n { 11.0 } else { 0.0 });
         r.min_h(p(if i == 0 { 50.0 } else { 51.0 })).pl(p(16.0)).pr(p(12.0)).gap(p(10.0)).rounded_t(p(top)).rounded_b(p(end)).when(i > 0, |r| r.border_t(p(1.0)).border_t_color(LINE2)).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55)))
     }))
+}
+
+const GAP: f64 = 10.0;
+/// Selebar ini ke atas, daftarnya memakai kolom. Di bawahnya, jenis dan waktunya pindah ke bawah nama.
+/// Hasil pencarian butuh tempat lebih, karena juga menyebut letaknya.
+const WIDE: f64 = 680.0;
+const WIDE_FOUND: f64 = 860.0;
+/// Baris yang sedang ditunjuk: jenis dan nomornya.
+type Hot = Signal<Option<(String, i64)>>;
+/// Lebar kolom di sebelah kanan nama: letak, jenis, waktu, lalu kedua tombolnya.
+const PLACE: f64 = 190.0;
+const KIND: f64 = 92.0;
+const TIME: f64 = 108.0;
+const TOOL: f64 = 30.0;
+
+fn head_of(t: &'static str) -> Text {
+    say(t, 600, 12.5, 18.75).text_color(INK2)
+}
+/// Nama kolom di atas daftarnya. found: hasil pencarian, yang juga menyebut letaknya.
+fn heads(found: bool) -> View {
+    row().pl(p(17.0)).pr(p(13.0)).gap(p(12.0)).child(head_of("Name").flex_1())
+        .when(found, |v| v.child(head_of("Folder").w(p(PLACE)))).child(head_of("Kind").w(p(KIND))).child(head_of("Updated").w(p(TIME)))
+        .child(view().w(p(TOOL * 2.0)))
+}
+/// Bintang di ujung baris. Yang belum berbintang baru terlihat saat barisnya ditunjuk, atau saat tombolnya dipilih dengan Tab.
+fn star(sh: Shell, x: &Item, hot: Hot) -> View {
+    let (on, me, mine) = (x.starred, x.clone(), Some((x.kind.clone(), x.id)));
+    let mark = if on { icon_full("star", 15.0).text_color(KUNYIT) } else { icon("star", 15.0) };
+    let seen = computed(move || on || hot.with(|h| *h == mine));
+    view().flex_none().soft().opacity(move || if seen.get() { 1.0f32 } else { 0.0 }).pointer_events(move || if seen.get() { PointerEvents::Auto } else { PointerEvents::None }).focus_within(|s| s.opacity(1.0))
+        .child(tool(if on { "Remove star" } else { "Star" }, TOOL, mark).on_press(move || sh.tag(&me, json!({ "starred": !on }), || ())))
+}
+fn more(sh: Shell, x: &Item) -> View {
+    let x = x.clone();
+    tool("More", TOOL, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, TOOL, TOOL, true, sh.acts(&x, || ())))
+}
+/// Bagian yang membuka isinya. Namanya menyala selama ditunjuk. room: tempat untuk namanya, dan yang tidak muat bisa dibaca utuh di keterangannya.
+fn door(sh: Shell, x: &Item, over: Signal<bool>, room: f64) -> View {
+    let go = x.clone();
+    row().flex_1().min_w(p(0.0)).gap(p(12.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(x.name.clone())
+        .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.open(&go))
+        .when(crate::look::wide(&x.name, 650, 14.0) > room, |v| v.tooltip(hint(&x.name)))
+}
+/// Satu folder, sebagai kotak. Lebarnya dibagi rata, paling sempit 230.
+fn tile(sh: Shell, x: Item, note: String) -> View {
+    let over = signal(false);
+    let each = || {
+        let w = broad();
+        let cols = ((w + GAP) / (230.0 + GAP)).floor().max(1.0);
+        ((w - GAP * (cols - 1.0)) / cols * 10.0).floor() / 10.0
+    };
+    let room = untracked(&each) - if x.starred { 124.0 } else { 105.0 };
+    row().w(move || p(each())).pl(p(13.0)).pr(p(8.0)).gap(p(6.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55)))
+        .child(door(sh, &x, over, room).py(p(11.0)).child(badge(&x))
+            .child(view().flex_1().min_w(p(0.0))
+                .child(row().gap(p(6.0)).child(say(x.name.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).truncate().flex_shrink(1.0)).when(x.starred, |v| v.child(icon_full("star", 13.0).text_color(KUNYIT))))
+                .child(say(note, 450, 12.5, 18.75).text_color(INK2).truncate())))
+        .child(more(sh, &x))
+}
+/// Satu dashboard, presentasi, atau peek di daftarnya. at: letaknya, untuk hasil pencarian.
+fn entry(sh: Shell, x: Item, at: Option<String>, wide: bool, hot: Hot) -> View {
+    let (over, mine) = (signal(false), Some((x.kind.clone(), x.id)));
+    let still = mine.clone();
+    let age = ago(x.updated_at.as_deref().unwrap_or_default());
+    let about = x.description.clone().filter(|d| !d.is_empty());
+    let told = if wide { about } else { Some([Some(kind(&x).to_string()), at.clone(), Some(age.clone()), about].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")) };
+    let room = untracked(broad) - 148.0 - if wide { KIND + TIME + 24.0 + if at.is_some() { PLACE + 12.0 } else { 0.0 } } else { 0.0 };
+    let cell = |t: String, w: f64| say(t, 450, 13.0, 19.5).text_color(INK2).truncate().w(p(w)).flex_none();
+    row().on_mouse_enter(move |_: &MouseEvent| hot.set(mine.clone()))
+        .on_mouse_leave(move |_: &MouseEvent| if hot.with_untracked(|h| *h == still) {
+            hot.set(None);
+        })
+        .child(door(sh, &x, over, room).py(p(8.0)).child(badge(&x))
+            .child(view().flex_1().min_w(p(0.0)).child(say(x.name.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).truncate())
+                .when_some(told, |v, t| v.child(say(t, 450, 12.5, 18.75).text_color(INK2).truncate())))
+            .when(wide, |v| v.when_some(at, |v, at| v.child(cell(at, PLACE))).child(cell(kind(&x).into(), KIND)).child(cell(age, TIME))))
+        .child(row().gap(p(2.0)).flex_none().child(star(sh, &x, hot)).child(more(sh, &x)))
 }
 
 pub fn folder(sh: Shell, id: Option<i64>) -> View {
@@ -217,36 +307,47 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
         let note = if id.is_none() { "All saved peeks, dashboards, and slides." } else { "" };
         Some(view().when(id.is_some(), |v| v.child(crumbs(sh, std::iter::once(("Library".to_string(), Page::Folder(None))).chain(ups[..ups.len().saturating_sub(1)].iter().map(|f| (f.name.clone(), Page::Folder(Some(f.id))))).collect()))).child(title(me.as_ref().map_or("Library", |x| &x.name), note, tools)))
     });
-    let find = row().h(p(40.0)).px(p(13.0)).gap(p(9.0)).mb(p(12.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3)
-        .child(icon("search", 16.0)).child(line(q, "Search the whole library", false));
-    let rows = dynamic(move || {
+    // Koleksi yang masih kosong tidak perlu kotak cari.
+    let some = computed(move || sh.library.with(|l| l.as_ref().is_none_or(|l| l.iter().any(|x| x.trashed_at.is_none()))));
+    let find = when(move || some.get(), move || row().h(p(40.0)).pl(p(13.0)).pr(p(7.0)).gap(p(9.0)).mb(p(20.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).soft().hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS)).bg(CARD).text_color(INK3)
+        .child(icon("search", 16.0)).child(bound(q, "Search the whole library", false))
+        .child(when(move || q.with(|q| !q.is_empty()), move || tool("Clear search", 26.0, icon("x", 14.0)).on_press(move || q.set(String::new())))));
+    // Diingat di luar daftarnya, karena daftarnya dibuat ulang setiap kali ada yang diberi bintang.
+    let hot: Hot = signal(None);
+    let wide = computed(move || broad() >= if q.with(|q| q.trim().is_empty()) { WIDE } else { WIDE_FOUND });
+    let body = dynamic(move || {
         let Some(lib) = sh.library.get() else { return loading() };
-        let look = q.with(|q| !q.trim().is_empty());
-        let all = q.with(|q| within(&lib, id, q));
-        if all.is_empty() {
-            return match look {
-                true => empty("search", "No matches", ""),
-                false => empty("folder", "Nothing here yet", "Peeks, dashboards, and slides you save here will appear in this list.").child(button(Kind::Main, "", "Take a peek").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
+        let look = q.with(|q| q.trim().to_string());
+        let (dirs, rest): (Vec<Item>, Vec<Item>) = within(&lib, id, &look).into_iter().partition(|x| x.kind == "folder");
+        if dirs.is_empty() && rest.is_empty() {
+            return match (look.is_empty(), id) {
+                (false, _) => empty("search", "No matches", &format!("Nothing in your library matches \"{}\".", clip(&look, 260.0, 450, 14.0))).child(button(Kind::Soft, "", "Clear search").mt(p(9.0)).on_press(move || q.set(String::new()))),
+                (_, Some(_)) => empty("folder", "This folder is empty", "Choose this folder when you save something, or use Move in the menu of an item."),
+                _ => empty("folder", "Nothing here yet", "Peeks, dashboards, and slides you save here will appear in this list.").child(button(Kind::Main, "", "Take a peek").mt(p(9.0)).on_press(move || sh.go(Page::query(Value::Null, Value::Null)))),
             };
         }
-        list(all.into_iter().map(|x| {
-            let over = signal(false);
-            let side = if x.kind == "folder" { count(lib.iter().filter(|y| y.trashed_at.is_none() && y.folder_id == Some(x.id)).count() as i64, "item") } else { ago(x.updated_at.as_deref().unwrap_or_default()) };
-            let (go, menu) = (x.clone(), x.clone());
-            row()
-                .child(row().flex_1().min_w(p(0.0)).gap(p(12.0)).py(p(8.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(x.name.clone())
-                    .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.open(&go))
-                    .child(badge(&x))
-                    .child(view().flex_1().min_w(p(0.0)).child(say(x.name.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).truncate())
-                        .when_some(x.description.clone().filter(|d| !d.is_empty()), |v, d| v.child(say(d, 450, 12.5, 18.75).text_color(INK2).truncate()))))
-                .when(x.starred, |v| v.child(icon_full("star", 14.0).text_color(KUNYIT)))
-                .child(say(side, 450, 13.0, 19.5).text_color(INK2).whitespace_nowrap().flex_none())
-                .child(tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, sh.acts(&menu, || ()))))
-        }).collect())
+        let (wide, found) = (wide.get(), !look.is_empty());
+        let (some_dirs, some_rest) = (!dirs.is_empty(), !rest.is_empty());
+        let dirs = dirs.into_iter().map(|x| {
+            let note = if found { place(&lib, &x) } else {
+                match lib.iter().filter(|y| y.trashed_at.is_none() && y.folder_id == Some(x.id)).count() {
+                    0 => "Empty".into(),
+                    n => count(n as i64, "item"),
+                }
+            };
+            tile(sh, x, note)
+        }).collect::<Vec<_>>();
+        let rest = rest.into_iter().map(|x| {
+            let at = found.then(|| place(&lib, &x));
+            entry(sh, x, at, wide, hot)
+        }).collect::<Vec<_>>();
+        view().gap(p(24.0))
+            .when(some_dirs, |v| v.child(view().gap(p(8.0)).child(head_of("Folders")).child(view().flex_row().flex_wrap().gap(p(GAP)).children(dirs))))
+            .when(some_rest, |v| v.child(view().gap(p(8.0)).when(wide, |v| v.child(heads(found))).when(!wide && some_dirs, |v| v.child(head_of("Items"))).child(list(rest))))
     });
     let lost = move || id.is_some() && sh.library.with(|l| l.as_ref().is_some_and(|l| path(l, id).last().is_none_or(|f| f.trashed_at.is_some())));
     view().flex_1().child(dynamic(move || lost().then(|| empty("folder", "This folder doesn't exist", "").child(button(Kind::Soft, "", "Open Library").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))))))
-        .child(scroll().flex_1().child(sheet().child(head).child(find).child(rows)))
+        .child(scroll().flex_1().child(sheet().child(head).child(find).child(body)))
 }
 
 pub fn trash(sh: Shell) -> View {
@@ -313,5 +414,12 @@ mod tests {
         assert_eq!(places(&lib, Some(1)), [(None, "Library (top level)".to_string()), (Some(3), "\u{2003}C".to_string())]);
         assert_eq!(path(&lib, Some(2)).iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
         assert!(path(&lib, None).is_empty());
+    }
+
+    #[test]
+    fn a_search_result_tells_where_it_is() {
+        let lib = [it("folder", 1, "Finance", None), it("folder", 2, "Taxes", Some(1))];
+        assert_eq!(place(&lib, &it("card", 1, "A", Some(2))), "Finance / Taxes");
+        assert_eq!(place(&lib, &it("card", 2, "B", None)), "Library");
     }
 }
