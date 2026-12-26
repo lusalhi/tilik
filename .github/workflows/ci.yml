@@ -144,12 +144,12 @@ jobs:
           name: Page
           path: native/page/dist
 
-      - name: Install Rust and MinGW
+      - name: Install Rust, MinGW and NSIS
         run: |
           rustup toolchain install "$RUST" --profile minimal --target x86_64-pc-windows-gnu
           rustup default "$RUST"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix nsis
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -158,12 +158,22 @@ jobs:
       - name: Build the package
         run: HALAMAN=siap bash tools/kemas/bangun.sh windows
 
+      - name: Make a newer version for the update test
+        run: python3 tools/uji/perbarui.py --siapkan target/kemas-windows/x86_64-pc-windows-gnu/release/tilik.exe uji
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: Windows
-          path: dist/*-Windows.zip
+          path: dist/*-Windows-Setup.exe
           if-no-files-found: error
           retention-days: 14
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: Update test for Windows
+          path: uji
+          if-no-files-found: error
+          retention-days: 1
 
   package-on-windows:
     name: Windows package on Windows
@@ -182,29 +192,40 @@ jobs:
         with:
           name: Windows
 
-      - name: Extract it
-        run: python3 -m zipfile -e *-Windows.zip paket
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Update test for Windows
+          path: uji
+
+      - name: Install it
+        run: python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe --foto pasang.png
 
       - name: Start Tilik and use it
-        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe
+        run: python3 tools/uji/nyala.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
 
       - name: Open Tilik's window
-        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --foto jendela.png
+        run: python3 tools/uji/nyala.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --foto jendela.png
 
       - name: Update it to a newer version, and back when it is broken
         if: ${{ !cancelled() }}
-        run: python3 tools/uji/perbarui.py paket/Tilik/Tilik.exe
+        run: python3 tools/uji/perbarui.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" uji
 
       # Memorinya juga dicatat saat grafiknya tampil, bukan hanya di halaman depan.
       - name: Open a dashboard, copy it as an image and zoom in
         if: ${{ !cancelled() }}
-        run: python3 tools/uji/nyala.py paket/Tilik/Tilik.exe --jendela --papan --foto dashboard.png --salin salinan.png
+        run: python3 tools/uji/nyala.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --papan --foto dashboard.png --salin salinan.png
+
+      - name: Remove it
+        if: ${{ !cancelled() }}
+        run: python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe --hapus --foto hapus.png
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
         with:
           name: Window on Windows
           path: |
+            pasang*.png
+            hapus*.png
             jendela.png
             dashboard*.png
             salinan.png

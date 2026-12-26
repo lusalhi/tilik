@@ -92,11 +92,11 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal --target "${{ matrix.targets }}"
           rustup default "$RUST"
 
-      - name: Install MinGW
+      - name: Install MinGW and NSIS
         if: matrix.os == 'windows'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix nsis
 
       - name: Install Zig
         if: matrix.os != 'windows'
@@ -123,6 +123,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Make a newer version for the update test
+        if: matrix.os == 'windows'
+        run: python3 tools/uji/perbarui.py --siapkan target/kemas-windows/x86_64-pc-windows-gnu/release/tilik.exe uji
+
+      # Namanya tidak boleh diawali "Package", supaya tidak ikut diterbitkan.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: matrix.os == 'windows'
+        with:
+          name: Update test for Windows
+          path: uji
+          if-no-files-found: error
+          retention-days: 1
+
   # Yang dicoba berkas yang nanti diunduh orang. Paket Mac tidak dicoba, karena mesin macOS di GitHub sering tidak tersedia.
   try:
     name: Try the ${{ matrix.name }} package
@@ -132,8 +145,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: Windows, on: windows-latest, open: "python3 -m zipfile -e *-Windows.zip paket", exe: Tilik.exe }
-          - { name: Linux, on: ubuntu-latest, open: "mkdir paket && tar xzf *-Linux.tar.gz -C paket", exe: tilik }
+          - { name: Windows, on: windows-latest, open: "python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe", exe: "$LOCALAPPDATA/Programs/Tilik/Tilik.exe", newer: uji }
+          - { name: Linux, on: ubuntu-latest, open: "mkdir paket && tar xzf *-Linux.tar.gz -C paket", exe: paket/Tilik/tilik }
     defaults:
       run:
         shell: bash
@@ -146,14 +159,24 @@ jobs:
         with:
           name: Package ${{ matrix.name }}
 
-      - name: Extract it
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: matrix.newer
+        with:
+          name: Update test for Windows
+          path: ${{ matrix.newer }}
+
+      - name: Install or extract it
         run: ${{ matrix.open }}
 
       - name: Start Tilik and use it
-        run: python3 tools/uji/nyala.py paket/Tilik/${{ matrix.exe }}
+        run: python3 tools/uji/nyala.py "${{ matrix.exe }}"
 
       - name: Update it to a newer version, and back when it is broken
-        run: python3 tools/uji/perbarui.py paket/Tilik/${{ matrix.exe }}
+        run: python3 tools/uji/perbarui.py "${{ matrix.exe }}" ${{ matrix.newer }}
+
+      - name: Remove it
+        if: matrix.name == 'Windows'
+        run: python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe --hapus
 
   # Hanya pekerjaan ini yang boleh menulis ke repo.
   publish:

@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 pub const NOW: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "lusalhi/tilik";
 /// Ujung nama paket untuk sistem ini, sama dengan yang dibuat tools/kemas/kemas.py.
-const PACK: &str = if cfg!(windows) { "-Windows.zip" } else if cfg!(target_os = "macos") { "-Mac.zip" } else { "-Linux.tar.gz" };
+const PACK: &str = if cfg!(windows) { "-Windows-Setup.exe" } else if cfg!(target_os = "macos") { "-Mac.zip" } else { "-Linux.tar.gz" };
 /// Di macOS, dan di jenis komputer yang tidak punya paket, Tilik hanya memberi tahu.
 const ABLE: bool = cfg!(all(any(windows, target_os = "linux"), target_arch = "x86_64"));
 /// Versi pengembangan tidak mengganti dirinya sendiri tanpa diminta.
@@ -145,7 +145,7 @@ fn clear(dir: &Path, but: Option<&Path>) {
     for f in fs::read_dir(room(dir)).into_iter().flatten().flatten() {
         let name = f.file_name();
         if (name == "part" || name.to_string_lossy().starts_with("tilik-")) && Some(f.path().as_path()) != but {
-            let _ = fs::remove_file(f.path());
+            let _ = if f.path().is_dir() { fs::remove_dir_all(f.path()) } else { fs::remove_file(f.path()) };
         }
     }
 }
@@ -178,13 +178,26 @@ fn copy(from: &mut dyn Read, to: &Path, size: u64, tell: &dyn Fn(u64)) -> Res<St
     Ok(sum.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Ambil programnya saja dari dalam paket.
+/// Ambil programnya saja dari dalam paket. Paketnya installer, dan dengan /STAGE ia hanya mengeluarkan programnya ke folder
+/// yang disebut, tanpa memasang apa pun. Lihat tools/kemas/windows/pasang.nsi.
 #[cfg(windows)]
 fn unpack(pack: &Path, to: &Path) -> anyhow::Result<()> {
-    let mut z = zip::ZipArchive::new(File::open(pack)?)?;
-    let mut f = z.by_name("Tilik/Tilik.exe")?;
-    std::io::copy(&mut Read::by_ref(&mut f).take(MOST), &mut File::create(to)?)?;
-    Ok(())
+    use std::os::windows::process::CommandExt;
+    let (setup, out) = (to.with_file_name("tilik-setup.exe"), to.with_file_name("tilik-files"));
+    let _ = fs::remove_dir_all(&out);
+    stubborn(|| fs::rename(pack, &setup))?;
+    let made = (|| {
+        // Foldernya harus disebut paling akhir dan tanpa tanda kutip, walaupun ada spasinya.
+        let mut at = OsString::from("/D=");
+        at.push(&out);
+        let mut c = hidden(Command::new(&setup).args(["/S", "/STAGE"]).raw_arg(at)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let code = ended(&mut c, Duration::from_secs(600))?;
+        anyhow::ensure!(code.success(), "it stopped with {code}");
+        Ok(stubborn(|| fs::rename(out.join("Tilik.exe"), to))?)
+    })();
+    let _ = stubborn(|| fs::remove_file(&setup));
+    let _ = fs::remove_dir_all(&out);
+    made
 }
 #[cfg(target_os = "linux")]
 fn unpack(pack: &Path, to: &Path) -> anyhow::Result<()> {
@@ -208,17 +221,25 @@ fn hidden(c: &mut Command) -> &mut Command {
     std::os::windows::process::CommandExt::creation_flags(c, 0x0800_0000);
     c
 }
-/// Jalankan programnya sebentar. Yang rusak, atau yang bukan untuk komputer ini, ketahuan di sini.
-fn proven(exe: &Path, v: Version) -> anyhow::Result<()> {
-    let mut c = hidden(Command::new(exe).arg("--version")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let end = Instant::now() + Duration::from_secs(60);
-    while c.try_wait()?.is_none() {
+/// Tunggu sampai selesai. Yang macet dihentikan.
+fn ended(c: &mut Child, limit: Duration) -> anyhow::Result<ExitStatus> {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(code) = c.try_wait()? {
+            return Ok(code);
+        }
         if Instant::now() > end {
             let _ = c.kill();
+            let _ = c.wait();
             anyhow::bail!("it did not answer");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+/// Jalankan programnya sebentar. Yang rusak, atau yang bukan untuk komputer ini, ketahuan di sini.
+fn proven(exe: &Path, v: Version) -> anyhow::Result<()> {
+    let mut c = hidden(Command::new(exe).arg("--version")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    ended(&mut c, Duration::from_secs(60))?;
     let mut said = String::new();
     c.stdout.take().map(|o| o.take(1000).read_to_string(&mut said)).transpose()?;
     anyhow::ensure!(said.trim() == format!("tilik {}", text(v)), "it says it is \"{}\"", said.trim());
@@ -257,9 +278,10 @@ fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64
                 copy(&mut f, &part, size, tell)?;
             }
         }
-        unpack(&part, &raw).map_err(|e| Fail::with("The update package is damaged or not complete yet.", e))?;
         // Dilihat sebelum dan sesudah dicoba, supaya yang sudah tidak dipilih tidak dijalankan dan tidak disimpan.
         let still = || if wanted() { Ok(()) } else { Err(Fail::new("The update settings changed.")) };
+        still()?;
+        unpack(&part, &raw).map_err(|e| Fail::with("The update package is damaged or not complete yet.", e))?;
         still()?;
         proven(&raw, v).map_err(|e| Fail::with("The new version can't run on this computer, so it was not used.", e))?;
         still()?;
@@ -523,8 +545,29 @@ pub fn install(dir: &Path, held: File, lock: impl Fn() -> Option<File>) -> Resul
     Ok(held)
 }
 
+/// Daftar aplikasi Windows ikut menyebut versi yang sekarang, kalau Tilik yang ini dipasang dengan installernya.
+#[cfg(windows)]
+fn listed() {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik");
+    let read = |name: &str| {
+        let (mut buf, mut size, name) = (vec![0u16; 32 << 10], 64u32 << 10, wide(name));
+        let code = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+        // Panjangnya dalam byte, dan nol di ujungnya ikut dihitung.
+        (code == 0).then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
+    };
+    let home = exe().ok().and_then(|x| x.parent()).map(|x| x.to_string_lossy().to_lowercase());
+    if home.is_some() && read("InstallLocation").map(|x| x.to_lowercase()) == home && read("DisplayVersion").as_deref() != Some(NOW) {
+        let (name, now) = (wide("DisplayVersion"), wide(NOW));
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, now.as_ptr().cast(), now.len() as u32 * 2) };
+    }
+}
+
 /// Buang sisa pembaruan setelah versi yang baru menyala. Yang lama mungkin masih berhenti, jadi ditunggu.
 pub fn tidy(dir: &Path) {
+    #[cfg(windows)]
+    listed();
     if staged(dir).is_none() {
         clear(dir, None);
     }

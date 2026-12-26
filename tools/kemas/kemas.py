@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Bungkus hasil kompilasi jadi arsip siap unduh di folder dist/.
+"""Bungkus hasil kompilasi jadi berkas siap unduh di folder dist/: installer untuk Windows, arsip untuk Linux dan macOS.
 
 Pakai: kemas.py [--windows tilik.exe] [--linux tilik] [--macos Tilik.app]
+
+Installer Windows butuh makensis dari NSIS.
 """
-import argparse, os, re, shutil, stat, tarfile, tempfile, zipfile
+import argparse, os, re, shutil, stat, subprocess, tarfile, tempfile, zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 SINI = os.path.join(ROOT, "tools/kemas")
@@ -11,10 +13,8 @@ DIST = os.path.join(ROOT, "dist")
 VERSI = re.search(r'^version = "(.+)"', open(os.path.join(ROOT, "Cargo.toml")).read(), re.M).group(1)
 
 
-def salin(dari, ke, mode, crlf=False):
+def salin(dari, ke, mode):
     data = open(dari, "rb").read()
-    if crlf:
-        data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     with open(ke, "wb") as f:
         f.write(data)
     os.chmod(ke, mode)
@@ -33,6 +33,12 @@ def bungkus_zip(folder, hasil):
                     z.writestr(i, f.read())
 
 
+def pemasang(program, versi, hasil, cepat=False):
+    """Installer Windows. cepat: tidak dipadatkan, untuk tes."""
+    nilai = {"VERSI": versi, "PROGRAM": os.path.abspath(program), "HASIL": os.path.abspath(hasil), "AKAR": ROOT, "SINI": os.path.join(SINI, "windows"), **({"CEPAT": "1"} if cepat else {})}
+    subprocess.run(["makensis", "-V2", "-WX", "-INPUTCHARSET", "UTF8", *(f"-D{k}={v}" for k, v in nilai.items()), os.path.join(SINI, "windows/pasang.nsi")], check=True)
+
+
 def main():
     a = argparse.ArgumentParser()
     for n in ("windows", "linux", "macos"):
@@ -41,17 +47,15 @@ def main():
     os.makedirs(DIST, exist_ok=True)
     lisensi = [os.path.join(ROOT, "LICENSE-MIT"), os.path.join(ROOT, "LICENSE-APACHE"), os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt")]
     with tempfile.TemporaryDirectory() as t:
-        def siap(sistem, crlf=False):
+        def siap(sistem):
             f = os.path.join(t, sistem, "Tilik")
             os.makedirs(f)
-            salin(os.path.join(SINI, sistem, "README.txt"), os.path.join(f, "README.txt"), 0o644, crlf)
+            salin(os.path.join(SINI, sistem, "README.txt"), os.path.join(f, "README.txt"), 0o644)
             for x in lisensi:
-                salin(x, os.path.join(f, os.path.basename(x) + (".txt" if "." not in os.path.basename(x) else "")), 0o644, crlf)
+                salin(x, os.path.join(f, os.path.basename(x) + (".txt" if "." not in os.path.basename(x) else "")), 0o644)
             return f
         if a.windows:
-            f = siap("windows", crlf=True)
-            salin(a.windows, os.path.join(f, "Tilik.exe"), 0o755)
-            bungkus_zip(f, os.path.join(DIST, f"Tilik-{VERSI}-Windows.zip"))
+            pemasang(a.windows, VERSI, os.path.join(DIST, f"Tilik-{VERSI}-Windows-Setup.exe"))
         if a.macos:
             f = siap("macos")
             shutil.copytree(a.macos, os.path.join(f, "Tilik.app"))

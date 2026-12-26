@@ -58,7 +58,7 @@ tokio-postgres-rustls = "0.14"
 tokio-stream = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "win-system-proxy"] }
 webpki-roots = "1"
-# Berkas PowerPoint dan pembaruan di Windows. Versinya sama dengan yang sudah dipakai calamine dan rust_xlsxwriter.
+# Berkas PowerPoint. Versinya sama dengan yang sudah dipakai calamine dan rust_xlsxwriter.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Jendela Linux memakai pustaka sistem yang dicari saat berjalan.
@@ -75,7 +75,7 @@ wry = { version = "0.58", default-features = false, features = ["os-webview"] }
 
 [target.'cfg(windows)'.dependencies]
 tilik-native = { path = "native" }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 # Jendela pilih berkas. Versinya sama dengan yang sudah dipakai nsh.
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 

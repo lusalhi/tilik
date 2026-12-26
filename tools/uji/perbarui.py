@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Pastikan Tilik bisa memperbarui dirinya sendiri dari sebuah folder, dan kembali ke versi lama kalau yang baru gagal menyala.
 
-Pakai: perbarui.py <berkas tilik>
+Pakai: perbarui.py <berkas tilik> [<folder>]
+       perbarui.py --siapkan <berkas tilik> <folder>
 
 Versi barunya dibuat dari berkas yang sama dengan mengganti nomornya, jadi tidak perlu dikompilasi dua kali.
+Untuk Windows, paketnya sebuah installer. Itu dibuat lebih dulu di Linux dengan --siapkan, lalu foldernya disebut saat menguji.
 Dicoba tiga kali: lewat tombol restart, dengan menutup lalu membuka lagi, dan dengan versi yang rusak.
 Yang rusak menghapus pengaturan lalu berhenti saat membuka datanya, setelah lolos pemeriksaan pertamanya.
 """
-import io, json, os, random, re, shutil, socket, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
+import io, json, random, re, shutil, socket, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
+UJUNG = "-Windows-Setup.exe" if WINDOWS else "-Linux.tar.gz"
 BATAS = 90  # detik
 RUSAK = {b"UPDATE source SET status = 'new' WHERE status = 'syncing'": b"DELETE FROM setting", b"INSERT INTO setting(key, value) SELECT 'last_card'": b"INSERT INTO gone_01(key, value) SELECT 'last_card'"}
 
@@ -39,15 +42,26 @@ def ganti(isi, dari, ke):
     return isi.replace(dari, ke.ljust(len(dari)))
 
 
-def bungkus(folder, versi, program):
-    if WINDOWS:
-        with zipfile.ZipFile(folder / f"Tilik-{versi}-Windows.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
-            z.writestr("Tilik/Tilik.exe", program)
-    else:
-        with tarfile.open(folder / f"Tilik-{versi}-Linux.tar.gz", "w:gz", compresslevel=1) as z:
-            i = tarfile.TarInfo("Tilik/tilik")
-            i.size, i.mode = len(program), 0o755
-            z.addfile(i, io.BytesIO(program))
+def naik(versi):
+    return re.sub(r"\d", "9", versi)
+
+
+def bungkus(berkas, program):
+    with tarfile.open(berkas, "w:gz", compresslevel=1) as z:
+        i = tarfile.TarInfo("Tilik/tilik")
+        i.size, i.mode = len(program), 0o755
+        z.addfile(i, io.BytesIO(program))
+
+
+def siapkan(berkas, folder):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "kemas"))
+    import kemas
+    baru, folder = naik(kemas.VERSI), Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="tilik-siapkan-") as t:
+        program = Path(t) / "Tilik.exe"
+        program.write_bytes(ganti(Path(berkas).read_bytes(), kemas.VERSI.encode(), baru.encode()))
+        kemas.pemasang(program, baru, folder / f"Tilik-{baru}-Windows-Setup.exe", cepat=True)
 
 
 # Di luar jangkauan yang dibagikan sistem ke sambungan lain, supaya tidak direbut selagi Tilik dinyalakan ulang.
@@ -63,8 +77,8 @@ def kosong(port):
             return False
 
 
-def coba(nama, lama, versi, baru, program, induk):
-    """Satu kali pembaruan, dari menyala sampai menyala lagi."""
+def coba(nama, lama, versi, baru, program, rusak, kiriman, induk):
+    """Satu kali pembaruan, dari menyala sampai menyala lagi. kiriman: paket versi barunya."""
     d = induk / nama
     data, paket, rumah = d / "data", d / "paket", d / "program folder"
     for x in (data, paket, rumah):
@@ -90,10 +104,10 @@ def coba(nama, lama, versi, baru, program, induk):
         tunggu("menyala lagi", siap)
         periksa = lambda ingin: (minta(port, "/api/update", {"do": "check"}), tunggu(ingin, lambda: (s := minta(port, "/api/update"))["state"] not in ("checking", "getting") and s["checked" if ingin == "idle" else "state"] and s))[1]
         assert periksa("idle")["state"] == "idle", "folder yang kosong tidak punya versi baru"
-        (paket / f"Tilik-{baru}{'-Windows.zip' if WINDOWS else '-Linux.tar.gz'}").write_bytes(b"belum selesai disalin")
+        (paket / kiriman.name).write_bytes(b"belum selesai disalin")
         s = periksa("failed")
         assert s["state"] == "failed" and "damaged" in s["message"], s
-        bungkus(paket, baru, program)
+        shutil.copyfile(kiriman, paket / kiriman.name)
         s = periksa("ready")
         assert s["state"] == "ready" and s["version"] == baru, s
         # Yang sudah siap langsung dibuang kalau pembaruannya dimatikan, jadi tidak terpasang waktu Tilik dibuka lagi.
@@ -101,6 +115,10 @@ def coba(nama, lama, versi, baru, program, induk):
         assert not list((data / "update").iterdir()), "versi barunya masih menunggu dipasang"
         minta(port, "/api/settings", {"update": "folder"}, "PUT")
         assert periksa("ready")["state"] == "ready"
+        assert [x.read_bytes() == program for x in (data / "update").iterdir()] == [True], "yang disiapkan bukan program dari paketnya"
+        if nama == "rusak":
+            # Rusaknya baru ketahuan saat membuka data, jadi ditukar setelah lolos pemeriksaan pertama.
+            next((data / "update").iterdir()).write_bytes(rusak)
         if nama == "dibuka lagi":
             minta(port, "/api/quit", {})
             assert p.wait(20) == 0
@@ -140,6 +158,8 @@ def coba(nama, lama, versi, baru, program, induk):
 
 
 def main():
+    if sys.argv[1] == "--siapkan":
+        return siapkan(*sys.argv[2:4])
     lama = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory(prefix="tilik-perbarui-", ignore_cleanup_errors=True) as t:
         t = Path(t)
@@ -148,14 +168,17 @@ def main():
             subprocess.run(["strip", "-o", t / "tilik", lama], check=True)
             lama = t / "tilik"
         versi = re.search(r"tilik (\S+)", subprocess.run([lama, "--version"], capture_output=True, text=True, timeout=60).stdout)[1]
-        baru = re.sub(r"\d", "9", versi)
+        baru = naik(versi)
         isi = lama.read_bytes()
         program = ganti(isi, versi.encode(), baru.encode())
         rusak = program
         for dari, ke in RUSAK.items():
             rusak = ganti(rusak, dari, ke)
+        kiriman = (Path(sys.argv[2]) if WINDOWS else t) / f"Tilik-{baru}{UJUNG}"
+        if not WINDOWS:
+            bungkus(kiriman, program)
         with ThreadPoolExecutor() as e:
-            semua = [e.submit(coba, n, isi, versi, baru, x, t) for n, x in (("restart", program), ("dibuka lagi", program), ("rusak", rusak))]
+            semua = [e.submit(coba, n, isi, versi, baru, program, rusak, kiriman, t) for n in ("restart", "dibuka lagi", "rusak")]
         for x in semua:
             print(x.exception() or x.result())
         sys.exit(any(x.exception() for x in semua))
