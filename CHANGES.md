@@ -4,6 +4,13 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
+## Next
+
+**Uploading**
+- CSV files can now be any size. Before, files over 300 MB were refused. Choose a large file like any other, and Tilik shows how far it is.
+- Large CSV files also work inside a folder, when you add to or replace a table, and when you update a table from its file.
+- Files over 300 MB can't be dragged into a browser tab. Use **Choose file** for those.
+
 ## 0.7.0
 
 **Maps, slides and pivot tables.** Color a map by country or province, turn a dashboard into slides that follow your data, and build a pivot table by dragging.

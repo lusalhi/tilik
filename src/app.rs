@@ -1,8 +1,9 @@
 //! Keadaan aplikasi yang sedang berjalan dan jalur menjalankan pertanyaan.
-use crate::copies::Busy;
+use crate::copies::{Busy, Part};
 use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
 use crate::last::Last;
+use crate::long::Look;
 use crate::origin::{Folder, Found, Watch};
 use crate::place::{Place, Plan};
 use crate::query::compile::{self, Ctx};
@@ -42,6 +43,11 @@ pub struct Held {
     pub from: Option<Found>,
     /// Folder yang isinya akan digabung. `sheets` kosong, karena isinya baru dibaca lagi waktu disimpan.
     pub folder: Option<Arc<Folder>>,
+    /// CSV besar yang juga baru dibaca lagi waktu disimpan.
+    pub long: Option<Arc<Look>>,
+    /// Isi yang dikirim dari halaman tapi terlalu besar untuk ditahan di memori. Dihapus kalau sudah tidak ditahan.
+    #[allow(dead_code)]
+    pub part: Option<Part>,
 }
 
 struct Pending {
@@ -357,6 +363,11 @@ impl App {
     /// Ambil berkas yang ditahan untuk disimpan.
     pub fn take_held(&self, token: &str) -> Option<Held> {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(token).map(|p| p.held)
+    }
+
+    /// Berkas besar yang ditahan.
+    pub fn held_long(&self, token: &str) -> bool {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).get(token).is_some_and(|p| p.held.long.is_some())
     }
 
     /// Folder yang ditahan. Isinya tetap ditahan sampai benar-benar tersimpan.

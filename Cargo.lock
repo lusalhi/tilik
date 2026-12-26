@@ -5373,6 +5373,7 @@ dependencies = [
  "csv",
  "directories",
  "duckdb",
+ "encoding_rs",
  "fallible-iterator 0.2.0",
  "flate2",
  "futures-util",

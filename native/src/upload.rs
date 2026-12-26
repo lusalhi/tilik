@@ -13,6 +13,7 @@ use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 pub const TYPES: [&str; 8] = ["csv", "tsv", "txt", "xlsx", "xls", "xlsm", "xlsb", "ods"];
 
@@ -35,11 +36,27 @@ enum From {
     Pick(&'static str),
 }
 
+/// Seberapa jauh berkas besar yang sedang ditunggu sudah dibaca, dalam persen. None untuk yang kecil.
+fn progress(busy: Signal<bool>) -> Signal<Option<i64>> {
+    let part = signal(None);
+    spawn(async move {
+        loop {
+            timer(Duration::from_millis(400)).await;
+            let now = if busy.get_untracked() { get::<Value>("/api/reading").await.ok().and_then(|v| v["part"].as_f64()).map(|x| (x * 100.0) as i64) } else { None };
+            if part.get_untracked() != now {
+                part.set(now);
+            }
+        }
+    });
+    part
+}
+
 /// file: berkas yang langsung dibaca. into: tabel yang isinya akan diganti.
 pub fn open(sh: Shell, file: Option<Handed>, into: Option<i64>) {
     let first = Rc::new(Cell::new(file));
     sh.dialog("Upload file", 520.0, move || {
         let (busy, bad, over, asked) = (signal(false), signal(None::<Fail>), signal(false), signal(None::<&'static str>));
+        let part = progress(busy);
         // Mesin menahan isi berkas di memori, jadi yang datang setelah dialognya ditutup atau diganti langsung dibuang.
         let me = Owner::current();
         let (turn, wire) = (Rc::new(Cell::new(0u32)), Rc::new(RefCell::new(Wire::default())));
@@ -123,6 +140,10 @@ pub fn open(sh: Shell, file: Option<Handed>, into: Option<i64>) {
                     let here = move || if let Some(go) = choose.get_untracked() {
                         me.run(|| go());
                     };
+                    if let Some(n) = part.get().filter(|_| busy.get()) {
+                        return view().items_center().gap(p(11.0)).py(p(12.0)).child(row().gap(p(10.0)).child(spinner(16.0)).child(say(format!("Reading file\u{2026} {n}%"), 600, 14.0, 21.0).text_color(INK)))
+                            .child(say("Large files take a while. You can check the columns next.", 450, 12.5, 18.75).text_center());
+                    }
                     if let Some(what) = asked.get() {
                         let halt = halt.clone();
                         let other: Option<Rc<dyn Fn()>> = (what == "file").then(|| Rc::new(move || {
@@ -210,6 +231,7 @@ fn check(sh: Shell, plan: Plan, into: Option<i64>) {
             cols: Rc::new(s.cols.iter().map(|c| (signal(c.name.clone()), signal(c.kind.clone()))).collect()),
         }).collect());
         let (at, busy, bad) = (signal(0usize), signal(false), signal(None::<Fail>));
+        let part = progress(busy);
         let me = Owner::current();
         // Tabel yang sudah ada di berkas unggahan, untuk ditambah atau diganti isinya.
         let old = signal(Rc::new(Vec::<Table>::new()));
@@ -333,7 +355,7 @@ fn check(sh: Shell, plan: Plan, into: Option<i64>) {
         let fine = move || if ok.get() && !busy.get() { 1.0f32 } else { 0.5 };
         (body, vec![
             button(Kind::Bare, "", if plan.folder { "Choose another folder" } else { "Choose another file" }).on_press(move || open(sh, None, into)),
-            view().flex_1(),
+            view().flex_1().min_w(p(0.0)).items_end().child(dynamic(move || Some(say(format!("{}%", part.get()?), 600, 13.0, 19.5).text_color(INK2)))),
             button(Kind::Main, "", "Save as table").opacity(fine).child(when(move || busy.get(), || spinner(14.0))).on_press(move || away(&(Rc::new(save.clone()) as crate::over::Go))),
         ])
     });

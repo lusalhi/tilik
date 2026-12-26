@@ -156,8 +156,8 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 | Oracle Database | Version 11.2 or newer, tested with 11.2, 18c and 26ai. You don't need to install Oracle Client. Columns that hold object types are listed but not shown |
 | SQLite | Any database file on your computer |
 | DuckDB | Any database file up to DuckDB 2.0. Queries can only read the file itself, so views that load other files don't work |
-| CSV, TSV and text files | Up to 300 MB per file |
-| Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file |
+| CSV, TSV and text files | Any size. Files over 64 MB are read in pieces, so they don't have to fit in memory. Files over 300 MB can't be dragged into a browser tab, so use **Choose file** for those |
+| Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file. Save larger ones as CSV |
 | Folders of these files | Up to 2,000 files at a time, with or without subfolders |
 
 Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. To remember a file's location, choose it with the **Choose file** button. A file that you drag in doesn't say where it is, so Tilik asks once, the first time you update it. On Linux, the window for choosing files needs `zenity` or `kdialog`. Copies of peeks are kept there too, up to 5 million rows each.

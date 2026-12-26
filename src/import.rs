@@ -85,7 +85,7 @@ fn decode(b: &[u8]) -> String {
     }
 }
 
-fn delimiter(text: &str) -> u8 {
+pub fn delimiter(text: &str) -> u8 {
     let head: String = text.lines().take(30).collect::<Vec<_>>().join("\n");
     let mut best = (0usize, b',');
     for d in *b",;\t|" {
@@ -101,7 +101,7 @@ fn delimiter(text: &str) -> u8 {
     best.1
 }
 
-fn header(raw: Vec<String>, width: usize) -> Vec<String> {
+pub fn header(raw: Vec<String>, width: usize) -> Vec<String> {
     let mut used = HashSet::new();
     (0..width)
         .map(|i| {
@@ -179,20 +179,29 @@ fn read_excel(bytes: Vec<u8>) -> Res<Vec<Sheet>> {
     if out.is_empty() { Err(Fail::new("None of the sheets contain data.")) } else { Ok(out) }
 }
 
-/// Paling besar segini satu berkas, karena isinya dibaca ke memori.
+/// Paling besar segini satu berkas yang dibaca sekaligus ke memori. CSV yang lebih besar dibaca bertahap, lihat `long`.
 pub const LIMIT: u64 = 300 << 20;
+pub const TOO_BIG: &str = "This file is larger than 300 MB, which is too big to read. Save each sheet as CSV instead. CSV files can be any size.";
 
-/// Baca berkas langsung dari tempatnya di komputer ini.
-pub fn read_path(path: &Path) -> Res<Vec<Sheet>> {
-    let bad = |e: std::io::Error| match e.kind() {
+/// Berkas teks yang kolomnya dipisah tanda baca.
+pub fn is_text(file: &str) -> bool {
+    Path::new(file).extension().is_some_and(|e| ["csv", "tsv", "txt"].iter().any(|t| e.eq_ignore_ascii_case(t)))
+}
+
+pub fn cannot_open(e: std::io::Error) -> Fail {
+    match e.kind() {
         std::io::ErrorKind::NotFound => Fail::new("This file is no longer there."),
         std::io::ErrorKind::PermissionDenied => Fail::with("This file can't be opened. Another program may be using it, or you may not have access to it.", e),
         _ => Fail::with("This file can't be opened.", e),
-    };
-    if std::fs::metadata(path).map_err(bad)?.len() > LIMIT {
-        return Err(Fail::new("This file is larger than 300 MB, which is too big to read."));
     }
-    read(std::fs::read(path).map_err(bad)?, &path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// Baca berkas langsung dari tempatnya di komputer ini.
+pub fn read_path(path: &Path) -> Res<Vec<Sheet>> {
+    if std::fs::metadata(path).map_err(cannot_open)?.len() > LIMIT {
+        return Err(Fail::new(TOO_BIG));
+    }
+    read(std::fs::read(path).map_err(cannot_open)?, &path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 pub fn read(bytes: Vec<u8>, file: &str) -> Res<Vec<Sheet>> {
@@ -200,13 +209,13 @@ pub fn read(bytes: Vec<u8>, file: &str) -> Res<Vec<Sheet>> {
     let ext = Path::new(file).extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => read_excel(bytes),
-        "csv" | "tsv" | "txt" => read_csv(&bytes, &stem),
+        _ if is_text(file) => read_csv(&bytes, &stem),
         _ if bytes.starts_with(b"PK") || bytes.starts_with(&[0xD0, 0xCF]) => read_excel(bytes),
         _ => Err(Fail::new("This file type is not supported yet. Use CSV, TSV, XLSX, XLS, or ODS.")),
     }
 }
 
-fn show(c: &Cell) -> String {
+pub fn show(c: &Cell) -> String {
     match c {
         Cell::Empty => String::new(),
         Cell::Text(s) => s.clone(),
@@ -359,7 +368,7 @@ fn truth(s: &str) -> Option<bool> {
     }
 }
 
-fn convert(c: &Cell, k: Kind) -> Option<Cell> {
+pub fn convert(c: &Cell, k: Kind) -> Option<Cell> {
     let k = if k == Kind::NumberEach { Kind::Number } else { k };
     match (c, k) {
         (Cell::Empty, _) => Some(Cell::Empty),
@@ -375,7 +384,7 @@ fn convert(c: &Cell, k: Kind) -> Option<Cell> {
 }
 
 /// Semua cara membaca isi kolom selain sebagai teks.
-const READ: [Kind; 7] = [Kind::Number, Kind::NumberDot, Kind::NumberComma, Kind::Date, Kind::DateDmy, Kind::DateMdy, Kind::Bool];
+pub const READ: [Kind; 7] = [Kind::Number, Kind::NumberDot, Kind::NumberComma, Kind::Date, Kind::DateDmy, Kind::DateMdy, Kind::Bool];
 
 impl Kind {
     /// Cara baca yang menghasilkan jenis isi yang sama, misalnya sesama angka.
@@ -405,7 +414,17 @@ pub struct Tally {
 }
 
 impl Tally {
+    /// Catatan kolom yang seluruhnya kosong.
+    pub fn blank(n: usize) -> Tally {
+        Tally { blanks: n, ..Tally::of(std::iter::empty()) }
+    }
+
     pub fn of<'a>(cells: impl Iterator<Item = &'a Cell>) -> Tally {
+        Tally::among(cells, &READ)
+    }
+
+    /// Sama seperti `of`, tapi hanya mencoba cara baca di `kinds`.
+    pub fn among<'a>(cells: impl Iterator<Item = &'a Cell>, kinds: &[Kind]) -> Tally {
         let (mut vals, mut blanks) = (vec![], 0);
         for c in cells {
             if *c == Cell::Empty { blanks += 1 } else { vals.push(c) }
@@ -414,7 +433,7 @@ impl Tally {
         let has = |c: char| texts().any(|t| t.contains(c));
         let grouped = |sep: char| texts().filter(|t| t.contains(sep)).all(|t| bare(t).is_some_and(|(_, b)| b.split(sep).skip(1).all(|p| p.len() == 3 || p.contains([',', '.']))));
         Tally {
-            fits: READ.into_iter().filter(|k| vals.iter().all(|c| convert(c, *k).is_some())).collect(),
+            fits: kinds.iter().copied().filter(|k| vals.iter().all(|c| convert(c, *k).is_some())).collect(),
             any: !vals.is_empty(),
             dot: has('.'),
             comma: has(','),
@@ -431,21 +450,23 @@ impl Tally {
         self.any.then(|| self.clone().plan("").kind)
     }
 
-    /// Gabungkan catatan kolom yang sama dari berkas lain.
-    pub fn add(&mut self, o: Tally) {
-        let (a, b) = (self.lean(), o.lean());
-        let marked = (self.dot || self.comma) && (o.dot || o.comma);
-        self.fits.retain(|k| o.fits.contains(k));
-        if let (Some(a), Some(b)) = (a, b)
-            && a.family() == b.family()
-            && matches!(a.family(), Kind::Number | Kind::Date)
-        {
-            self.clash |= o.clash || (marked && a.family() == Kind::Number && (a == Kind::NumberDot) != (b == Kind::NumberDot));
-            // Setiap berkasnya bisa dibaca, hanya cara menulisnya yang berbeda. Penyesuaiannya dilakukan per berkas.
-            if self.fits.is_empty() {
-                self.fits.push(if a.family() == Kind::Number { Kind::NumberEach } else { Kind::DateDmy });
-            }
+    /// Cara baca yang cocok untuk semua isinya.
+    pub fn fits(&self) -> &[Kind] {
+        &self.fits
+    }
+
+    /// Cara membaca kolom yang sudah pernah diatur, dengan aturan yang sama seperti `settle` di bawah.
+    pub fn settle(&self, want: Kind) -> Kind {
+        if matches!(want, Kind::Text | Kind::Skip) || (want != Kind::NumberEach && (!self.any || self.fits.contains(&want))) {
+            return want;
         }
+        let now = self.clone().plan("").kind;
+        if now.family() == want.family() { now } else { want }
+    }
+
+    /// Sambung dengan catatan potongan berikutnya dari kolom yang sama, di berkas yang sama.
+    pub fn join(&mut self, o: Tally) {
+        self.fits.retain(|k| o.fits.contains(k));
         self.any |= o.any;
         self.dot |= o.dot;
         self.comma |= o.comma;
@@ -454,6 +475,23 @@ impl Tally {
         self.blanks += o.blanks;
         self.samples.extend(o.samples);
         self.samples.truncate(3);
+    }
+
+    /// Gabungkan catatan kolom yang sama dari berkas lain.
+    pub fn add(&mut self, o: Tally) {
+        let (a, b) = (self.lean(), o.lean());
+        let (marked, clash) = ((self.dot || self.comma) && (o.dot || o.comma), o.clash);
+        self.join(o);
+        if let (Some(a), Some(b)) = (a, b)
+            && a.family() == b.family()
+            && matches!(a.family(), Kind::Number | Kind::Date)
+        {
+            self.clash |= clash || (marked && a.family() == Kind::Number && (a == Kind::NumberDot) != (b == Kind::NumberDot));
+            // Setiap berkasnya bisa dibaca, hanya cara menulisnya yang berbeda. Penyesuaiannya dilakukan per berkas.
+            if self.fits.is_empty() {
+                self.fits.push(if a.family() == Kind::Number { Kind::NumberEach } else { Kind::DateDmy });
+            }
+        }
     }
 
     pub fn plan(self, name: &str) -> ColPlan {
@@ -525,6 +563,10 @@ pub fn settle(s: &Sheet, i: usize, want: Kind) -> (Kind, Misfit) {
 pub fn names(picks: &[ColPick]) -> Vec<Option<String>> {
     let mut used = HashSet::new();
     picks.iter().map(|p| (p.kind != Kind::Skip).then(|| crate::query::compile::unique(&mut used, &p.name))).collect()
+}
+pub fn unique_names<'a>(all: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut used = HashSet::new();
+    all.map(|n| crate::query::compile::unique(&mut used, n)).collect()
 }
 
 pub fn slug(name: &str) -> String {
@@ -682,7 +724,7 @@ fn store_one(c: &Connection, job: &Job) -> Res<String> {
     let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
     let have: Vec<(String, String)> = st.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     if let Some(n) = names.iter().find(|n| !have.iter().any(|h| h.0.eq_ignore_ascii_case(n))) {
-        return Err(Fail::new(format!("Column \"{n}\" doesn't exist in the target table. Match the column headings, or choose to replace the contents.")));
+        return Err(Fail::new(no_column(n)));
     }
     // Isi baru yang tidak muat di tipe lama membuat kolomnya diperlebar, bukan ditolak.
     let mut forms = vec![];
@@ -721,13 +763,71 @@ fn widen(c: &Connection, table: &str, col: &str, old: Form, new: Form) -> Res<()
     if new == old {
         return Ok(());
     }
+    Ok(c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {} TYPE {} USING {}", quote(table), quote(col), new.sql(), kept(col, old, new)))?)
+}
+
+/// Isi kolom lama sebagai tipe yang lebih lebar.
+fn kept(col: &str, old: Form, new: Form) -> String {
     let q = quote(col);
-    let kept = match (old, new) {
+    match (old, new) {
+        _ if old == new => q,
         (Form::Num, Form::Text) => format!("regexp_replace(CAST({q} AS VARCHAR), '\\.0$', '')"),
         (Form::Bool, Form::Text) => format!("CASE WHEN {q} THEN 'yes' WHEN NOT {q} THEN 'no' END"),
         _ => format!("CAST({q} AS {})", new.sql()),
+    }
+}
+
+/// Tambahkan isi tabel `t` di database `part` ke tabel yang sudah ada. Kolom yang tidak muat diperlebar, seperti di `store`.
+pub fn extend(c: &Connection, name: &str, part: &str) -> Res<()> {
+    let cols = |db: &str, table: &str| -> Res<Vec<(String, Form)>> {
+        let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = ? AND lower(table_name) = lower(?) ORDER BY ordinal_position")?;
+        Ok(st.query_map([db, table], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?.map(|x| x.map(|(n, t)| (n, Form::parse(&t)))).collect::<Result<_, _>>()?)
     };
-    Ok(c.execute_batch(&format!("ALTER TABLE {} ALTER COLUMN {q} TYPE {} USING {kept}", quote(table), new.sql()))?)
+    let here: String = c.query_row("SELECT current_database()", [], |r| r.get(0))?;
+    let (have, new) = (cols(&here, name)?, cols(part, "t")?);
+    if have.is_empty() {
+        return Err(Fail::not_found("The target table"));
+    }
+    if let Some((n, _)) = new.iter().find(|n| !have.iter().any(|h| h.0.eq_ignore_ascii_case(&n.0))) {
+        return Err(Fail::new(no_column(n)));
+    }
+    let (mut to, mut from) = (vec![], vec![]);
+    for (h, old) in &have {
+        let Some((n, form)) = new.iter().find(|n| n.0.eq_ignore_ascii_case(h)) else { continue };
+        // Kolom yang seluruhnya kosong muat di tipe apa pun.
+        if c.query_row(&format!("SELECT COUNT({}) = 0 FROM {part}.t", quote(n)), [], |r| r.get::<_, bool>(0))? {
+            continue;
+        }
+        let both = old.with(*form);
+        widen(c, name, h, *old, both)?;
+        to.push(quote(h));
+        from.push(kept(n, *form, both));
+    }
+    if to.is_empty() {
+        // Barisnya tetap ditambahkan, walau semuanya kosong.
+        (to, from) = (vec![quote(&have[0].0)], vec!["NULL".into()]);
+    }
+    Ok(c.execute_batch(&format!("INSERT INTO main.{} ({}) SELECT {} FROM {part}.t", quote(name), to.join(", "), from.join(", ")))?)
+}
+
+fn no_column(n: &str) -> String {
+    format!("Column \"{n}\" doesn't exist in the target table. Match the column headings, or choose to replace the contents.")
+}
+
+/// Baris yang isinya sudah diubah menurut jenis kolomnya, siap ditulis ke tabel.
+pub struct Ready {
+    pub rows: Vec<Vec<Cell>>,
+    forms: Vec<Form>,
+}
+impl Ready {
+    pub fn of(rows: impl Iterator<Item = Vec<Cell>>, kinds: &[Kind]) -> Ready {
+        let rows: Vec<Vec<Cell>> = rows.collect();
+        let mut forms: Vec<Form> = kinds.iter().map(|k| start(*k)).collect();
+        for r in &rows {
+            forms.iter_mut().zip(r).for_each(|(f, c)| *f = f.fit(std::iter::once(c)));
+        }
+        Ready { rows, forms }
+    }
 }
 
 /// Tabel baru yang diisi lembar demi lembar. Semua lembarnya harus punya susunan kolom yang sama.
@@ -743,23 +843,28 @@ impl<'a> Pile<'a> {
         Pile { c, name, cols: vec![] }
     }
 
-    pub fn add(&mut self, s: &Sheet, picks: &[ColPick]) -> Res<()> {
+    pub fn add(&mut self, s: Sheet, picks: &[ColPick]) -> Res<()> {
         let at: Vec<usize> = (0..picks.len()).filter(|i| picks[*i].kind != Kind::Skip).collect();
-        if at.is_empty() {
+        let kinds: Vec<Kind> = at.iter().map(|i| picks[*i].kind).collect();
+        self.push(&names(picks).into_iter().flatten().collect::<Vec<_>>(), Ready::of(s.rows.into_iter().map(|r| at.iter().map(|i| cell(&r, picks, *i)).collect()), &kinds))
+    }
+
+    pub fn push(&mut self, names: &[String], r: Ready) -> Res<()> {
+        if names.is_empty() {
             return Err(Fail::new("Pick at least one column."));
         }
         if self.cols.is_empty() {
-            self.cols = names(picks).into_iter().flatten().zip(at.iter().map(|i| form(s, picks, *i, start(picks[*i].kind)))).collect();
+            self.cols = names.iter().cloned().zip(r.forms).collect();
             create(self.c, self.name, &self.cols)?;
         } else {
-            for (i, (col, old)) in at.iter().zip(&mut self.cols) {
-                let new = form(s, picks, *i, *old);
-                widen(self.c, self.name, col, *old, new)?;
-                *old = new;
+            for ((col, old), new) in self.cols.iter_mut().zip(r.forms) {
+                let both = old.with(new);
+                widen(self.c, self.name, col, *old, both)?;
+                *old = both;
             }
         }
         let forms: Vec<Form> = self.cols.iter().map(|c| c.1).collect();
-        fill(self.c, self.name, &forms, s.rows.iter().map(|r| at.iter().map(|i| cell(r, picks, *i)).collect()))
+        fill(self.c, self.name, &forms, r.rows.into_iter())
     }
 }
 

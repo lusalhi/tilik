@@ -24,6 +24,8 @@ chrono-tz = "0.10"
 csv = "1"
 directories = "6"
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "bundled-icu", "json"] }
+# Huruf di CSV besar. Versinya sama dengan yang sudah dipakai calamine.
+encoding_rs = "0.8"
 fallible-iterator = "0.2"
 futures-util = "0.3"
 iana-time-zone = "0.1"

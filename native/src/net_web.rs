@@ -101,7 +101,8 @@ pub async fn send_file<T: DeserializeOwned + Send + 'static>(path: String, file:
 }
 pub async fn upload(file: Handed) -> Result<Plan, Fail> {
     if file.status != PickedStatus::Read || file.data.bytes().len() > MOST {
-        return Err(Fail { message: "This file can't be opened, or it is larger than 300 MB.".into(), detail: None, code: 0 });
+        // Yang dipilih lewat jendela sistem dibaca langsung oleh mesin, jadi tidak lewat halaman ini.
+        return Err(Fail { message: "This file is larger than 300 MB, which is too big to drag here. Press Choose file and pick it there.".into(), detail: Some("On Linux, the window for choosing files needs zenity or kdialog.".into()), code: 0 });
     }
     const MARK: &str = "----tilik-berkas-7c1e5a90";
     const KIND: &str = "multipart/form-data; boundary=----tilik-berkas-7c1e5a90";

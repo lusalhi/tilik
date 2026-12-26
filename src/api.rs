@@ -1,9 +1,10 @@
 //! API lokal untuk antarmuka Tilik. Hanya melayani komputer ini sendiri.
 use crate::app::{Answer, App, Extra, Goal, Held};
-use crate::copies::{Copy, free_label};
+use crate::copies::{Copy, Part, free_label};
 use crate::decks::{self, Deck, Template};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
+use crate::long::{Look, is_long};
 use crate::origin::{self, Asked, Done, Folder, Found, Mark, Origin};
 use crate::pick::What;
 use crate::query::sql::Dialect;
@@ -143,7 +144,9 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/data-folder", post(data_folder))
         .route("/api/place", post(place_do))
         .route("/api/image", post(image_save).layer(DefaultBodyLimit::max(64 << 20)))
-        .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
+        // CSV boleh sebesar apa pun. Yang lain dibatasi sambil diterima.
+        .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/reading", get(reading))
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
         .route("/api/pick", post(pick_new))
         .route("/api/pick/{token}", post(pick_deep))
@@ -900,14 +903,64 @@ async fn export_body(a: &Arc<App>, x: ExportIn) -> Result<(String, &'static str,
 // Unggah berkas
 
 async fn upload(State(a): Ax, mut form: Multipart) -> Out {
-    let bad = |e: axum::extract::multipart::MultipartError| Fail::with("The file could not be received. The maximum size is 300 MB.", e);
-    while let Some(f) = form.next_field().await.map_err(bad)? {
+    let bad = |e: axum::extract::multipart::MultipartError| Fail::with("The file could not be received.", e);
+    while let Some(mut f) = form.next_field().await.map_err(bad)? {
         let Some(name) = f.file_name().map(String::from) else { continue };
-        let bytes = f.bytes().await.map_err(bad)?;
+        let mut bytes = vec![];
+        while let Some(b) = f.chunk().await.map_err(bad)? {
+            bytes.extend_from_slice(&b);
+            if is_long(&name, bytes.len() as u64) {
+                return upload_long(&a, name, bytes, f).await;
+            }
+            if bytes.len() as u64 > import::LIMIT {
+                // Sisanya tetap diterima. Kalau diputus di tengah, sebabnya bisa tidak sampai ke halaman.
+                drop(bytes);
+                while let Ok(Some(_)) = f.chunk().await {}
+                return Err(Fail::new(import::TOO_BIG));
+            }
+        }
         let file = name.clone();
-        return file_plan(&a, name, None, move || import::read(bytes.to_vec(), &file)).await;
+        return file_plan(&a, name, None, move || import::read(bytes, &file)).await;
     }
     Err(Fail::new("No file was chosen."))
+}
+
+/// Terima sisa CSV yang besar langsung ke berkas sementara, tanpa menahannya di memori.
+async fn upload_long(a: &Arc<App>, name: String, first: Vec<u8>, mut f: axum::extract::multipart::Field<'_>) -> Out {
+    let part = a.file_part();
+    let path = part.0.clone();
+    let (send, mut get) = tokio::sync::mpsc::channel::<Bytes>(16);
+    let write = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut to = std::fs::File::create(&path)?;
+        to.write_all(&first)?;
+        while let Some(b) = get.blocking_recv() {
+            to.write_all(&b)?;
+        }
+        to.sync_all()
+    });
+    let mut all = Ok(());
+    loop {
+        match f.chunk().await {
+            // Kalau tidak bisa ditulis, sebabnya ada di jawaban yang menulis, dan sisanya dibuang.
+            Ok(Some(b)) => drop(send.send(b).await),
+            Ok(None) => break,
+            Err(e) => {
+                all = Err(Fail::with("The file could not be received.", e));
+                break;
+            }
+        }
+    }
+    drop(send);
+    write.await.map_err(|e| Fail::with("The file could not be received.", e))?.map_err(|e| Fail::with("The file could not be kept on this computer. Check that there is enough free space.", e))?;
+    all?;
+    let found = Found { name, ..Found::at(&part.0)? };
+    long_plan(a, found, Some(part)).await
+}
+
+/// Seberapa jauh berkas besar yang sedang ditunggu sudah dibaca, antara 0 dan 1.
+async fn reading(State(a): Ax) -> Out {
+    Ok(Json(json!({ "part": a.watch.meter.share() })))
 }
 
 /// Nomor sementara untuk isi yang ditahan.
@@ -938,8 +991,26 @@ async fn file_plan(a: &Arc<App>, name: String, from: Option<Found>, read: impl F
     .map_err(|e| Fail::with("This file can't be read.", e))??;
     let stem = std::path::Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let (token, known) = (token(), from.is_some());
-    a.hold(token.clone(), Held { file: name.clone(), sheets, at, from, folder: None });
+    a.hold(token.clone(), Held { file: name.clone(), sheets, at, from, ..Default::default() });
     Ok(Json(json!({ "token": token, "file": name, "name": stem, "known": known, "sheets": plans })))
+}
+
+/// Sama seperti `file_plan`, untuk CSV besar yang isinya tidak ditahan. `part` berkas sementaranya, kalau dikirim dari halaman.
+async fn long_plan(a: &Arc<App>, found: Found, part: Option<Part>) -> Out {
+    let halt = Halt(Arc::new(AtomicBool::new(false)));
+    let (stop, meter, at) = (halt.0.clone(), a.watch.meter.clone(), clock());
+    let look = tokio::task::spawn_blocking(move || {
+        let out = Look::new(&found, &stop, &meter);
+        desk::release_memory();
+        // Berkas sementaranya ikut sampai di sini, supaya tidak dihapus selama masih dibaca.
+        out.map(|l| (l, part))
+    });
+    let (look, part) = look.await.map_err(|e| Fail::with("This file can't be read.", e))??;
+    let (token, known, file) = (token(), part.is_none(), look.found.name.clone());
+    let cols: Vec<_> = look.tally.iter().zip(&look.head).map(|(t, h)| t.clone().plan(h)).collect();
+    let v = json!({ "token": token, "file": file, "name": look.name, "known": known, "sheets": [{ "name": crate::sync::humanize(&look.name), "rows": look.rows, "cols": cols }] });
+    a.hold(token, Held { file, at, from: known.then(|| look.found.clone()), long: Some(Arc::new(look)), part, ..Default::default() });
+    Ok(Json(v))
 }
 
 /// Tanda berhenti yang menyala sendiri kalau permintaannya ditinggalkan.
@@ -953,9 +1024,9 @@ impl Drop for Halt {
 /// Baca semua berkas di folder ini, dan kirim susunan gabungannya untuk diperiksa.
 async fn folder_plan(a: &Arc<App>, path: PathBuf, deep: bool, token: String) -> Out {
     let halt = Halt(Arc::new(AtomicBool::new(false)));
-    let stop = halt.0.clone();
+    let (stop, meter) = (halt.0.clone(), a.watch.meter.clone());
     let f = tokio::task::spawn_blocking(move || {
-        let out = origin::survey(&path, deep, &stop);
+        let out = origin::survey(&path, deep, &stop, &meter);
         desk::release_memory();
         out
     })
@@ -983,6 +1054,9 @@ async fn pick_new(State(a): Ax, Json(p): Json<PickIn>) -> Out {
         return folder_plan(&a, path, false, token()).await;
     }
     let found = Found::at(&path)?;
+    if is_long(&found.name, found.size) {
+        return long_plan(&a, found, None).await;
+    }
     file_plan(&a, found.name.clone(), Some(found), move || import::read_path(&path)).await
 }
 
@@ -1112,7 +1186,32 @@ async fn folder_commit(a: &Arc<App>, f: Arc<Folder>, sheets: Vec<CommitSheet>) -
     Ok(Json(json!({ "tables": ids, "source": source, "skipped": skipped })))
 }
 
+/// Simpan satu CSV besar.
+async fn long_commit(a: &Arc<App>, held: &Held, sheets: &[CommitSheet]) -> Out {
+    let (Some(look), [s]) = (&held.long, sheets) else { return Err(Fail::new("Pick one table for this file.")) };
+    let source = a.uploads_source()?;
+    let halt = Halt(Arc::new(AtomicBool::new(false)));
+    let o = Origin {
+        name: target(a, source, s)?.unwrap_or_else(|| s.name.clone()),
+        path: held.from.as_ref().map(|f| f.path.to_string_lossy().into_owned()),
+        file: held.file.clone(),
+        at: Some(held.at.clone()),
+        ..Default::default()
+    };
+    let name = a.keep_long(look.clone(), o, &s.cols, s.mode, halt.0.clone()).await?;
+    let ids = name_tables(a, source, vec![(name, s.name.clone(), s.mode)], &format!("From the file {}.", held.file))?;
+    Ok(Json(json!({ "tables": ids, "source": source })))
+}
+
 async fn upload_commit(State(a): Ax, Path(token): Path<String>, Json(c): Json<Commit>) -> Out {
+    if a.held_long(&token) {
+        let held = a.take_held(&token).ok_or_else(|| Fail::new(EXPIRED))?;
+        let out = long_commit(&a, &held, &c.sheets).await;
+        if out.is_err() {
+            a.put_back(token, held);
+        }
+        return out;
+    }
     if a.held_folder(&token).is_some() {
         // Diambil dulu, supaya permintaan kedua tidak menyimpan folder yang sama bersamaan.
         let held = a.take_held(&token).ok_or_else(|| Fail::new(EXPIRED))?;

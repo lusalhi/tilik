@@ -3,7 +3,8 @@
 use crate::app::App;
 use crate::copies::Part;
 use crate::drivers::duck;
-use crate::import::{self, Cell, ColPick, ColPlan, Kind, Misfit, Pile, Sheet, Tally};
+use crate::import::{self, Cell, ColPick, ColPlan, Kind, Misfit, Mode, Pile, Sheet, Tally};
+use crate::long::{Look, Meter, is_long};
 use crate::pick::{self, KINDS, What};
 use crate::query::compile::unique;
 use crate::store::Store;
@@ -25,7 +26,7 @@ const FILES: usize = 2_000;
 const LOOK: usize = 50_000;
 /// Berkas dibaca beberapa sekaligus, selama jumlah ukurannya tidak lebih dari ini.
 const TOGETHER: u64 = 64 << 20;
-const STOPPED: &str = "Reading was stopped.";
+pub const STOPPED: &str = "Reading was stopped.";
 
 /// Tabel ini ditambahkan belakangan tanpa menaikkan versi penyimpanan, sama seperti salinan pertanyaan.
 /// `name` nama tabel di "My files". `path` kosong kalau lokasinya belum diketahui, misalnya karena berkasnya diseret ke halaman.
@@ -259,7 +260,7 @@ fn same(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-fn place(head: &[String], name: &str) -> Option<usize> {
+pub fn place(head: &[String], name: &str) -> Option<usize> {
     head.iter().position(|h| same(h, name))
 }
 
@@ -277,11 +278,48 @@ fn without(names: &[&str]) -> String {
     format!("It has no {} {}.", if names.len() == 1 { "column" } else { "columns" }, quoted(names))
 }
 
+/// Satu lembar dari sebuah berkas. CSV yang besar tidak dimuat ke memori: isinya baru dibaca lagi waktu ditulis ke tabel.
+enum Leaf {
+    Held(Sheet),
+    Long(Arc<Look>),
+}
+impl Leaf {
+    fn name(&self) -> &str {
+        match self {
+            Leaf::Held(s) => &s.name,
+            Leaf::Long(l) => &l.name,
+        }
+    }
+    fn head(&self) -> &[String] {
+        match self {
+            Leaf::Held(s) => &s.head,
+            Leaf::Long(l) => &l.head,
+        }
+    }
+    fn tally(&self, i: usize) -> Tally {
+        match self {
+            Leaf::Held(s) => Tally::of(s.rows.iter().map(|r| &r[i])),
+            Leaf::Long(l) => l.tally[i].clone(),
+        }
+    }
+}
+
+/// Baca satu berkas. `known` berkas besar yang baru saja dilihat, jadi tidak perlu dilihat lagi.
+fn leaves(f: &Found, known: &[Arc<Look>], stop: &AtomicBool, meter: &Meter) -> Res<Vec<Leaf>> {
+    if !is_long(&f.name, f.size) {
+        return Ok(import::read_path(&f.path)?.into_iter().map(Leaf::Held).collect());
+    }
+    Ok(vec![Leaf::Long(match known.iter().find(|l| l.fits(f)) {
+        Some(l) => l.clone(),
+        None => Arc::new(Look::new(f, stop, meter)?),
+    })])
+}
+
 /// Lembar yang dipakai dari satu berkas di folder: yang namanya sama, atau semua yang susunannya cocok.
-fn fitting(sheets: Vec<Sheet>, cols: &[Want], name: Option<&str>) -> Result<Vec<Sheet>, String> {
-    let why = sheets.iter().map(|s| missing(&s.head, cols)).min_by_key(Vec::len).map(|m| without(&m)).unwrap_or_default();
-    let mut ok: Vec<Sheet> = sheets.into_iter().filter(|s| missing(&s.head, cols).is_empty()).collect();
-    if let Some(i) = name.and_then(|n| ok.iter().position(|s| same(&s.name, n))) {
+fn fitting(sheets: Vec<Leaf>, cols: &[Want], name: Option<&str>) -> Result<Vec<Leaf>, String> {
+    let why = sheets.iter().map(|s| missing(s.head(), cols)).min_by_key(Vec::len).map(|m| without(&m)).unwrap_or_default();
+    let mut ok: Vec<Leaf> = sheets.into_iter().filter(|s| missing(s.head(), cols).is_empty()).collect();
+    if let Some(i) = name.and_then(|n| ok.iter().position(|s| same(s.name(), n))) {
         ok = vec![ok.swap_remove(i)];
     }
     if ok.is_empty() { Err(why) } else { Ok(ok) }
@@ -289,8 +327,8 @@ fn fitting(sheets: Vec<Sheet>, cols: &[Want], name: Option<&str>) -> Result<Vec<
 
 /// Lembar yang dipakai dari satu berkas: yang namanya sama, atau yang kolomnya paling cocok.
 /// Berkas CSV hanya punya satu lembar, yang namanya mengikuti nama berkasnya.
-fn chosen(mut sheets: Vec<Sheet>, cols: &[Want], name: Option<&str>) -> Option<Sheet> {
-    let i = name.and_then(|n| sheets.iter().position(|s| same(&s.name, n))).or_else(|| (0..sheets.len()).min_by_key(|i| missing(&sheets[*i].head, cols).len()))?;
+fn chosen(mut sheets: Vec<Leaf>, cols: &[Want], name: Option<&str>) -> Option<Leaf> {
+    let i = name.and_then(|n| sheets.iter().position(|s| same(s.name(), n))).or_else(|| (0..sheets.len()).min_by_key(|i| missing(sheets[*i].head(), cols).len()))?;
     Some(sheets.swap_remove(i))
 }
 
@@ -370,13 +408,13 @@ struct Stage {
 }
 
 /// Baca semua berkasnya ke berkas sementara. Tabel yang sedang dipakai belum disentuh.
-fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Stage> {
+fn gather(part: Part, files: &[Found], known: &[Arc<Look>], o: &Origin, stop: &AtomicBool, meter: &Meter) -> Res<Stage> {
     let mut s = Stage { part, cols: o.cols.clone(), sheet: o.sheet.clone(), marks: vec![], rows: 0, added: vec![], skipped: vec![], doubt: Doubt::default() };
     let had = |n: &str| o.marks.iter().any(|m| m.file == n && !m.skip);
     let (cols, name) = (&o.cols, o.sheet.as_deref());
     // Yang kedua menandai berkas dengan beberapa lembar.
-    let read = |f: &Found| -> Res<(Vec<Sheet>, bool)> {
-        let all = import::read_path(&f.path)?;
+    let read = |f: &Found| -> Res<(Vec<Leaf>, bool)> {
+        let all = leaves(f, known, stop, meter)?;
         let many = all.len() > 1;
         let some = if o.folder { fitting(all, cols, name).map_err(Fail::new)? } else { chosen(all, cols, name).into_iter().collect() };
         if some.is_empty() { Err(Fail::new("The file is empty.")) } else { Ok((some, many)) }
@@ -403,11 +441,11 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
             for x in sheets {
                 if !o.folder {
                     // Berkas dengan satu lembar saja boleh berganti nama lembar. Kolomnya tetap diperiksa di bawah.
-                    if (many || had_many) && let Some(old) = name.filter(|n| !same(n, &x.name)) {
-                        s.doubt.sheet = Some((old.into(), x.name.clone()));
+                    if (many || had_many) && let Some(old) = name.filter(|n| !same(n, x.name())) {
+                        s.doubt.sheet = Some((old.into(), x.name().into()));
                     }
-                    s.sheet = Some(x.name.clone());
-                    let gone: Vec<String> = missing(&x.head, cols).into_iter().map(String::from).collect();
+                    s.sheet = Some(x.name().into());
+                    let gone: Vec<String> = missing(x.head(), cols).into_iter().map(String::from).collect();
                     for w in s.cols.iter_mut().filter(|w| !w.file) {
                         let now = gone.contains(&w.from);
                         if now && !w.lost {
@@ -415,28 +453,35 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
                         }
                         w.lost = now;
                     }
-                    if !cols.iter().any(|w| !w.file && w.kind != Kind::Skip && place(&x.head, &w.from).is_some()) {
+                    if !cols.iter().any(|w| !w.file && w.kind != Kind::Skip && place(x.head(), &w.from).is_some()) {
                         return Err(Fail::new(format!("\"{}\" has none of the columns of this table, so nothing was changed. To replace the table anyway, upload the file and save it as a new table.", f.name)));
                     }
                     // Kolom yang baru ada di berkasnya ikut dimasukkan.
-                    let fresh: Vec<usize> = (0..x.head.len()).filter(|i| !cols.iter().any(|w| same(&w.from, &x.head[*i]))).collect();
+                    let fresh: Vec<usize> = (0..x.head().len()).filter(|i| !cols.iter().any(|w| same(&w.from, &x.head()[*i]))).collect();
                     let mut used: HashSet<String> = cols.iter().map(|w| w.name.to_lowercase()).collect();
                     for i in fresh {
-                        let p = Tally::of(x.rows.iter().map(|r| &r[i])).plan(&x.head[i]);
+                        let p = x.tally(i).plan(&x.head()[i]);
                         s.added.push(p.name.clone());
-                        s.cols.push(Want { from: x.head[i].clone(), name: unique(&mut used, &p.name), kind: p.kind, file: false, lost: false });
+                        s.cols.push(Want { from: x.head()[i].clone(), name: unique(&mut used, &p.name), kind: p.kind, file: false, lost: false });
                     }
                 }
-                let label = if several { format!("{}, {}", f.name, x.name) } else { f.name.clone() };
-                let (x, picks, bad) = arrange(x, &s.cols, &label);
+                let label = if several { format!("{}, {}", f.name, x.name()) } else { f.name.clone() };
+                let (rows, bad) = match x {
+                    Leaf::Held(x) => {
+                        let (x, picks, bad) = arrange(x, &s.cols, &label);
+                        let rows = x.rows.len() as i64;
+                        pile.add(x, &picks)?;
+                        (rows, bad)
+                    }
+                    Leaf::Long(l) => l.pour(&s.cols, &label, &mut pile, stop, meter)?,
+                };
                 for b in bad {
                     match odd.iter_mut().find(|o| o.name == b.name) {
                         Some(o) => o.count += b.count,
                         None => odd.push(b),
                     }
                 }
-                n += x.rows.len() as i64;
-                pile.add(&x, &picks)?;
+                n += rows;
                 first = false;
             }
             s.rows += n;
@@ -456,11 +501,11 @@ fn gather(part: Part, files: &[Found], o: &Origin, stop: &AtomicBool) -> Res<Sta
     Ok(s)
 }
 
-/// Satu tabel yang isinya siap dipindahkan. `new` berarti tabelnya belum ada.
+/// Satu tabel yang isinya siap dipindahkan.
 struct Move {
     part: Part,
     o: Origin,
-    new: bool,
+    mode: Mode,
 }
 
 /// Pindahkan semua isi barunya sekaligus, lalu catat lewat `note` sebelum disahkan. Kalau satu saja gagal, tidak ada tabel yang berubah.
@@ -468,14 +513,19 @@ fn put(path: &Path, all: &[Move], mut note: impl FnMut(&Origin, &str) -> Res<()>
     let parts: Vec<&Path> = all.iter().map(|m| m.part.0.as_path()).collect();
     duck::write_from_all(path, &parts, |c| {
         let mut names = vec![];
-        for (n, Move { o, new, .. }) in all.iter().enumerate() {
-            let (base, mut name, mut i) = (if *new { import::slug(&o.name) } else { o.name.clone() }, String::new(), 1);
-            while name.is_empty() || (*new && c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE table_catalog = current_database() AND lower(table_name) = lower(?)", [&name], |r| r.get::<_, bool>(0))?) {
+        for (n, Move { o, mode, .. }) in all.iter().enumerate() {
+            let new = *mode == Mode::New;
+            let (base, mut name, mut i) = (if new { import::slug(&o.name) } else { o.name.clone() }, String::new(), 1);
+            while name.is_empty() || (new && c.query_row("SELECT COUNT(*) > 0 FROM information_schema.tables WHERE table_catalog = current_database() AND lower(table_name) = lower(?)", [&name], |r| r.get::<_, bool>(0))?) {
                 name = if i == 1 { base.clone() } else { format!("{base}_{i}") };
                 i += 1;
             }
             let t = crate::query::sql::Dialect::Duckdb.ident(&name);
-            c.execute_batch(&format!("DROP TABLE IF EXISTS main.{t}; CREATE TABLE main.{t} AS SELECT * FROM {}.t", duck::part_name(n)))?;
+            if *mode == Mode::Append {
+                import::extend(c, &name, &duck::part_name(n))?;
+            } else {
+                c.execute_batch(&format!("DROP TABLE IF EXISTS main.{t}; CREATE TABLE main.{t} AS SELECT * FROM {}.t", duck::part_name(n)))?;
+            }
             note(o, &name)?;
             names.push(name);
         }
@@ -506,6 +556,8 @@ pub struct Folder {
     pub skipped: Vec<Skipped>,
     /// Lembar yang tidak ikut, dari berkas yang lembar lainnya ikut.
     pub aside: Vec<Skipped>,
+    /// Berkas besar yang sudah dilihat, supaya waktu disimpan cukup dibaca sekali lagi.
+    looks: Vec<Arc<Look>>,
 }
 
 /// Ringkasan satu lembar, tanpa isinya.
@@ -518,18 +570,28 @@ struct Peek {
 }
 
 /// Baca semua berkas di folder ini dan kelompokkan menurut susunan kolomnya. Isinya tidak disimpan di memori.
-pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
+pub fn survey(path: &Path, deep: bool, stop: &AtomicBool, meter: &Meter) -> Res<Folder> {
     let files = list(path, deep)?;
     let below = if deep { 0 } else { walk(path, true).map_or(0, |all| all.len().saturating_sub(files.len())) };
     if files.is_empty() && below == 0 {
         return Err(Fail::new("This folder has no Excel or CSV files."));
     }
     let mut peeks: Vec<Peek> = vec![];
-    let mut skipped = vec![];
+    let (mut skipped, mut looks) = (vec![], vec![]);
     let mut at = 0;
-    each(&files, stop, |f| Ok(import::read_path(&f.path)?.into_iter().map(|s| (import::tally(&s), s.rows.len(), s.name, s.head)).collect::<Vec<_>>()), |f, got| {
+    let read = |f: &Found| {
+        let sum = |x: Leaf| match x {
+            Leaf::Held(s) => (import::tally(&s), s.rows.len(), s.name, s.head, None),
+            Leaf::Long(l) => (l.tally.clone(), l.rows, l.name.clone(), l.head.clone(), Some(l)),
+        };
+        Ok(leaves(f, &[], stop, meter)?.into_iter().map(sum).collect::<Vec<_>>())
+    };
+    each(&files, stop, read, |f, got| {
         match got {
-            Ok(x) => peeks.extend(x.into_iter().map(|(tally, rows, sheet, head)| Peek { file: at, sheet, head, rows, tally })),
+            Ok(x) => peeks.extend(x.into_iter().map(|(tally, rows, sheet, head, look)| {
+                looks.extend(look);
+                Peek { file: at, sheet, head, rows, tally }
+            })),
             Err(e) => skipped.push(Skipped { file: f.name.clone(), why: e.to_string() }),
         }
         at += 1;
@@ -612,7 +674,7 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool) -> Res<Folder> {
         }
     }
     skipped.sort_by_cached_key(|s| order(&s.file));
-    Ok(Folder { path: path.into(), deep, files, below, groups, skipped, aside })
+    Ok(Folder { path: path.into(), deep, files, below, groups, skipped, aside, looks })
 }
 
 // Keadaan berkasnya sekarang
@@ -644,6 +706,8 @@ pub struct Watch {
     looking: Arc<AtomicBool>,
     /// Lokasi yang baru dipilih, selama isinya masih menunggu disetujui.
     pub picked: Mutex<HashMap<String, PathBuf>>,
+    /// Seberapa jauh berkas besar yang sedang ditunggu di dialog unggah sudah dibaca.
+    pub meter: Arc<Meter>,
     /// Jendela pilih berkas hanya dibuka satu.
     asking: Arc<tokio::sync::Mutex<()>>,
 }
@@ -807,7 +871,7 @@ impl App {
                 return Ok(None);
             }
             let files = if was.folder { list(&path, was.deep)? } else { vec![Found::at(&path)?] };
-            let out = gather(part, &files, &was, &stop).map(Some);
+            let out = gather(part, &files, &[], &was, &stop, &Meter::default()).map(Some);
             crate::desk::release_memory();
             out
         })
@@ -822,12 +886,12 @@ impl App {
         }
         (o.at, o.error, o.cols, o.marks, o.sheet) = (Some(at), None, s.cols, s.marks, s.sheet);
         let (rows, files) = (s.rows, o.marks.iter().filter(|m| !m.skip).count());
-        self.settle_files(vec![Move { part: s.part, o, new: false }]).await?;
+        self.settle_files(vec![Move { part: s.part, o, mode: Mode::Replace }]).await?;
         Ok(Done::Fresh { rows, files, added: s.added, skipped: s.skipped })
     }
 
     /// Berkas sementara baru untuk satu pembacaan.
-    fn file_part(&self) -> Part {
+    pub fn file_part(&self) -> Part {
         static TURN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Part(self.dir.join(format!("copy-file-{}-{}.part", std::process::id(), TURN.fetch_add(1, Ordering::Relaxed))))
     }
@@ -838,7 +902,7 @@ impl App {
         let source = self.uploads_source()?;
         // Selama berkasnya dibaca, tabelnya bisa saja sudah dihapus.
         let meta = self.store.meta();
-        if all.iter().any(|m| !m.new && !meta.tables.values().any(|t| t.db_id == source && t.name == m.o.name)) {
+        if all.iter().any(|m| m.mode != Mode::New && !meta.tables.values().any(|t| t.db_id == source && t.name == m.o.name)) {
             return Err(Fail::new("This table was deleted while its file was being read."));
         }
         let (app, path) = (self.clone(), self.uploads_path());
@@ -889,16 +953,17 @@ impl App {
                 cols: wants(&g.head, &j.cols),
                 ..Default::default()
             };
-            todo.push((self.file_part(), o, j.into.is_none()));
+            todo.push((self.file_part(), o, if j.into.is_none() { Mode::New } else { Mode::Replace }));
         }
+        let meter = self.watch.meter.clone();
         let made = tokio::task::spawn_blocking(move || {
             let out = todo
                 .into_iter()
-                .map(|(part, mut o, new)| {
+                .map(|(part, mut o, mode)| {
                     o.at = Some(Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
-                    let s = gather(part, &f.files, &o, &stop)?;
+                    let s = gather(part, &f.files, &f.looks, &o, &stop, &meter)?;
                     o.marks = s.marks;
-                    Ok((Move { part: s.part, o, new }, s.skipped))
+                    Ok((Move { part: s.part, o, mode }, s.skipped))
                 })
                 .collect::<Res<Vec<_>>>();
             crate::desk::release_memory();
@@ -910,6 +975,33 @@ impl App {
         let skipped = if skips.len() == 1 { skips.remove(0) } else { vec![] };
         let names = self.settle_files(moves).await?;
         Ok((names, skipped))
+    }
+
+    /// Simpan satu berkas besar yang sudah diperiksa. `o` catatan asalnya, dengan `name` nama tabelnya.
+    pub async fn keep_long(self: &Arc<App>, look: Arc<Look>, o: Origin, cols: &[ColPick], mode: Mode, stop: Arc<AtomicBool>) -> Res<String> {
+        if cols.len() != look.head.len() {
+            return Err(Fail::new("The column choices don't match the file. Upload it again."));
+        }
+        let (part, meter) = (self.file_part(), self.watch.meter.clone());
+        let read = Origin { sheet: Some(look.name.clone()), cols: wants(&look.head, cols), ..Default::default() };
+        let s = tokio::task::spawn_blocking(move || {
+            // Kolomnya diperiksa dari isi yang tadi, jadi isinya harus masih sama.
+            let now = Found::at(&look.found.path)?;
+            if !look.fits(&now) {
+                return Err(Fail::new("This file changed while you were checking it. Choose it again."));
+            }
+            let out = gather(part, &[look.found.clone()], &[look], &read, &stop, &meter);
+            crate::desk::release_memory();
+            out
+        })
+        .await
+        .map_err(|e| Fail::with("The import stopped unexpectedly.", e))??;
+        let o = match mode {
+            // Isi yang ditambahkan ke isi lama tidak lagi bisa dibaca ulang dari satu berkas.
+            Mode::Append => Origin { name: o.name.clone(), many: true, file: o.file, at: o.at, ..self.store.origin(&o.name)?.unwrap_or_default() },
+            _ => Origin { sheet: s.sheet, cols: s.cols, marks: if o.path.is_some() { s.marks } else { vec![] }, ..o },
+        };
+        Ok(self.settle_files(vec![Move { part: s.part, o, mode }]).await?.remove(0))
     }
 }
 
@@ -937,7 +1029,7 @@ pub fn wants(head: &[String], picks: &[ColPick]) -> Vec<Want> {
 mod tests {
     use super::*;
     use crate::app::Extra;
-    use crate::import::{Job, Mode};
+    use crate::import::Job;
     use crate::last::Last;
     use crate::query::{Ask, Native};
 
@@ -1078,7 +1170,7 @@ mod tests {
             duck::build(&p.0, |c| Ok(c.execute_batch(sql)?)).unwrap();
             p
         };
-        let to = |name: &str, new: bool, part: Part| Move { part, o: Origin { name: name.into(), file: "lain".into(), ..Default::default() }, new };
+        let to = |name: &str, new: bool, part: Part| Move { part, o: Origin { name: name.into(), file: "lain".into(), ..Default::default() }, mode: if new { Mode::New } else { Mode::Replace } };
         let good = "CREATE TABLE t AS SELECT 9 AS a";
         assert!(app.settle_files(vec![to("target", false, part(good)), to("Baru", true, part(good)), to("Gagal", true, part("CREATE TABLE salah(a INT)"))]).await.is_err());
         assert_eq!(rows(&app, "SELECT * FROM target").await, json!([["Medan", 1]]));
@@ -1087,12 +1179,85 @@ mod tests {
         assert_eq!((rows(&app, "SELECT * FROM target").await, rows(&app, "SELECT * FROM baru_2").await, table(&app, "target").id), (json!([[9]]), json!([[9]]), t.id));
     }
 
+    /// CSV besar tidak pernah dimuat utuh, tapi hasilnya harus sama seperti berkas kecil.
+    #[tokio::test]
+    async fn a_large_csv_is_saved_in_pieces() {
+        let (at, app) = place("large");
+        let no = || Arc::new(AtomicBool::new(false));
+        let look = |p: &Path| {
+            let f = Found::at(p).unwrap();
+            assert!(is_long(&f.name, f.size));
+            Arc::new(Look::new(&f, &no(), &Meter::default()).unwrap())
+        };
+        let picks = |l: &Look| -> Vec<ColPick> { l.tally.iter().zip(&l.head).map(|(t, h)| t.clone().plan(h)).map(|c| ColPick { name: c.name, kind: c.kind }).collect() };
+        let text = |head: &str, n: usize, row: &dyn Fn(usize) -> String| std::iter::once(head.to_string()).chain((1..=n).map(row)).collect::<Vec<_>>().join("\n");
+        let origin = |p: &Path, name: &str| Origin { name: name.into(), path: Some(p.to_string_lossy().into_owned()), file: "Jual.csv".into(), at: Some("2026-01-01 00:00:00".into()), ..Default::default() };
+
+        // Pecahan baru muncul di baris-baris terakhir, jadi tipe kolomnya baru melebar di tengah jalan.
+        let p = at.put("Jual.csv", text("No;Kota;Nilai;Tanggal;Buang", 500, &|i| format!("{i};Kota {};{};{:02}/01/2026;x", i % 7, if i > 480 { "1.000,5".into() } else { format!("{i}.000") }, i % 28 + 1)));
+        let l = look(&p);
+        let mut cols = picks(&l);
+        (cols[1].name, cols[4].kind) = ("city".into(), Kind::Skip);
+        assert_eq!(app.keep_long(l.clone(), origin(&p, "Jual"), &cols, Mode::New, no()).await.unwrap(), "jual");
+        let sum = "SELECT count(*), sum(\"No\"), sum(\"Nilai\"), count(DISTINCT city), min(\"Tanggal\")::VARCHAR FROM jual";
+        assert_eq!(rows(&app, sum).await, json!([[500, 125_250, 115_440_000.0 + 20_010.0, 7, "2026-01-01"]]));
+        assert_eq!(rows(&app, "SELECT * FROM jual ORDER BY 1 LIMIT 1").await[0].as_array().unwrap().len(), 4);
+        let t = table(&app, "jual");
+        assert!(matches!(app.refresh_file(&t, None, false, true).await.unwrap(), Done::Same));
+
+        // Isinya diperbarui: penulisan angkanya berganti, dan ada kolom baru.
+        at.put("Jual.csv", text("Kota,Nilai,No,Tanggal,Buang,Baru", 300, &|i| format!("Kota {i},\"{i},000.25\",{i},2026-02-01,x,{i}")));
+        assert_eq!(fresh(app.refresh_file(&t, None, false, true).await.unwrap()), (300, 1, vec!["Baru".to_string()], vec![]));
+        assert_eq!(rows(&app, "SELECT count(*), sum(\"Nilai\"), sum(\"Baru\") FROM jual").await, json!([[300, 45_150_000.0 + 75.0, 45_150]]));
+        // Yang tidak bisa dibaca lagi dihitung di seluruh berkas, dan ditanyakan dulu.
+        at.put("Jual.csv", text("Kota,Nilai,No,Tanggal,Buang,Baru", 300, &|i| format!("Kota {i},{},{i},2026-02-01,x,{i}", if i % 100 == 0 { "kosong".into() } else { i.to_string() })));
+        let odd = ask(app.refresh_file(&t, None, false, false).await.unwrap()).0.misfit;
+        assert_eq!((odd.len(), odd[0].name.as_str(), odd[0].count, odd[0].example.as_str()), (1, "Nilai", 3, "kosong"));
+        assert_eq!(table(&app, "jual").id, t.id);
+
+        // Berkasnya berganti di antara diperiksa dan disimpan.
+        let e = app.keep_long(l, origin(&p, "Lain"), &cols, Mode::New, no()).await.unwrap_err();
+        assert!(e.message.contains("changed while"), "{}", e.message);
+
+        // Ditambahkan ke tabel lama: yang tidak muat diperlebar, yang kosong tidak mengubah apa-apa, yang tidak ada kosong.
+        let more = at.put("Tambah.csv", text("no,CITY,Nilai,Baru", 200, &|i| format!("A{i},Kota {i},,{i}.5")));
+        let l = look(&more);
+        assert_eq!(app.keep_long(l.clone(), origin(&more, "jual"), &picks(&l), Mode::Append, no()).await.unwrap(), "jual");
+        assert_eq!(rows(&app, "SELECT count(*), count(\"Nilai\"), count(\"Tanggal\"), min(\"No\"), max(\"No\"), sum(\"Baru\") FROM jual").await, json!([[500, 300, 300, "1", "A99", 45_150.0 + 20_200.0]]));
+        assert_eq!(rows(&app, "SELECT DISTINCT typeof(\"Nilai\") FROM jual").await, json!([["DOUBLE"]]));
+        assert!(app.store.origin("jual").unwrap().unwrap().many);
+        let wrong = at.put("Salah.csv", text("No,Asing", 600, &|i| format!("{i},{i}")));
+        let l = look(&wrong);
+        assert!(app.keep_long(l.clone(), origin(&wrong, "jual"), &picks(&l), Mode::Append, no()).await.unwrap_err().message.contains("\"Asing\" doesn't exist"));
+        assert_eq!(rows(&app, "SELECT count(*) FROM jual").await, json!([[500]]));
+        assert!(std::fs::read_dir(&at.0).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".part")));
+    }
+
+    #[tokio::test]
+    async fn a_folder_can_mix_large_and_small_files() {
+        let (at, app) = place("mixed");
+        let no = || AtomicBool::new(false);
+        at.put("2026-01.csv", "Kota,Nilai\n".to_string() + &(1..=500).map(|i| format!("Medan,\"{i},000\"\n")).collect::<String>());
+        at.put("2026-02.csv", "Nilai;Kota\n2.000;Ambon\n");
+        at.put("asing.csv", "Entah\n".to_string() + &"x\n".repeat(2000));
+        let f = Arc::new(survey(&at.0.join("in"), false, &no(), &Meter::default()).unwrap());
+        assert_eq!((f.groups.len(), f.groups[0].rows, f.groups[0].files, f.looks.len(), f.skipped.len()), (1, 501, 2, 2, 1));
+        // Koma dan titik berarti ribuan di berkas yang berbeda, jadi tiap berkas dibaca dengan caranya sendiri.
+        let cols = f.groups[0].cols.iter().map(|c| ColPick { name: c.name.clone(), kind: if c.name == "Nilai" { Kind::NumberEach } else { c.kind } }).collect();
+        let (names, _) = app.keep_folder(f, vec![Join { group: 0, cols, name: "Gabungan".into(), into: None }], Arc::new(no())).await.unwrap();
+        let sql = format!("SELECT \"File\", count(*), sum(\"Nilai\") FROM {} GROUP BY 1 ORDER BY 1", names[0]);
+        assert_eq!(rows(&app, &sql).await, json!([["2026-01.csv", 500, 125_250_000], ["2026-02.csv", 1, 2000]]));
+        // Diperbarui dengan aturan yang sama.
+        at.put("2026-03.csv", "Kota,Nilai\n".to_string() + &"Palu,5\n".repeat(1000));
+        assert_eq!(fresh(app.refresh_file(&table(&app, &names[0]), None, false, true).await.unwrap()).0, 1501);
+    }
+
     #[tokio::test]
     async fn sheets_that_are_not_used_are_listed() {
         let (at, _app) = place("aside");
         at.put("a.xlsx", book(&[("Data", &[&["Kota", "Jumlah"], &["Medan", "1"]]), ("Catatan", &[&["Isi"], &["x"]]), ("Kosong", &[&["Entah"]])]));
         at.put("b.xlsx", book(&[("Data", &[&["Kota", "Jumlah"], &["Ambon", "2"]]), ("Lama", &[&["Kota", "Jumlah"], &["Palu", "3"]])]));
-        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).unwrap();
         assert_eq!((f.groups.len(), f.groups[0].files, f.groups[0].rows, f.skipped.len()), (1, 2, 2, 0));
         assert_eq!(f.aside.iter().map(|s| format!("{}: {}", s.file, s.why)).collect::<Vec<_>>(), ["a.xlsx, Catatan: Its columns are completely different.", "b.xlsx, Lama: Another sheet of this file is used."]);
 
@@ -1101,7 +1266,7 @@ mod tests {
         at.put("c.xlsx", book(&[("Stok", stock), ("Arsip", stock), ("Sebagian", &[&["Barang", "Rak"], &["Teh", "B"]])]));
         at.put("d.xlsx", book(&[("Stok", stock)]));
         at.put("e.csv", "Barang,Sisa\nGula,2\n");
-        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).unwrap();
         assert_eq!((f.groups.len(), f.skipped.len(), f.skipped[0].why.as_str()), (2, 1, "It has no column \"Rak\"."));
         assert_eq!(f.aside[2..].iter().map(|s| format!("{}: {}", s.file, s.why)).collect::<Vec<_>>(), ["c.xlsx, Arsip: Another sheet of this file is used.", "c.xlsx, Sebagian: It has no column \"Sisa\"."]);
     }
@@ -1192,12 +1357,12 @@ mod tests {
         at.put("lama/jual 0.csv", "Kota,Jumlah,Hari\nPalu,9,2025-12-01\n");
         let dir = at.0.join("in");
         let no = || AtomicBool::new(false);
-        let f = survey(&dir, false, &no()).unwrap();
+        let f = survey(&dir, false, &no(), &Meter::default()).unwrap();
         assert_eq!((f.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), f.below), (vec!["catatan.csv", "jual 1.xlsx", "jual 2.csv", "jual 10.csv", "rusak.xlsx"], 1));
         assert_eq!(f.groups.iter().map(|g| (g.files, g.rows, g.cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>())).collect::<Vec<_>>(), [(3, 3, vec!["Hari", "Kota", "Jumlah", "File"])]);
         assert_eq!(f.skipped.iter().map(|s| s.file.as_str()).collect::<Vec<_>>(), ["catatan.csv", "rusak.xlsx"]);
         assert_eq!(f.skipped[0].why, "Its columns are completely different.");
-        assert!(survey(&dir, false, &AtomicBool::new(true)).err().unwrap().message == STOPPED);
+        assert!(survey(&dir, false, &AtomicBool::new(true), &Meter::default()).err().unwrap().message == STOPPED);
 
         let picks = |f: &Folder| f.groups[0].cols.iter().map(|c| ColPick { name: c.name.clone(), kind: c.kind }).collect::<Vec<_>>();
         // Titik di "1.000" bisa berarti ribuan, tapi "2.5" di berkas lain berarti desimal.
@@ -1227,7 +1392,7 @@ mod tests {
         assert!(matches!(app.refresh_file(&t, None, false, true).await.unwrap(), Done::Same));
 
         // Dengan subfolder, menggantikan tabel yang sama.
-        let f = survey(&dir, true, &no()).unwrap();
+        let f = survey(&dir, true, &no(), &Meter::default()).unwrap();
         assert_eq!((f.below, f.files.iter().any(|f| f.name == "lama/jual 0.csv")), (0, true));
         let cols = picks(&f);
         app.keep_folder(Arc::new(f), vec![Join { group: 0, cols, name: String::new(), into: Some("penjualan".into()) }], go).await.unwrap();
@@ -1243,19 +1408,19 @@ mod tests {
         for m in ["Jan", "Feb"] {
             at.put(&format!("{m}.xlsx"), book(&[("Jual", jual), ("Stok", stok)]));
         }
-        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).unwrap();
         assert_eq!(f.groups.iter().map(|g| (g.name.as_str(), g.files, g.rows, g.sheet.as_deref())).collect::<Vec<_>>(), [("Jual", 2, 2, Some("Jual")), ("Stok", 2, 2, Some("Stok"))]);
         assert!(f.skipped.is_empty());
         // Lembar per bulan di satu berkas digabung semuanya.
         let (at, _app) = place("months");
         at.put("2026.xlsx", book(&[("Jan", jual), ("Feb", jual), ("Mar", jual)]));
-        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).unwrap();
         assert_eq!((f.groups.len(), f.groups[0].rows, &f.groups[0].sheet), (1, 3, &None));
         // Folder kosong dijelaskan, dan yang isinya hanya di subfolder tetap bisa dilanjutkan.
         let (at, _app) = place("empty");
-        assert!(survey(&at.0.join("in"), false, &AtomicBool::new(false)).is_err());
+        assert!(survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).is_err());
         at.put("a/b.csv", "x\n1\n");
-        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).unwrap();
         assert_eq!((f.files.len(), f.below, f.groups.len()), (0, 1, 0));
     }
 
@@ -1265,7 +1430,7 @@ mod tests {
         at.put("a.csv", "Kota;Total;Berat\nMedan;1.234,5;2,5\n");
         at.put("b.csv", "Kota,Total,Berat\nAmbon,\"1,234.5\",\"1,000\"\n");
         at.put("c.csv", "Kota;Total;Berat\nPalu;1.000;7\n");
-        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false)).unwrap();
+        let f = survey(&at.0.join("in"), false, &AtomicBool::new(false), &Meter::default()).unwrap();
         let c = &f.groups[0].cols;
         // "Berat" masih bisa dibaca dengan satu cara, jadi hanya diberi peringatan.
         assert_eq!((c[1].kind, c[2].kind), (Kind::NumberEach, Kind::NumberDot));
