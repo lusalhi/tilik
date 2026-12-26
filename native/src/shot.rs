@@ -42,7 +42,7 @@ fn inside(c: &Rc<Chart>, w: f64, h: f64, seen: Seen, card: bool) -> Shot {
         "table" => crate::table::sheet(c, w, h, seen, card),
         "pivot" => crate::table::woven(c, w, h, seen, card),
         _ => {
-            for part in crate::plot::draw(c, w, h, None, &seen.off.get_untracked()) {
+            for part in crate::plot::draw(c, w, h, None, &seen.off.get_untracked(), seen.zoom.get_untracked()) {
                 // Bagian yang bisa digulir digambar persis di gulirannya yang sekarang.
                 let down = if part.tall > part.h + 0.5 { seen.at.get_untracked().1 } else { 0.0 };
                 g.inside(part.sketch, (0.0, part.y, w, part.h), (0.0, -down));

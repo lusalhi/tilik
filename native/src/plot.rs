@@ -2,6 +2,7 @@
 use crate::data::Col;
 use crate::format::{Fmt, axis, brief, date, num, pieces, running, show, show_n, stamp};
 use crate::look::*;
+use crate::maps::{Pan, Zoom};
 use crate::model::*;
 use crate::sketch::{Op, Side, Sketch, round, through, tight_wide};
 use nsh_core::prelude::AdaptiveColor;
@@ -91,10 +92,12 @@ pub struct Part {
     pub tall: f64,
     pub sketch: Sketch,
     pub find: Option<Find>,
+    /// Isinya peta yang bisa digeser dan diperbesar.
+    pub pan: Option<Pan>,
 }
 
-/// Gambar satu grafik di tempat selebar w dan setinggi h.
-pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<Part> {
+/// Gambar satu grafik di tempat selebar w dan setinggi h. zoom: perbesaran peta kalau berbeda dari yang disimpan.
+pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off, zoom: Option<Zoom>) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut top = 0.0;
     // Deret yang tidak ikut digambar disebut di bawah grafiknya.
@@ -120,7 +123,7 @@ pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<P
         say(s, &mut parts);
     }
     let body = |top: f64| (h - top).max(0.0);
-    let one = |top: f64, (sketch, find): (Sketch, Option<Find>)| vec![Part { y: top, h: body(top), tall: body(top), sketch, find }];
+    let one = |top: f64, (sketch, find): (Sketch, Option<Find>)| vec![Part { y: top, h: body(top), tall: body(top), sketch, find, ..Part::default() }];
     let kind = c.opts.kind.as_str();
     let more = match (kind, &c.model) {
         ("heat", _) => {
@@ -130,6 +133,15 @@ pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<P
             }
             grid.draw(c, w, body(top), act)
         }
+        ("map", _) => match &c.map {
+            Some(map) => {
+                if let (true, Some(s)) = (c.opts.head, map.say(c)) {
+                    say(&s, &mut parts);
+                }
+                map.draw(c, w, body(top), act, zoom)
+            }
+            None => Vec::new(),
+        },
         ("flow", _) => {
             let flow = crate::cells::Streams::new(c);
             if let (true, Some(s)) = (c.opts.head, flow.say(c)) {
@@ -171,7 +183,7 @@ pub fn draw(c: &Rc<Chart>, w: f64, h: f64, act: Option<Act>, off: &Off) -> Vec<P
         _ => Vec::new(),
     };
     // Yang ini letaknya dihitung dari bawah angka utama, yang lain sudah dari atas kartu.
-    let below = if matches!(kind, "heat" | "flow" | "funnel" | "row") { top } else { 0.0 };
+    let below = if matches!(kind, "heat" | "map" | "flow" | "funnel" | "row") { top } else { 0.0 };
     parts.extend(more.into_iter().map(|p| Part { y: p.y + below, ..p }));
     if left > 0 {
         parts.insert(0, Part { h: full, tall: full, sketch: foot, ..Part::default() });

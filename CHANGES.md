@@ -4,6 +4,12 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 
 ## Next
 
+**Maps**
+- A new kind of chart: **Map**. Color countries, the 38 provinces of Indonesia or the US states by a number, or show every row with a latitude and longitude as a point, with its own size and color.
+- Tilik picks the right map from the names in your data. Names in English or Indonesian, codes and common abbreviations are all recognized, and names that are not on the map are listed below it.
+- Zoom with the buttons on the map, or with the mouse wheel when the peek is open, and drag to move. Choose **Always start from this view** in **Display** to keep it, also on dashboards and slides.
+- The maps come with Tilik and work without internet. They show borders, not streets.
+
 **Slides**
 - Make slides from a dashboard or from scratch. Place text, charts, tables, shapes and pictures anywhere, in any color.
 - Numbers on slides follow your data, also inside a sentence. Each slide can have its own filter.

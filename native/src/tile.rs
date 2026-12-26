@@ -8,6 +8,7 @@ use crate::edit::title_panel;
 use crate::files::card_age;
 use crate::format::ago;
 use crate::look::*;
+use crate::maps::Zoom;
 use crate::model::{Chart, blocked, is_kpi};
 use crate::over::{Row, item};
 use crate::plot::{Act, Dot, Find, Hit, Off, Part, draw};
@@ -370,10 +371,12 @@ pub struct Seen {
     pub sort: Signal<Option<(usize, bool)>>,
     /// Sejauh apa isinya digulir: ke kanan dan ke bawah.
     pub at: Signal<(f64, f64)>,
+    /// Perbesaran petanya, kalau sudah diubah.
+    pub zoom: Signal<Option<Zoom>>,
 }
 impl Seen {
     pub fn new() -> Seen {
-        Seen { off: signal(Rc::new(Off::new())), sort: signal(None), at: signal((0.0, 0.0)) }
+        Seen { off: signal(Rc::new(Off::new())), sort: signal(None), at: signal((0.0, 0.0)), zoom: signal(None) }
     }
 }
 /// Apa yang sedang ditunjuk di satu kartu.
@@ -383,12 +386,14 @@ pub struct Hover {
     pub act: Signal<Option<Act>>,
     pub seen: Seen,
     pub click: Signal<Option<Click>>,
+    /// Halamannya tidak bisa digulir, jadi roda tetikus boleh memperbesar peta.
+    pub wheel: bool,
 }
 impl Hover {
     pub fn new(sh: Shell, seen: Seen) -> Hover {
-        Hover { sh, act: signal(None), seen, click: signal_with(None, SignalEquals::Never) }
+        Hover { sh, act: signal(None), seen, click: signal_with(None, SignalEquals::Never), wheel: false }
     }
-    fn over(&self, find: &Option<Find>, e: &MouseEvent) {
+    fn over(&self, find: Option<Find>, e: &MouseEvent) {
         let hit = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64));
         let (x, y) = (e.page_position.x.0 as f64, e.page_position.y.0 as f64);
         self.act.set(hit.as_ref().map(|h| h.act));
@@ -398,7 +403,7 @@ impl Hover {
         self.act.set(None);
         self.sh.hint.set(None);
     }
-    fn press(&self, find: &Option<Find>, e: &PressEvent) {
+    fn press(&self, find: Option<Find>, e: &PressEvent) {
         let Some(hit) = find.as_ref().and_then(|f| f(e.position.x.0 as f64, e.position.y.0 as f64)) else { return };
         if let (Some(dot), Some(click)) = (&hit.dot, self.click.get_untracked()) {
             self.leave();
@@ -416,11 +421,72 @@ impl Hover {
     }
     /// Gambar yang menanggapi tetikus.
     pub fn area(self, find: Option<Find>, w: f64, h: f64, paint: impl Fn(bool) -> Painter + 'static) -> View {
+        let b = self;
+        b.sheet(move || find.clone(), move |f, e| b.press(f, e), w, h, paint)
+    }
+    /// Sama, tapi letak isinya bisa berubah selama elemennya masih sama.
+    fn sheet(self, find: impl Fn() -> Option<Find> + 'static, press: impl Fn(Option<Find>, &PressEvent) + 'static, w: f64, h: f64, paint: impl Fn(bool) -> Painter + 'static) -> View {
         let (a, b) = (Rc::new(find), self);
         let c = a.clone();
-        view().w(p(w)).h(p(h)).flex_none().on_mouse_move(move |e: &MouseEvent| b.over(&a, e)).on_mouse_leave(move |_: &MouseEvent| b.leave()).on_press(move |e: &PressEvent| b.press(&c, e))
+        view().w(p(w)).h(p(h)).flex_none().on_mouse_move(move |e: &MouseEvent| b.over(a(), e)).on_mouse_leave(move |_: &MouseEvent| b.leave()).on_press(move |e: &PressEvent| press(c(), e))
             .child(canvas(move || paint(dark())).w(p(w)).h(p(h)).pointer_events(PointerEvents::None))
     }
+}
+
+/// Peta yang bisa digeser dan diperbesar. i: letaknya di antara bagian grafiknya.
+fn roam(sheet: Rc<Sheet>, i: usize, w: f64, h: f64, on: Hover) -> View {
+    let zoom = on.seen.zoom;
+    let now = { let sheet = sheet.clone(); move || sheet.at(on.act.get_untracked(), zoom.get_untracked()) };
+    let pan = { let now = now.clone(); move || now().get(i).and_then(|p| p.pan) };
+    // Setelah digeser, tetikus yang dilepas bukan klik.
+    let (moved, from, near) = (Rc::new(Slot::new(false)), Rc::new(Slot::new(None)), signal(false));
+    let was = moved.clone();
+    let area = on.sheet(move || now().get(i).and_then(|p| p.find.clone()), move |f, e| if !was.replace(false) { on.press(f, e) }, w, h, move |dark| sheet.at(on.act.get(), zoom.get()).get(i).map_or(Painter::new(), |p| p.sketch.painter(dark)));
+    let (grant, moves, wheel, grow) = (pan.clone(), pan.clone(), pan.clone(), pan.clone());
+    let (m1, m2, f1) = (moved.clone(), moved, from.clone());
+    let area = area
+        // Di layar sentuh yang sempit, geseran jari baru dipakai petanya setelah diperbesar. Sebelum itu halamannya yang bergulir.
+        .claim_touches(TouchClaim::on_start().ask(move |r: &ClaimRequest| if untracked(roomy) || zoom.with_untracked(Option::is_some) { r.claim() })).keep_touches(true)
+        .on_responder_grant(move |_: &ResponderEvent| {
+            m1.set(false);
+            // Tablet cukup lebar untuk menggeser, tapi juga tidak punya tetikus.
+            near.set(true);
+            f1.set(grant().map(|p| p.now));
+        })
+        .on_responder_move(move |e: &ResponderEvent| {
+            let (dx, dy) = (e.gesture.delta.x.0 as f64, e.gesture.delta.y.0 as f64);
+            if m2.get() || dx.hypot(dy) > 4.0 {
+                m2.set(true);
+                on.leave();
+                if let (Some(p), Some(from)) = (moves(), from.get()) {
+                    zoom.set(Some(p.drag(from, dx, dy)));
+                }
+            }
+        })
+        .when(on.wheel, |v| v.on_wheel(move |e: &WheelEvent| if let Some(pan) = wheel() {
+            let by = (-e.delta.points(p(34.0)).y.0 as f64 / 240.0).clamp(-0.7, 0.7).exp();
+            on.leave();
+            zoom.set(Some(pan.grow_at(by, (e.position.x.0 as f64, e.position.y.0 as f64))));
+        }));
+    let step = move |name: &'static str, sign: &str, by: f64| {
+        let (a, b) = (grow.clone(), grow.clone());
+        tool(name, 28.0, icon(sign, 14.0)).opacity(move || {
+            zoom.get();
+            if a().is_some_and(|p| p.can(by)) { 1.0f32 } else { 0.36 }
+        }).on_press(move || if let Some(p) = b().filter(|p| p.can(by)) {
+            on.leave();
+            zoom.set(Some(p.grow(by)));
+        })
+    };
+    // Di layar yang sempit biasanya tidak ada tetikus yang memunculkannya.
+    let seen = move || near.get() || zoom.with(Option::is_some) || !roomy();
+    view().size_full().on_mouse_enter(move |_: &MouseEvent| near.set(true)).on_mouse_leave(move |_: &MouseEvent| near.set(false)).child(area)
+        .when(w >= 240.0 && h >= 130.0, |v| v.child(view().absolute().right(p(0.0)).top(p(0.0)).rounded(p(8.0)).bg(CARD).border(p(1.0)).border_color(LINE).soft().opacity(move || if seen() { 1.0f32 } else { 0.0 }).pointer_events(move || if seen() { PointerEvents::Auto } else { PointerEvents::None }).focus_within(|s| s.opacity(1.0))
+            .child(step("Zoom in", "plus", 1.6)).child(step("Zoom out", "minus", 1.0 / 1.6))
+            .child(when(move || zoom.with(Option::is_some), move || tool("Back to the first view", 28.0, icon("undo", 14.0)).on_press(move || {
+                on.leave();
+                zoom.set(None);
+            })))))
 }
 
 /// Gambar terakhir satu kartu. Dihitung sekali untuk semua bagiannya setiap kali yang ditunjuk berganti.
@@ -429,16 +495,17 @@ struct Sheet {
     w: f64,
     h: f64,
     off: Rc<Off>,
-    last: RefCell<Option<(Option<Act>, Rc<Vec<Part>>)>>,
+    last: RefCell<Option<(Pointed, Rc<Vec<Part>>)>>,
 }
+type Pointed = (Option<Act>, Option<Zoom>);
 impl Sheet {
-    fn at(&self, act: Option<Act>) -> Rc<Vec<Part>> {
+    fn at(&self, act: Option<Act>, zoom: Option<Zoom>) -> Rc<Vec<Part>> {
         let mut last = self.last.borrow_mut();
         match &*last {
-            Some((a, parts)) if *a == act => parts.clone(),
+            Some((a, parts)) if *a == (act, zoom) => parts.clone(),
             _ => {
-                let parts = Rc::new(draw(&self.chart, self.w, self.h, act, &self.off));
-                *last = Some((act, parts.clone()));
+                let parts = Rc::new(draw(&self.chart, self.w, self.h, act, &self.off, zoom));
+                *last = Some(((act, zoom), parts.clone()));
                 parts
             }
         }
@@ -456,13 +523,16 @@ pub fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover) -> View {
     let chart = c.clone();
     view().w(p(w)).h(p(h)).child(dynamic(move || {
         let sheet = Rc::new(Sheet { chart: chart.clone(), w, h, off: on.seen.off.get(), last: RefCell::default() });
-        let parts = sheet.at(None);
+        let (parts, zoom) = (sheet.at(None, None), on.seen.zoom);
         on.seen.at.set((0.0, 0.0));
         parts.iter().enumerate().map(|(i, part)| {
             let sheet = sheet.clone();
             let tall = part.tall.max(part.h);
-            let area = on.area(part.find.clone(), w, tall, move |dark| sheet.at(on.act.get()).get(i).map_or(Painter::new(), |p| p.sketch.painter(dark)));
             let spot = view().absolute().left(p(0.0)).top(p(part.y)).w(p(w)).h(p(part.h));
+            if part.pan.is_some() {
+                return spot.child(roam(sheet, i, w, tall, on));
+            }
+            let area = on.area(part.find.clone(), w, tall, move |dark| sheet.at(on.act.get(), zoom.get()).get(i).map_or(Painter::new(), |p| p.sketch.painter(dark)));
             if tall > part.h + 0.5 { spot.child(scroll().size_full().on_scroll(move |e: &ScrollEvent| {
                 on.seen.at.set((0.0, e.offset.y.0 as f64));
                 on.leave();

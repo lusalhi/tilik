@@ -191,6 +191,11 @@ fn cards(app: &App, id: i64) -> Res<()> {
         json!({ "type": "flow" }),
     )?;
 
+    // Satu titik per cabang, sebesar pendapatannya.
+    let at = |n: &str| -> Res<Value> { Ok(json!({ "col": { "field": f("branches", n)?, "via": f("orders", "branch_id")? } })) };
+    let o = save("Where revenue comes from", "", trx, json!({ "aggs": [revenue], "groups": [{ "col": branch }, at("latitude")?, at("longitude")?] }), json!({ "type": "map" }))?;
+    save("Revenue by province", "", trx, json!({ "aggs": [revenue], "groups": [at("province")?] }), json!({ "type": "map" }))?;
+
     let on = |city: Value, time: Value| json!({ "maps": { "time": { "col": time }, "city": { "col": city } } });
     let city = json!({ "field": f("branches", "city")?, "via": f("orders", "branch_id")? });
     let here = || on(city.clone(), time.clone());
@@ -214,6 +219,7 @@ fn cards(app: &App, id: i64) -> Res<()> {
         tile(i, 15, 21, 9, 9, joined),
         tile(g, 0, 30, 15, 8, here()),
         tile(k, 15, 30, 9, 8, here()),
+        tile(o, 0, 38, 24, 10, here()),
     ];
     let board = app.store.save_board(&Board {
         id: 0,

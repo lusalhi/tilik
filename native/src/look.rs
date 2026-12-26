@@ -13,6 +13,7 @@ tones! {
     CARD 0xffffff 0x252a2e
     RAISE 0xffffff 0x23272b
     WASH 0xe6eaed 0x2c3136
+    SEA 0xf5f7f8 0x1a1d20
     SUM 0xf3f5f6 0x282d31
     LIFT 0xffffff 0x3a4147
     INK 0x17191c 0xeef0f2
@@ -98,6 +99,9 @@ pub fn shade(at: f32) -> AdaptiveColor {
         _ => RAMP[i],
     }
 }
+
+/// Tulisan di atas tingkat warna yang sudah jauh dari latarnya, yaitu yang terakhir-terakhir.
+pub const ON_SHADE: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x0c0d0f);
 
 /// Transparansinya boleh beda di mode terang dan gelap.
 pub fn fade(c: AdaptiveColor, light: f32, dark: f32) -> AdaptiveColor {

@@ -18,7 +18,7 @@ pub fn sign(x: &Item) -> &'static str {
         ("deck", _) => "layers",
         (_, "box") => "spread",
         (_, "share") => "stacked",
-        (_, s) => ["table", "number", "trend", "gauge", "line", "area", "bar", "combo", "row", "pie", "waterfall", "scatter", "funnel", "flow", "heat", "pivot"].into_iter().find(|k| *k == s).unwrap_or("table"),
+        (_, s) => ["table", "number", "trend", "gauge", "line", "area", "bar", "combo", "row", "pie", "waterfall", "scatter", "funnel", "flow", "heat", "map", "pivot"].into_iter().find(|k| *k == s).unwrap_or("table"),
     }
 }
 pub fn kind(x: &Item) -> &'static str {

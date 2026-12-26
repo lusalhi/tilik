@@ -20,6 +20,154 @@ fn pct(a: f64, b: f64) -> String {
     if b == 0.0 { "\u{2013}".into() } else { crate::format::num(a / b * 100.0, 0, if a / b < 0.1 { 1 } else { 0 }) + "%" }
 }
 
+/// Tingkat warna menurut nilainya, paling banyak lima: makin tua warnanya, makin besar nilainya.
+#[derive(Default)]
+pub struct Levels {
+    pub cuts: Vec<f64>,
+    whole: bool,
+}
+impl Levels {
+    /// Batas yang jaraknya sama, dengan angka bulat supaya keterangannya enak dibaca.
+    pub fn even(vals: &[f64]) -> Levels {
+        let (lo, hi) = vals.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, v| (a.0.min(*v), a.1.max(*v)));
+        let whole = vals.iter().all(|v| v.fract() == 0.0);
+        let mut cuts = Vec::new();
+        for k in (1..=6).rev().filter(|_| hi > lo) {
+            cuts = nice(lo, hi, k as f64, whole).ticks.into_iter().filter(|t| *t > lo && *t <= hi).collect();
+            if cuts.len() <= 4 {
+                break;
+            }
+        }
+        cuts.truncate(4);
+        Levels { cuts, whole }
+    }
+    /// Batas di celah antara nilai-nilai yang berdekatan. Dipakai peta, karena satu wilayah sering jauh lebih besar dari yang lain
+    /// dan batas yang jaraknya sama membuat sisanya sewarna semua.
+    pub fn apart(vals: &[f64]) -> Levels {
+        let whole = vals.iter().all(|v| v.fract() == 0.0);
+        let mut v = vals.to_vec();
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        // Ribuan nilai cukup diwakili sebagian, asal yang terkecil dan terbesarnya ikut.
+        if v.len() > 300 {
+            v = (0..300).map(|i| v[i * (v.len() - 1) / 299]).collect();
+        }
+        let cuts = clusters(&v, 5).into_iter().map(|i| between(v[i - 1], v[i])).collect();
+        Levels { cuts, whole }
+    }
+    /// Tingkat ini di deretan warnanya, dari 0 sampai 4.
+    fn depth(&self, level: usize) -> f32 {
+        if self.cuts.is_empty() { 2.0 } else { level as f32 * 4.0 / self.cuts.len() as f32 }
+    }
+    fn ink(&self, level: usize) -> AdaptiveColor {
+        shade(self.depth(level))
+    }
+    /// Apakah warnanya sudah terlalu tua untuk tulisan biasa, jadi perlu ON_SHADE.
+    pub fn deep(&self, v: f64) -> bool {
+        self.depth(self.level(v)) > 2.5
+    }
+    fn level(&self, v: f64) -> usize {
+        self.cuts.iter().filter(|t| v >= **t).count()
+    }
+    pub fn of(&self, v: f64) -> AdaptiveColor {
+        self.ink(self.level(v))
+    }
+    /// Keterangan warnanya, setinggi 18. Kalau tidak muat sebaris, tinggal deretan warna dengan batas di kedua ujungnya.
+    /// none: ada bagian tanpa data yang juga perlu disebut.
+    pub fn key(&self, g: &mut Sketch, c: &Chart, vc: &Col, w: f64, y: f64, none: bool) {
+        let (Some(first), Some(last)) = (self.cuts.first(), self.cuts.last()) else { return };
+        let f = c.opts.fmt(vc);
+        let say = |v: f64| brief(v, vc, f, 1);
+        let mut steps = vec![(format!("Under {}", say(*first)), self.ink(0))];
+        for (i, t) in self.cuts.windows(2).enumerate() {
+            let one = if self.whole && f.style.is_none() && t[1].abs() < 1000.0 { 1.0 } else { 0.0 };
+            steps.push((format!("{} to {}", say(t[0]), say(t[1] - one)), self.ink(i + 1)));
+        }
+        steps.push((format!("{} and more", say(*last)), self.ink(self.cuts.len())));
+        let few = steps.len();
+        if none {
+            steps.push(("No data".into(), WASH));
+        }
+        let small = |t: &str| wide(t, 500, 12.0);
+        let line = base(y, 18.0, 12.0);
+        if steps.iter().map(|t| small(&t.0) + 30.0).sum::<f64>() + small(&vc.label) <= w {
+            g.text(&vc.label, 0.0, line, 450, 12.0, INK2, Side::Left);
+            let mut x = wide(&vc.label, 450, 12.0) + 14.0;
+            for (t, ink) in &steps {
+                swatch(g, x, y + 9.0, *ink);
+                g.text(t, x + 16.0, line, 450, 12.0, INK2, Side::Left);
+                x += 16.0 + wide(t, 450, 12.0) + 14.0;
+            }
+        } else {
+            let (a, b) = (format!("<{}", say(*first)), format!("{}+", say(*last)));
+            g.text(&a, 0.0, line, 450, 12.0, INK2, Side::Left);
+            let mut x = wide(&a, 450, 12.0) + 7.0;
+            for (_, ink) in &steps[..few] {
+                swatch(g, x, y + 9.0, *ink);
+                x += 13.0;
+            }
+            g.text(&b, x + 4.0, line, 450, 12.0, INK2, Side::Left);
+            x += 4.0 + wide(&b, 450, 12.0) + 14.0;
+            if none && x + 16.0 + wide("No data", 450, 12.0) <= w {
+                swatch(g, x, y + 9.0, WASH);
+                g.text("No data", x + 16.0, line, 450, 12.0, INK2, Side::Left);
+            }
+        }
+    }
+}
+/// Bagi nilai yang sudah urut jadi paling banyak k kelompok yang isinya paling berdekatan (Jenks). Hasilnya awal tiap kelompok
+/// setelah yang pertama.
+fn clusters(v: &[f64], k: usize) -> Vec<usize> {
+    let (n, k) = (v.len(), k.min(v.len()));
+    if k < 2 {
+        return Vec::new();
+    }
+    let (mut sum, mut two) = (vec![0.0], vec![0.0]);
+    let mid = v[n / 2];
+    for x in v.iter().map(|x| x - mid) {
+        sum.push(sum[sum.len() - 1] + x);
+        two.push(two[two.len() - 1] + x * x);
+    }
+    // Seberapa jauh isi v[a..b] dari rata-ratanya.
+    let far = |a: usize, b: usize| (two[b] - two[a] - (sum[b] - sum[a]).powi(2) / (b - a) as f64).max(0.0);
+    let mut best: Vec<f64> = (0..=n).map(|b| if b == 0 { 0.0 } else { far(0, b) }).collect();
+    let mut from = Vec::new();
+    for g in 1..k {
+        let (mut next, mut at) = (vec![f64::INFINITY; n + 1], vec![0; n + 1]);
+        for b in g + 1..=n {
+            for a in g..b {
+                let t = best[a] + far(a, b);
+                if t < next[b] {
+                    (next[b], at[b]) = (t, a);
+                }
+            }
+        }
+        best = next;
+        from.push(at);
+    }
+    let mut b = n;
+    let mut out: Vec<usize> = from.iter().rev().map(|at| {
+        b = at[b];
+        b
+    }).collect();
+    out.reverse();
+    out
+}
+/// Angka paling bulat yang lebih dari a dan paling besar b.
+pub fn between(a: f64, b: f64) -> f64 {
+    let mut mag = 10f64.powf(a.abs().max(b.abs()).max(1e-12).log10().ceil());
+    for _ in 0..40 {
+        for step in [1.0, 0.5, 0.2, 0.1].map(|s| s * mag) {
+            let t: f64 = format!("{:.11e}", (b / step + 1e-9).floor() * step).parse().unwrap_or(b);
+            if t > a && t <= b {
+                return t;
+            }
+        }
+        mag /= 10.0;
+    }
+    b
+}
+
 const MANY_ROWS: usize = 60;
 const MANY_COLS: usize = 62;
 
@@ -31,8 +179,7 @@ pub struct Cells {
     ys: Vec<Value>,
     xs: Vec<Value>,
     cells: Vec<(usize, usize, f64)>,
-    cuts: Vec<f64>,
-    whole: bool,
+    levels: Levels,
     best: Option<usize>,
 }
 impl Cells {
@@ -57,25 +204,9 @@ impl Cells {
                 }
             }
         }
-        let (lo, hi) = cells.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, c| (a.0.min(c.2), a.1.max(c.2)));
-        let whole = cells.iter().all(|c| c.2.fract() == 0.0);
-        // Batas warnanya angka bulat supaya keterangannya enak dibaca, paling banyak lima tingkat.
-        let mut cuts = Vec::new();
-        for k in (1..=6).rev().filter(|_| hi > lo) {
-            cuts = nice(lo, hi, k as f64, whole).ticks.into_iter().filter(|t| *t > lo && *t <= hi).collect();
-            if cuts.len() <= 4 {
-                break;
-            }
-        }
-        cuts.truncate(4);
+        let levels = Levels::even(&cells.iter().map(|c| c.2).collect::<Vec<_>>());
         let best = peak(&cells.iter().map(|c| Some(c.2)).collect::<Vec<_>>());
-        Cells { row, col, val, ys, xs, cells, cuts, whole, best }
-    }
-    fn ink(&self, level: usize) -> AdaptiveColor {
-        shade(if self.cuts.is_empty() { 2.0 } else { level as f32 * 4.0 / self.cuts.len() as f32 })
-    }
-    fn level(&self, v: f64) -> usize {
-        self.cuts.iter().filter(|t| v >= **t).count()
+        Cells { row, col, val, ys, xs, cells, levels, best }
     }
     fn full(&self, c: &Chart, k: usize) -> String {
         let (i, j, _) = self.cells[k];
@@ -87,7 +218,6 @@ impl Cells {
     }
     pub fn draw(self, c: &Rc<Chart>, w: f64, room: f64, act: Option<Act>) -> Vec<Part> {
         let (o, vc) = (&c.opts, &c.res.cols[self.val]);
-        let f = o.fmt(vc);
         let tag = |k: &Value, c: &Col| match c.bucket.as_deref() {
             _ if k.is_null() => "\u{2013}".to_string(),
             Some("day_of_week" | "month_of_year") => o.name(k, c).chars().take(3).collect(),
@@ -98,17 +228,7 @@ impl Cells {
         let small = |t: &str| wide(t, 500, 12.0);
         let ys = &self.ys[..self.ys.len().min(MANY_ROWS)];
         let xs = &self.xs[..self.xs.len().min(MANY_COLS)];
-        let say = |v: f64| brief(v, vc, f, 1);
-        let mut steps = Vec::new();
-        if let (Some(a), Some(b)) = (self.cuts.first(), self.cuts.last()) {
-            steps.push(format!("Under {}", say(*a)));
-            for t in self.cuts.windows(2) {
-                let one = if self.whole && f.style.is_none() && t[1].abs() < 1000.0 { 1.0 } else { 0.0 };
-                steps.push(format!("{} to {}", say(t[0]), say(t[1] - one)));
-            }
-            steps.push(format!("{} and more", say(*b)));
-        }
-        let key_h = if !steps.is_empty() && room >= 130.0 { 24.0 } else { 0.0 };
+        let key_h = if !self.levels.cuts.is_empty() && room >= 130.0 { 24.0 } else { 0.0 };
         let h = (room - 18.0 - key_h).max(1.0).min(ys.len() as f64 * 58.0);
         let row_t: Vec<String> = ys.iter().map(|k| clip(&tag(k, &c.res.cols[self.row]), (w * 0.3).max(40.0), 500, 12.0)).collect();
         let col_t: Vec<String> = xs.iter().map(|k| clip(&tag(k, &c.res.cols[self.col]), 90.0, 500, 12.0)).collect();
@@ -125,7 +245,7 @@ impl Cells {
         }
         let (bw, bh) = ((cw - space).max(1.0), (ch - space).max(1.0));
         for (i, j, v) in &self.cells {
-            g.rect(left + *j as f64 * cw, *i as f64 * ch, bw, bh, (cw / 4.0).min(ch / 4.0).min(4.0), self.ink(self.level(*v)));
+            g.rect(left + *j as f64 * cw, *i as f64 * ch, bw, bh, (cw / 4.0).min(ch / 4.0).min(4.0), self.levels.of(*v));
         }
         if let Some((i, j, _)) = act.map(|a| a.i).or(self.best).and_then(|k| self.cells.get(k)).filter(|_| o.spot) {
             g.stroke(round(left + *j as f64 * cw, *i as f64 * ch, bw, bh, [(ch / 4.0).min(4.0); 4]), SPOT, if ch < 13.0 { 2.0 } else { 3.0 });
@@ -135,38 +255,18 @@ impl Cells {
             foot.text(t, (left + (j as f64 + 0.5) * cw - 1.5).min(w - small(t) / 2.0), 13.0, 500, 12.0, INK2, Side::Middle);
         }
         if key_h > 0.0 {
-            let y = 18.0 + 6.0;
-            let line = base(y, 18.0, 12.0);
-            // Kalau tidak muat sebaris, keterangannya tinggal deretan warna dengan batas di kedua ujungnya.
-            if steps.iter().map(|t| small(t) + 30.0).sum::<f64>() + small(&vc.label) <= w {
-                foot.text(&vc.label, 0.0, line, 450, 12.0, INK2, Side::Left);
-                let mut x = wide(&vc.label, 450, 12.0) + 14.0;
-                for (i, t) in steps.iter().enumerate() {
-                    swatch(&mut foot, x, y + 9.0, self.ink(i));
-                    foot.text(t, x + 16.0, line, 450, 12.0, INK2, Side::Left);
-                    x += 16.0 + wide(t, 450, 12.0) + 14.0;
-                }
-            } else {
-                let (a, b) = (format!("<{}", say(self.cuts[0])), format!("{}+", say(self.cuts[self.cuts.len() - 1])));
-                foot.text(&a, 0.0, line, 450, 12.0, INK2, Side::Left);
-                let mut x = wide(&a, 450, 12.0) + 7.0;
-                for i in 0..steps.len() {
-                    swatch(&mut foot, x, y + 9.0, self.ink(i));
-                    x += 13.0;
-                }
-                foot.text(&b, x + 4.0, line, 450, 12.0, INK2, Side::Left);
-            }
+            self.levels.key(&mut foot, c, vc, w, 18.0 + 6.0, false);
         }
         let (c2, tall) = (c.clone(), ch * nr);
         let find: Find = Rc::new(move |x, y| {
             let (i, j) = ((y / ch).floor(), ((x - left) / cw).floor());
             let k = self.cells.iter().position(|c| c.0 as f64 == i && c.1 as f64 == j)?;
             let (v, vc) = (self.cells[k].2, &c2.res.cols[self.val]);
-            let tip = Tip { title: self.full(&c2, k), rows: vec![TipRow::new(Some(self.ink(self.level(v))), value(v, vc, &c2.opts), &vc.label)], foot: String::new() };
+            let tip = Tip { title: self.full(&c2, k), rows: vec![TipRow::new(Some(self.levels.of(v)), value(v, vc, &c2.opts), &vc.label)], foot: String::new() };
             let dot = Dot { dims: vec![(self.row, self.ys[self.cells[k].0].clone()), (self.col, self.xs[self.cells[k].1].clone())], metric: Some((self.val, Some(v))) };
             Some(Hit { act: Act::mark(k, None), tip: Some(tip), dot: Some(dot), toggle: None })
         });
-        vec![Part { h, tall: tall.max(h.min(tall)), sketch: g, find: Some(find), ..Part::default() }, Part { y: h.min(tall), h: 18.0 + key_h, tall: 18.0 + key_h, sketch: foot, find: None }]
+        vec![Part { h, tall: tall.max(h.min(tall)), sketch: g, find: Some(find), ..Part::default() }, Part { y: h.min(tall), h: 18.0 + key_h, tall: 18.0 + key_h, sketch: foot, ..Part::default() }]
     }
 }
 
@@ -594,4 +694,17 @@ pub fn pie(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) -> (S
         Some(Hit { act: Act::mark(i, None), tip: Some(slice_tip(&c2, &m2, &parts[i], total)), dot: slice_dot(&c2, &m2, &parts[i]), toggle: None })
     });
     (g, Some(find))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_steps_split_where_the_values_do() {
+        let cuts = |v: &[f64]| Levels::apart(v).cuts;
+        assert_eq!(cuts(&[3.0, 4.0, 5.0, 210.0, 230.0, 990.0, 1010.0, 4900.0, 51000.0]), [200.0, 500.0, 4000.0, 50000.0]);
+        assert_eq!((cuts(&[7.0, 7.0]), cuts(&[]), cuts(&[1.0, 2.0])), (vec![], vec![], vec![2.0]));
+        assert_eq!((between(-7.0, -3.0), between(-7.0, 3.0), between(0.12, 0.19), between(1234.0, 1301.0)), (-5.0, 0.0, 0.15, 1300.0));
+    }
 }

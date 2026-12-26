@@ -830,7 +830,14 @@ impl Desk {
         if rows.is_empty() {
             return;
         }
-        let dims: Vec<&(usize, Value)> = dot.dims.iter().filter(|(i, _)| c.res.cols[*i].r.is_object()).collect();
+        // Satu lintang atau bujur saja tidak menunjuk ke tempat mana pun, kecuali kalau dikelompokkan jadi rentang.
+        // Peta juga memakai kolom yang hanya namanya yang menyebut lintang dan bujur.
+        let used = c.map.as_ref().and_then(|_| crate::atlas::spots(&c.res, &c.viz));
+        let spot = |i: usize| {
+            let col = &c.res.cols[i];
+            col.bin_width.is_none() && (col.means("latitude") || col.means("longitude") || used.is_some_and(|u| u.0 == i || u.1 == i))
+        };
+        let dims: Vec<&(usize, Value)> = dot.dims.iter().filter(|(i, _)| c.res.cols[*i].r.is_object() && !spot(*i)).collect();
         if !dims.is_empty() {
             rows.push(Row::Line);
         }
@@ -1237,7 +1244,8 @@ fn foot(d: Desk) -> View {
 
 fn result(d: Desk) -> View {
     let size = d.room;
-    let hover = Hover::new(d.sh, d.seen);
+    let mut hover = Hover::new(d.sh, d.seen);
+    hover.wheel = true;
     hover.click.set(Some(Rc::new(move |dot: &Dot, row: Option<&[Value]>, at| if !dot.dims.is_empty() || row.is_some() {
         d.drill(dot, at);
     })));

@@ -610,29 +610,23 @@ fn crowd(res: &Res, dims: &[usize], nums: &[usize]) -> Option<usize> {
     list.iter().copied().find(|i| many(*i)).or_else(|| nums.iter().copied().find(|i| nums.len() > 1 && cols[*i].ty == "int" && many(*i))).or_else(|| list.iter().copied().min_by_key(|i| kinds(*i)))
 }
 
-/// Dua ukuran sebagai titik. Tiga kelompok terbesar punya warnanya sendiri, sisanya jadi satu.
-fn dots(res: &Res, viz: &Value, pick: &mut Pick, slots: &mut Slots) -> Model {
+/// Baris sebagai titik. Tiga kelompok terbesar punya warnanya sendiri, sisanya jadi satu. y: kolom ukurannya.
+fn groups(res: &Res, y: usize, by: Option<usize>, slots: &mut Slots, shown: impl Fn(&[Value]) -> bool) -> Model {
     let cols = &res.cols;
-    let at = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|n| cols.iter().position(|c| c.name == n));
-    let nums: Vec<usize> = (0..cols.len()).filter(|&i| cols[i].is_num() && !is_key(&cols[i])).collect();
-    let x = at(viz.get("x")).filter(|&i| cols[i].is_num()).or(nums.first().copied()).unwrap_or(0);
-    let y = viz.get("y").and_then(Value::as_array).into_iter().flatten().filter_map(|v| at(Some(v))).find(|&i| i != x).or(nums.iter().copied().find(|&i| i != x)).unwrap_or(1.min(cols.len() - 1));
-    let by = at(viz.get("by"));
-    (pick.x, pick.ys, pick.by) = (Some(x), vec![y], by);
     let mut groups: Vec<(Series, usize)> = Vec::new();
-    for r in res.rows.iter().filter(|r| number(&r[x]).is_some() && number(&r[y]).is_some()) {
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for r in res.rows.iter().filter(|r| shown(r)) {
         let key = by.map(|b| key_of(&r[b])).unwrap_or_default();
-        match groups.iter_mut().find(|g| g.0.key == key) {
-            Some(g) => g.1 += 1,
-            None => {
-                let name = match by {
-                    Some(b) if r[b].is_null() => "(empty)".into(),
-                    Some(b) => show(&r[b], &cols[b], &Fmt::default()),
-                    None => cols[y].label.clone(),
-                };
-                groups.push((Series { key, name, ci: y, ..Series::default() }, 1));
-            }
-        }
+        let i = *at.entry(key.clone()).or_insert_with(|| {
+            let name = match by {
+                Some(b) if r[b].is_null() => "(empty)".into(),
+                Some(b) => show(&r[b], &cols[b], &Fmt::default()),
+                None => cols[y].label.clone(),
+            };
+            groups.push((Series { key, name, ci: y, ..Series::default() }, 0));
+            groups.len() - 1
+        });
+        groups[i].1 += 1;
     }
     groups.sort_by_key(|g| std::cmp::Reverse(g.1));
     let more = groups.len().saturating_sub(3);
@@ -642,6 +636,17 @@ fn dots(res: &Res, viz: &Value, pick: &mut Pick, slots: &mut Slots) -> Model {
     }
     paint(&mut series, slots);
     Model { series, ..Model::default() }
+}
+/// Dua ukuran yang berhadapan.
+fn dots(res: &Res, viz: &Value, pick: &mut Pick, slots: &mut Slots) -> Model {
+    let cols = &res.cols;
+    let at = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|n| cols.iter().position(|c| c.name == n));
+    let nums: Vec<usize> = (0..cols.len()).filter(|&i| cols[i].is_num() && !is_key(&cols[i])).collect();
+    let x = at(viz.get("x")).filter(|&i| cols[i].is_num()).or(nums.first().copied()).unwrap_or(0);
+    let y = viz.get("y").and_then(Value::as_array).into_iter().flatten().filter_map(|v| at(Some(v))).find(|&i| i != x).or(nums.iter().copied().find(|&i| i != x)).unwrap_or(1.min(cols.len() - 1));
+    let by = at(viz.get("by"));
+    (pick.x, pick.ys, pick.by) = (Some(x), vec![y], by);
+    groups(res, y, by, slots, |r| number(&r[x]).is_some() && number(&r[y]).is_some())
 }
 
 /// Bentuk bawaan kalau pengguna belum memilih sendiri.
@@ -653,6 +658,9 @@ fn auto_shape(res: &Res) -> &'static str {
     let pick = |r: &str| (0..cols.len()).filter(|&i| cols[i].role(r)).collect::<Vec<_>>();
     let (dims, mut nums) = (pick("dim"), pick("metric"));
     nums.retain(|&i| cols[i].is_num());
+    if crate::atlas::spots(res, &Value::Null).is_some_and(|(a, b)| dims.contains(&a) && dims.contains(&b)) {
+        return "map";
+    }
     let time = dims.iter().map(|&i| &cols[i]).find(|c| c.is_time() || c.bucket.is_some());
     match (dims.len(), nums.len()) {
         (_, 0) | (3.., _) => "table",
@@ -682,6 +690,7 @@ pub fn blocked(kind: &str, res: &Res) -> Option<&'static str> {
     let grouped = p.dims.first().is_some_and(|&i| res.cols[i].role("dim"));
     match kind {
         "table" => None,
+        "map" => crate::atlas::plan(res, &Value::Null).err(),
         _ if p.nums.is_empty() && p.ys.is_empty() => Some("Needs at least one number column."),
         "number" | "gauge" => None,
         "scatter" => (res.cols.iter().filter(|c| c.is_num()).count() < 2).then_some("Needs two number columns."),
@@ -725,6 +734,7 @@ pub struct Chart {
     pub opts: Opts,
     pub pick: Pick,
     pub model: Option<Rc<Model>>,
+    pub map: Option<Rc<crate::maps::Map>>,
     pub say: Option<Say>,
     pub slots: Slots,
     pub viz: Value,
@@ -880,10 +890,14 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
             }
         }),
         _ if kind == "scatter" => Some(dots(&res, viz, &mut pick, &mut slots)),
+        _ if kind == "map" => crate::maps::pick(&res, viz, &mut pick).map(|(lat, lon)| {
+            let y = pick.ys.first().copied().unwrap_or(lat);
+            groups(&res, y, pick.by, &mut slots, |r| crate::maps::place(&r[lat], &r[lon]).is_some())
+        }),
         _ => None,
     };
     let say = model.as_ref().filter(|_| opts.head).and_then(|m| match kind.as_str() {
-        "combo" | "row" | "funnel" | "waterfall" | "scatter" => None,
+        "combo" | "row" | "funnel" | "waterfall" | "scatter" | "map" => None,
         "share" | "pie" => {
             let vs = &m.series[0].values;
             let (top, all) = (peak(vs)?, vs.iter().flatten().map(|v| v.max(0.0)).sum::<f64>());
@@ -891,7 +905,10 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
         }
         _ => headline(m, &opts, adds, &res),
     });
-    let mut c = Chart { by: key.1.clone(), opts, pick, model: model.map(Rc::new), say, slots, viz: viz.clone(), ask: ask.clone(), res };
+    let mut c = Chart { by: key.1.clone(), opts, pick, model: model.map(Rc::new), map: None, say, slots, viz: viz.clone(), ask: ask.clone(), res };
+    if kind == "map" {
+        c.map = crate::maps::Map::new(&c).map(Rc::new);
+    }
     let more = crate::cells::dyed(&c);
     c.slots.extend(more);
     SLOTS.with(|s| s.borrow_mut().insert(key, c.slots.clone()));
