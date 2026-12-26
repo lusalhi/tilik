@@ -57,6 +57,19 @@ async fn guard(State(port): State<u16>, req: Request, next: Next) -> Response {
     if !mine.contains(&host) || !from_us || !marked {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "Request refused because it didn't come from Tilik." }))).into_response();
     }
+    // Tidak semua jawaban memakai isi permintaannya. Kalau sambungannya ditutup sebelum isinya sampai, Windows bisa ikut
+    // membuang jawabannya. Jadi isi yang kecil selalu dibaca dulu sampai habis.
+    const SMALL: usize = 64 << 10;
+    let small = get(header::CONTENT_LENGTH).parse().is_ok_and(|n: usize| (1..=SMALL).contains(&n));
+    let req = if small {
+        let (head, body) = req.into_parts();
+        match axum::body::to_bytes(body, SMALL).await {
+            Ok(b) => Request::from_parts(head, Body::from(b)),
+            Err(e) => return Fail::with("The request stopped halfway.", e).into_response(),
+        }
+    } else {
+        req
+    };
     let mut r = next.run(req).await;
     let set = r.headers_mut();
     set.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
@@ -1411,4 +1424,29 @@ async fn board_save(State(a): Ax, Json(b): Json<Value>) -> Out {
 }
 async fn board_save_as(State(a): Ax, Path(id): Path<i64>, Json(b): Json<Value>) -> Out {
     put_board(&a, id, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn answers_wait_for_the_whole_request() {
+        let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = door.local_addr().unwrap().port();
+        // Seperti /api/quit, yang tidak melihat isi permintaannya.
+        let all = Router::new().route("/", post(|| async { "bye" })).route("/say", post(|b: Bytes| async { b })).layer(from_fn_with_state(port, guard));
+        tokio::spawn(async move { axum::serve(door, all).await });
+        for (path, said) in [("/", "bye"), ("/say", "{}")] {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            s.write_all(format!("POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: 1\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut got = Vec::new();
+            assert!(tokio::time::timeout(Duration::from_millis(150), s.read_to_end(&mut got)).await.is_err(), "{path} answered too early");
+            s.write_all(b"{}").await.unwrap();
+            s.read_to_end(&mut got).await.unwrap();
+            let got = String::from_utf8(got).unwrap();
+            assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(said), "{got}");
+        }
+    }
 }
