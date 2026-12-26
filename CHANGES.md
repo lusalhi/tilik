@@ -8,7 +8,7 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 
 **Maps, slides and pivot tables.** Color a map by country or province, turn a dashboard into slides that follow your data, and build a pivot table by dragging.
 
-**This is a pre-release.** The Windows package is installed, updated and removed by an automated test on Windows, which also opens a dashboard in its window. The Linux package is started and updated by a test. On macOS, automated tests pass, but nobody has tried the app by hand on a Mac yet. Slides were checked in LibreOffice, not in PowerPoint itself, and nobody has used maps or presented slides by hand in the Windows window yet. Please open an issue if something does not work.
+**This is a pre-release.** The Windows package is installed, updated and removed by an automated test on Windows, which also opens a dashboard in its window. The Linux package is started and updated by a test. On macOS, automated tests pass, but nobody has tried the app by hand on a Mac yet. Slides were checked in LibreOffice, not in PowerPoint itself, and nobody has used maps or presented slides by hand in the Windows window yet. Moving the data folder is tested on Linux only, and not with a real OneDrive or network folder. Please open an issue if something does not work.
 
 ### Update from 0.6.0
 
