@@ -1,6 +1,7 @@
 //! Jendela Tilik yang digambar langsung oleh sistem, tanpa mesin web.
 mod app;
 mod ask;
+mod atlas;
 mod begin;
 mod board;
 mod cells;
@@ -32,6 +33,7 @@ mod kpi;
 mod letters;
 mod look;
 mod maker;
+mod maps;
 mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;

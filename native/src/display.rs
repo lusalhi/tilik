@@ -1,5 +1,6 @@
 //! Panel pengaturan tampilan: bentuk, sumbu, warna, dan format nilainya.
 use crate::ask::Desk;
+use crate::atlas;
 use crate::data::{Card, Col, Res, Target, post};
 use crate::edit::saved;
 use crate::format::{Fmt, is_pct, json_num, prefs, read_num};
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-pub const SHAPES: [(&str, &str, &str); 18] = [("table", "Table", "table"), ("number", "Number", "number"), ("trend", "Trend", "trend"), ("gauge", "Gauge", "gauge"), ("line", "Line", "line"), ("area", "Area", "area"), ("bar", "Bar", "bar"), ("combo", "Bar + line", "combo"), ("row", "Horizontal bar", "row"), ("share", "Composition", "stacked"), ("pie", "Pie", "pie"), ("waterfall", "Waterfall", "waterfall"), ("scatter", "Scatter", "scatter"), ("box", "Box plot", "spread"), ("funnel", "Funnel", "funnel"), ("flow", "Flow", "flow"), ("heat", "Heatmap", "heat"), ("pivot", "Pivot table", "pivot")];
+pub const SHAPES: [(&str, &str, &str); 19] = [("table", "Table", "table"), ("number", "Number", "number"), ("trend", "Trend", "trend"), ("gauge", "Gauge", "gauge"), ("line", "Line", "line"), ("area", "Area", "area"), ("bar", "Bar", "bar"), ("combo", "Bar + line", "combo"), ("row", "Horizontal bar", "row"), ("share", "Composition", "stacked"), ("pie", "Pie", "pie"), ("waterfall", "Waterfall", "waterfall"), ("scatter", "Scatter", "scatter"), ("box", "Box plot", "spread"), ("funnel", "Funnel", "funnel"), ("flow", "Flow", "flow"), ("heat", "Heatmap", "heat"), ("map", "Map", "map"), ("pivot", "Pivot table", "pivot")];
 const GLYPHS: [&str; 15] = ["trend", "money", "receipt", "bag", "users", "box", "store", "truck", "star", "heart", "percent", "target", "number", "clock", "calendar"];
 const HUES: [&str; 6] = ["Blue", "Orange", "Teal", "Yellow", "Plum", "Sky"];
 
@@ -132,6 +133,10 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
         out.push(section("Axes and measures", l));
     }
 
+    if kind == "map" {
+        out.extend(map(d, res, viz, &made));
+    }
+
     let labels = || seg_field("Numbers on chart", seg("Numbers on chart", move || d.viz.with(|v| v["labels"].as_str().unwrap_or("auto").to_string()), vec![("auto".to_string(), "Automatic", ""), ("all".into(), "All", ""), ("none".into(), "None", "")], move |v| d.show(json!({ "labels": v }))));
     if plot || kind == "row" {
         let mut l = Vec::new();
@@ -176,8 +181,11 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
     }
     let says = is(&["line", "area", "bar", "share", "pie", "funnel", "heat", "flow", "waterfall", "box"]);
     let alone = kind == "bar" && r.by.is_none() && r.ys.len() == 1 && x.is_none_or(|x| cols[x].bin_width.is_none()) && res.versus.as_ref().is_none_or(|v| v.how == "step");
-    if says || alone {
-        out.push(section("Emphasis", [says.then(|| flag(d, "Headline above the chart", "head", true)), (alone || kind == "heat").then(|| flag(d, "Highlight the highest value", "spot", true))].into_iter().flatten().collect()));
+    let lands = made.map.as_ref().is_some_and(|m| m.area().is_some());
+    let says = says || lands;
+    let spots = made.map.as_ref().is_some_and(|m| m.is_spots());
+    if says || alone || kind == "map" && !spots {
+        out.push(section("Emphasis", [says.then(|| flag(d, "Headline above the chart", "head", true)), (alone || kind == "heat" || kind == "map").then(|| flag(d, "Highlight the highest value", "spot", true))].into_iter().flatten().collect()));
     }
     if is_kpi(&kind) {
         out.push(section("Icon on dashboards", vec![glyphs(d, viz["icon"].as_str())]));
@@ -244,10 +252,61 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
     let shown: Vec<usize> = match kind.as_str() {
         "table" => (0..cols.len()).collect(),
         "pivot" => made.measures(),
+        "map" => made.pick.ys.clone(),
         _ => r.ys.clone(),
     };
     out.push(section("Value format", vec![formats(d, res.clone(), shown, open)]));
     out
+}
+
+/// Isi peta: kolom letaknya, ukurannya, dan apa saja yang ditulis di atasnya.
+fn map(d: Desk, res: &Rc<Res>, viz: &Value, made: &crate::model::Chart) -> Vec<View> {
+    let cols = &res.cols;
+    let Some(m) = &made.map else { return Vec::new() };
+    let name = |i: Option<usize>| i.map_or(String::new(), |i| cols[i].name.clone());
+    let numbers = |but: &[usize]| (0..cols.len()).filter(|i| cols[*i].is_num() && !extra(&cols[*i]) && !but.contains(i)).collect::<Vec<_>>();
+    let (y, spots) = (made.pick.ys.first().copied(), atlas::spots(res, viz));
+    let mut l = Vec::new();
+    // Hasil yang punya letak dan nama wilayah bisa digambar dua-duanya.
+    let both = spots.is_some() && matches!(atlas::plan(res, &json!({ "map": "regions" })), Ok(atlas::Plan::Lands(..)));
+    if both {
+        let on = m.area().is_some();
+        l.push(seg_field("Show as", seg("Show as", move || on, vec![(false, "Points", ""), (true, "Regions", "")], move |on| d.show(json!({ "map": if on { json!("regions") } else { Value::Null }, "y": null, "zoom": null })))));
+    }
+    if let Some(area) = m.area() {
+        l.push(pick(d, "Region names", name(made.pick.x), named(cols, atlas::texts(res)), move |v| d.show(json!({ "x": v, "area": null, "zoom": null }))));
+        l.push(pick(d, "Map", area.into(), atlas::AREAS.map(|a| (a.0.to_string(), a.1.to_string())).into(), move |v| d.show(json!({ "area": v, "zoom": null }))));
+        l.push(pick(d, "Measures", name(y), named(cols, numbers(&[])), move |v| d.show(json!({ "y": [v] }))));
+    } else if let Some((lat, lon)) = spots {
+        for (say, k, i) in [("Latitude", "lat", lat), ("Longitude", "lon", lon)] {
+            l.push(pick(d, say, name(Some(i)), named(cols, numbers(&[])), move |v| d.show(json!({ k: v, "zoom": null }))));
+        }
+        if m.is_spots() {
+            let none = std::iter::once((String::new(), "Same for all".to_string()));
+            l.push(pick(d, "Size by", name(y), none.chain(named(cols, numbers(&[lat, lon]))).collect(), move |v| d.show(json!({ "y": if v.is_empty() { json!([]) } else { json!([v]) } }))));
+            let can = (0..cols.len()).filter(|&i| !cols[i].role("metric") && !extra(&cols[i]) && !cols[i].is_num());
+            l.push(pick(d, "Color by", name(made.pick.by), std::iter::once((String::new(), "None".to_string())).chain(named(cols, can)).collect(), move |v| d.show(json!({ "by": v }))));
+        } else {
+            l.push(pick(d, "Measures", name(y), named(cols, numbers(&[lat, lon])), move |v| d.show(json!({ "y": [v] }))));
+        }
+    }
+    let mut more = Vec::new();
+    if m.area().is_some() || m.is_spots() {
+        more.push(seg_field("Names on the map", seg("Names on the map", move || d.viz.with(|v| v["labels"].as_str().unwrap_or("auto").to_string()), vec![("auto".to_string(), "Automatic", ""), ("all".into(), "All", ""), ("none".into(), "None", "")], move |v| d.show(json!({ "labels": v })))));
+    }
+    if m.area().is_some_and(|a| a != "us") {
+        more.push(flag(d, "Always show the whole map", "whole", false));
+    }
+    // Tampilan yang disimpan juga berlaku di dashboard dan slide.
+    let saved = viz["zoom"].is_array();
+    more.push(view().child(dynamic(move || match d.seen.zoom.get() {
+        Some(z) => Some(view().flex_row().child(link("pin", "Always start from this view", move || {
+            d.seen.zoom.set(None);
+            d.show(json!({ "zoom": z.kept() }));
+        }))),
+        None => saved.then(|| view().flex_row().child(link("undo", "Use the automatic view again", move || d.show(json!({ "zoom": null }))))),
+    })));
+    vec![section("Location", l), section("View", more)]
 }
 
 fn shapes(d: Desk, res: &Res, kind: &str) -> View {
@@ -286,6 +345,7 @@ fn painted(c: &crate::model::Chart, viz: &Value, kind: &str) -> Vec<(String, Str
         "share" | "pie" | "flow" => r.x,
         "funnel" | "trend" | "gauge" | "box" => None,
         "scatter" if !viz["by"].as_str().is_some_and(|b| !b.is_empty()) => None,
+        "map" if c.map.as_ref().is_none_or(|m| !m.is_spots()) => return Vec::new(),
         _ if shift => None,
         _ => r.by,
     };
@@ -298,7 +358,7 @@ fn painted(c: &crate::model::Chart, viz: &Value, kind: &str) -> Vec<(String, Str
                 seen.insert(k.clone()).then(|| (k, c.opts.name(v, &cols[b])))
             }).collect()
         }
-        None if kind == "scatter" => vec![(String::new(), "Points".into())],
+        None if is(&["scatter", "map"]) => vec![(String::new(), "Points".into())],
         None => r.ys.iter().take(if one || kind == "funnel" { 1 } else { usize::MAX }).map(|&i| (format!("m:{}", cols[i].name), cols[i].label.clone())).collect(),
     };
     all.into_iter().filter_map(|(k, name)| {

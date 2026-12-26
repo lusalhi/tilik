@@ -41,5 +41,5 @@ with open(os.path.join(ROOT, "THIRD-PARTY-LICENSES.txt"), "w", encoding="utf-8")
         o.write("\n" + "=" * 78 + "\n" + "".join(f"{x}\n" for x in sorted(set(n))) + "-" * 78 + "\n\n" + s + "\n")
     # DuckDB membawa pustaka lain di dalam kodenya. Kalau DuckDB dinaikkan, berkas ini ikut diperbarui.
     o.write("\n" + "=" * 78 + "\nInside DuckDB\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "vendor/duckdb-licenses.txt"), encoding="utf-8").read())
-    o.write("\n" + "=" * 78 + "\nFonts and icons\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "native/assets/licenses.txt"), encoding="utf-8").read())
+    o.write("\n" + "=" * 78 + "\nFonts, icons and maps\n" + "-" * 78 + "\n\n" + open(os.path.join(ROOT, "native/assets/licenses.txt"), encoding="utf-8").read())
 print(len({(paket[i]["name"], paket[i]["version"]) for i in pakai}), "pustaka,", len(teks), "teks lisensi,", len(kurang), "tanpa berkas")

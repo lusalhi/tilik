@@ -240,7 +240,7 @@ impl Skin {
         let glow = all[1];
         let mut map = vec![
             (plain(INK), o.t.ink), (plain(INK2), o.t.sub), (plain(INK3), o.t.sub), (plain(EDGE), o.t.sub),
-            (plain(LINE), o.t.line), (plain(LINE2), o.t.line), (plain(WASH), o.t.line), (plain(WELL), blend(page, o.t.line, 0.5)),
+            (plain(LINE), o.t.line), (plain(LINE2), o.t.line), (plain(WASH), o.t.line), (plain(SEA), blend(page, o.t.line, 0.35)), (plain(WELL), blend(page, o.t.line, 0.5)),
             (plain(TILE), page), (plain(SUM), blend(page, o.t.line, 0.5)), (plain(SPOT), glow),
             (plain(GHOST_BAR), o.soft), (plain(GHOST), blend(o.t.sub, page, 0.35)), (plain(REST), blend(o.t.sub, page, 0.35)),
         ];
@@ -421,7 +421,7 @@ pub fn figure(c: &Rc<Chart>, w: f64, h: f64, skin: &Skin) -> Sketch {
         if is_kpi(kind) {
             g.ops.extend(crate::kpi::large(c, vw, vh, None).sketch.ops);
         } else {
-            for part in crate::plot::draw(c, vw, vh, None, &HashSet::new()) {
+            for part in crate::plot::draw(c, vw, vh, None, &HashSet::new(), None) {
                 g.inside(part.sketch, (0.0, part.y, vw, part.h), (0.0, 0.0));
             }
         }

@@ -830,7 +830,9 @@ impl Desk {
         if rows.is_empty() {
             return;
         }
-        let dims: Vec<&(usize, Value)> = dot.dims.iter().filter(|(i, _)| c.res.cols[*i].r.is_object()).collect();
+        // Satu lintang atau bujur saja tidak menunjuk ke tempat mana pun, kecuali kalau dikelompokkan jadi rentang.
+        let spot = |c: &Col| c.bin_width.is_none() && (c.means("latitude") || c.means("longitude"));
+        let dims: Vec<&(usize, Value)> = dot.dims.iter().filter(|(i, _)| c.res.cols[*i].r.is_object() && !spot(&c.res.cols[*i])).collect();
         if !dims.is_empty() {
             rows.push(Row::Line);
         }
@@ -1237,7 +1239,8 @@ fn foot(d: Desk) -> View {
 
 fn result(d: Desk) -> View {
     let size = d.room;
-    let hover = Hover::new(d.sh, d.seen);
+    let mut hover = Hover::new(d.sh, d.seen);
+    hover.wheel = true;
     hover.click.set(Some(Rc::new(move |dot: &Dot, row: Option<&[Value]>, at| if !dot.dims.is_empty() || row.is_some() {
         d.drill(dot, at);
     })));

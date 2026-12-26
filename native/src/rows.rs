@@ -146,7 +146,7 @@ pub fn ranking(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>) -
         (None, Tip { title: names[i].clone(), rows, foot: String::new() }, Dot::at(&c2, &m2, i, Some(s)))
     });
     let y = if stack { 0.0 } else { 23.0 };
-    parts.push(Part { y, h: lh, tall, sketch: g, find: Some(find) });
+    parts.push(Part { y, h: lh, tall, sketch: g, find: Some(find), ..Part::default() });
     parts
 }
 
@@ -239,7 +239,7 @@ pub fn bars(c: &Rc<Chart>, m: &Rc<Model>, w: f64, h: f64, act: Option<Act>, off:
         let dot = Dot::at(&c2, &m2, i, on.map(|k| &shown[k]).or(shown.first().filter(|_| shown.len() == 1)));
         (on, Tip { title: names[i].clone(), rows: rows.collect(), foot: String::new() }, dot)
     });
-    parts.push(Part { y: top, h, tall, sketch: g, find: Some(find) });
+    parts.push(Part { y: top, h, tall, sketch: g, find: Some(find), ..Part::default() });
     parts
 }
 

@@ -126,14 +126,15 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
   <img src="docs/images/slides-light.png" alt="The slide editor with a cover slide, and the slides made from a dashboard on the left">
 </picture>
 
-- **Send as PowerPoint or PDF.** In PowerPoint, text, shapes and tables stay editable, and most charts stay charts. Charts that PowerPoint doesn't have, such as flow and heatmap, are sent as shapes. Before it writes a file, Tilik reads your data again, so the numbers are the latest.
+- **Send as PowerPoint or PDF.** In PowerPoint, text, shapes and tables stay editable, and most charts stay charts. Charts that PowerPoint doesn't have, such as flow, heatmap and map, are sent as shapes. Before it writes a file, Tilik reads your data again, so the numbers are the latest.
 - **Templates.** Six are included. Make your own with your colors, heading font and logo, and choose which kinds of slide it has, such as a cover, a chart, or four numbers. Slides follow their template when you change it.
 - **From PowerPoint.** Make a template from a PPTX or POTX file. Tilik takes over its colors, heading font, backgrounds, shapes, logo and slide layouts. It tells you when something could not be taken over.
 - **Present full screen,** with your notes kept out of view.
 
 ### And the rest
 
-- **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow and heatmap, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time. Goals for charts, numbers and gauges can be typed or taken from another peek.
+- **Charts:** line, area, bar, row, combined, waterfall, composition, pie, scatter, box plot, funnel, flow, heatmap and map, plus numbers, trends, gauges, tables and pivot tables. Pick the colors, the icon and what gets highlighted from the Display panel. Line, area, bar and combined charts can also show a goal line, and a trend line when they run over time. Goals for charts, numbers and gauges can be typed or taken from another peek.
+- **Maps:** color countries, Indonesian provinces or US states by a number, or put a point on the map for every row that has a latitude and longitude, sized and colored by your columns. The maps come with Tilik, so they also work without internet, and your data never goes to a map service. Names can be written the usual ways: `DKI Jakarta`, `Jakarta` and `ID-JK` are the same province. Zoom in, and click a region or point to see the rows behind it.
 - **Compare with the past:** put a result next to the previous period, the step before (such as the previous month), or the same time last year, with the change in percent. A period that is still running is compared up to the same point.
 - **Cell colors:** color table cells by a rule, for example red when stock is less than 10.
 - **Dashboards:** drag to arrange, split into tabs, filter every card at once, let one filter narrow the choices of another, refresh on a timer, and show full screen.
@@ -274,4 +275,4 @@ Tilik is available under the [MIT license](LICENSE-MIT) or the [Apache License 2
 
 Unless you say otherwise, any contribution you submit for inclusion in Tilik is licensed under both, without additional terms.
 
-The libraries, fonts and icons inside Tilik keep their own licenses, listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+The libraries, fonts, icons and maps inside Tilik keep their own licenses, listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

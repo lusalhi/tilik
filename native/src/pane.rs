@@ -474,7 +474,13 @@ fn flags(c: &Chart, kind: &str) -> Vec<(&'static str, &'static str, bool)> {
     } else if is(&["row", "share", "pie", "waterfall", "heat", "box"]) {
         out.push(("Values", "labels", true));
     }
-    if c.model.as_ref().is_some_and(|m| m.series.len() > 1) {
+    if kind == "map" {
+        if c.map.as_ref().is_some_and(|m| !m.is_spots()) {
+            out.push(("Highlight the peak", "spot", true));
+        }
+        out.push(("Names", "labels", true));
+    }
+    if kind == "map" || c.model.as_ref().is_some_and(|m| m.series.len() > 1) {
         out.push(("Legend", "legend", true));
     }
     out

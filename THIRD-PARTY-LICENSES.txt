@@ -21092,7 +21092,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ==============================================================================
-Fonts and icons
+Fonts, icons and maps
 ------------------------------------------------------------------------------
 
 ==== Lucide ====
@@ -21814,3 +21814,16 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+==== Maps ====
+
+Countries and US states: made with Natural Earth 5.1, free vector map data in the public domain.
+https://www.naturalearthdata.com
+
+Provinces of Indonesia: administrative boundaries from Badan Pusat Statistik (BPS), shared by the United Nations
+Office for the Coordination of Humanitarian Affairs (OCHA) on the Humanitarian Data Exchange under the Creative
+Commons Attribution 3.0 IGO license. Changed for Tilik: joined into 38 provinces and simplified.
+https://data.humdata.org/dataset/cod-ab-idn
+https://creativecommons.org/licenses/by/3.0/igo/
+
+The boundaries and names on these maps do not imply any opinion about the legal status of a place.
