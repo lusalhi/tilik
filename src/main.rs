@@ -192,13 +192,14 @@ fn start(a: Args) -> Res<()> {
         return desk::detach(&at.home);
     }
     held = at.follow(held);
-    // Kuncinya sudah didapat, jadi biasanya Tilik di sana berhenti mendadak. Tapi di folder yang disalin oleh layanan lain, kuncinya tidak berarti.
+    // Kuncinya sudah didapat, jadi biasanya Tilik di sana berhenti mendadak. Tapi di folder yang disalin OneDrive dan sejenisnya, kuncinya
+    // tidak berarti, dan bisa saja Tilik di sana memang masih terbuka.
     if let Some(name) = at.other().filter(|_| at.moved()) {
-        let text = format!("This folder was last open on {name}, and Tilik did not close normally there. If Tilik is still open on {name}, close it first. Otherwise, changes can be lost.\n\nFolder: {}\n\nDo you want to open it here?", at.dir.display());
-        match desk::ask("Is Tilik still open somewhere else?", &text, "Open") {
+        let text = format!("The last computer that opened this folder is {name}, and Tilik there has not closed it. If Tilik is still open on {name}, close it first and wait for the folder to sync. Otherwise, someone's changes will be lost.\n\nFolder: {}\n\nDo you want to open it here anyway?", at.dir.display());
+        match desk::ask("Is Tilik still open somewhere else?", &text, "Open anyway") {
             Some(false) => return Ok(()),
             Some(true) => {}
-            None => eprintln!("  The data folder was last open on {name}, and Tilik did not close normally there."),
+            None => eprintln!("  The last computer that opened this folder is {name}, and Tilik there has not closed it."),
         }
     }
     at.sign();

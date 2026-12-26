@@ -131,6 +131,8 @@ pub struct Place {
     pub fixed: bool,
     /// Kenapa pindahnya tadi gagal.
     pub failed: Option<String>,
+    /// Layanan yang menyalin folder ini ke komputer lain, misalnya OneDrive.
+    pub synced: Option<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]

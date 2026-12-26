@@ -119,6 +119,23 @@ def utama(tilik):
             assert boot["data_dir"] == str(ani.data) and not boot["place"]["moved"] and boot["settings"]["currency"] == "ANI", boot
             assert budi.boot()["data_dir"] == str(kantor)
             print("  jalan keluar kalau foldernya sedang dipakai: ok")
+
+            # Di OneDrive kuncinya tidak sampai ke komputer lain, jadi yang menjaga hanya nama komputer yang ikut tersalin.
+            awan = akar / "OneDrive - Kantor"
+            awan.mkdir()
+            rencana, boot = ani.pilih(awan, True)
+            assert rencana["synced"] == "OneDrive" and boot["place"]["synced"] == "OneDrive", (rencana, boot)
+            ani.berhenti()
+            (awan / "tilik.computer").write_text("KOMPUTER-BUDI")
+            ani.jawab.write_text("1")
+            Path(f"{ani.jawab}.tanya").unlink()
+            ani.nyala()
+            assert ani.proses.wait(BATAS) == 0 and "KOMPUTER-BUDI" in Path(f"{ani.jawab}.tanya").read_text()
+            assert (awan / "tilik.computer").read_text() == "KOMPUTER-BUDI", "nama komputer yang membukanya tidak boleh diganti kalau batal"
+            ani.jawab.write_text("0")
+            ani.nyala()
+            assert ani.siap()["data_dir"] == str(awan)
+            print("  peringatan di folder OneDrive: ok")
         finally:
             for k in (ani, budi):
                 if k.menjawab():

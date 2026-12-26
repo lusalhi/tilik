@@ -51,10 +51,12 @@ pub struct Plan {
     /// Sudah ada data Tilik di sana, dan ini terakhir berubahnya (milidetik).
     has: Option<u64>,
     home: bool,
+    /// Layanan yang menyalin folder ini ke komputer lain.
+    synced: Option<&'static str>,
 }
 impl Plan {
     pub fn view(&self) -> Value {
-        json!({ "to": self.to.to_string_lossy(), "has": self.has, "home": self.home })
+        json!({ "to": self.to.to_string_lossy(), "has": self.has, "home": self.home, "synced": self.synced })
     }
 }
 
@@ -104,6 +106,7 @@ fn computer() -> String {
 }
 
 /// Layanan yang menyalin sendiri isi folder ini ke komputer lain. Kuncinya tidak ikut terkirim, jadi dua komputer bisa menulis tanpa saling tahu.
+/// Foldernya tetap boleh dipakai bergantian. Yang menjaganya hanya peringatan, dan nama komputer di `WHO` yang ikut tersalin.
 fn synced(p: &Path) -> Option<&'static str> {
     let env = ["OneDrive", "OneDriveCommercial", "OneDriveConsumer"].iter().filter_map(std::env::var_os).any(|d| !d.is_empty() && p.starts_with(d));
     if env {
@@ -160,7 +163,8 @@ fn carry_all(from: &Path, to: &Path) -> Res<()> {
         let (part, end) = (to.join(format!("{name}.part")), to.join(name));
         made.push(part.clone());
         carry(&from.join(name), &part)?;
-        fs::rename(&part, &end)?;
+        // OneDrive dan antivirus sering memegang berkas yang baru dibuat untuk sebentar.
+        crate::update::stubborn(|| fs::rename(&part, &end))?;
         made.push(end);
         Ok::<_, std::io::Error>(())
     });
@@ -291,12 +295,7 @@ impl Place {
             return Err(Fail::new("Tilik was started with --data-dir, so the folder can't be changed here."));
         }
         let to = match pick {
-            Some(p) if p != self.home => {
-                if let Some(who) = synced(p) {
-                    return Err(Fail::new(format!("This folder is synced by {who}, which copies files between computers by itself. Two computers could then change the same data without noticing, and changes would be lost. Choose another drive or a network folder.")));
-                }
-                aim(p)?
-            }
+            Some(p) if p != self.home => aim(p)?,
             _ => self.home.clone(),
         };
         if to == self.dir {
@@ -315,7 +314,7 @@ impl Place {
             }
         }
         let has = to.join(DB).metadata().ok().map(|m| m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64));
-        Ok(Plan { home: to == self.home, to, has })
+        Ok(Plan { home: to == self.home, synced: synced(&to), to, has })
     }
     /// Catat pindahannya. Baru dikerjakan saat Tilik dinyalakan lagi.
     pub fn ask(&self, plan: Plan, copy: bool) -> Res<()> {
@@ -325,7 +324,7 @@ impl Place {
         self.write(&Note { at: self.note.at.clone(), next: Some(Next { to: plan.to, copy }), failed: None })
     }
     pub fn view(&self) -> Value {
-        json!({ "moved": self.moved(), "fixed": self.fixed, "failed": self.note.failed })
+        json!({ "moved": self.moved(), "fixed": self.fixed, "failed": self.note.failed, "synced": synced(&self.dir) })
     }
 }
 fn busy(name: &str) -> Fail {
@@ -446,12 +445,13 @@ mod tests {
     }
 
     #[test]
-    fn folders_that_are_not_safe_are_refused() {
+    fn synced_folders_are_named_and_full_ones_are_refused() {
         let r = Room::new("refuse");
         let p = Place::at(r.at("home"));
         for (name, who) in [("OneDrive - Kantor/data", "OneDrive"), ("Dropbox (Tim)", "Dropbox"), ("My Drive/x", "Google Drive")] {
-            assert!(p.plan(Some(&r.at(name))).unwrap_err().to_string().contains(who), "{name}");
+            assert_eq!(p.plan(Some(&r.at(name))).unwrap().view()["synced"], who, "{name}");
         }
+        assert!(p.plan(Some(&r.at("new"))).unwrap().synced.is_none());
         assert!(p.plan(Some(&r.at("home"))).unwrap_err().to_string().contains("already keeps"));
         fs::create_dir_all(r.at("full/Tilik")).unwrap();
         fs::write(r.at("full/a.txt"), "").unwrap();

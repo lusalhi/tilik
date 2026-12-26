@@ -45,7 +45,7 @@ impl Section {
     pub fn words(self) -> &'static str {
         match self {
             Section::General => "theme dark light number format currency time zone week size zoom quit",
-            Section::Data => "time limit query timeout remember dashboard results storage folder location backup network share move",
+            Section::Data => "time limit query timeout remember dashboard results storage folder location backup network share move onedrive sync",
             Section::Updates => "version github release notes what's new licenses",
         }
     }
@@ -236,7 +236,11 @@ fn location(sh: Shell, at: crate::data::Place) -> View {
         });
     };
     let side = row().flex_wrap().gap(p(8.0)).when(at.moved, |v| v.child(button(Kind::Bare, "", "Use this computer").on_press(move || ask("home")))).child(button(Kind::Soft, "", "Change folder").on_press(move || ask("choose")));
-    let note = if at.moved { "You chose this folder. Only one computer can have it open at a time." } else { "Tilik's own folder on this computer. It can also be on another drive or in a network folder." };
+    let note = match (&at.synced, at.moved) {
+        (Some(who), true) => format!("This folder is synced by {who}. Close Tilik here, and let it finish syncing, before you open it on another computer."),
+        (None, true) => "You chose this folder. Only one computer can have it open at a time.".into(),
+        _ => "Tilik's own folder on this computer. It can also be on another drive or in a shared folder.".into(),
+    };
     view().child(line_of("Location", note, side))
         .when_some(at.failed, |v, why| v.child(view().flex_row().items_start().gap(p(8.0)).pb(p(13.0)).text_color(DANGER).child(icon("alert", 15.0).mt(p(2.0))).child(say(format!("Your data was not moved. {why}"), 550, 13.0, 19.5).selectable(true).flex_1())))
 }
@@ -249,6 +253,8 @@ struct Plan {
     /// Sudah ada data Tilik di sana, dan ini terakhir berubahnya (milidetik).
     has: Option<f64>,
     home: bool,
+    /// Layanan yang menyalin folder ini ke komputer lain.
+    synced: Option<String>,
 }
 fn moving(sh: Shell, plan: Plan) {
     let from = sh.boot.with_untracked(|b| b.data_dir.clone());
@@ -277,7 +283,10 @@ fn moving(sh: Shell, plan: Plan) {
             _ => point("copy", format!("Tilik copies your data there, then opens again. The data in {from} stays as a backup.")),
         });
         if !plan.home {
-            told.push(point("monitor", "Only one computer can have this folder open at a time. The others are told which computer is using it.".into()));
+            told.push(match &plan.synced {
+                Some(who) => view().px(p(12.0)).py(p(10.0)).rounded(p(8.0)).bg(WARN_WASH).child(point("alert", format!("This folder is synced by {who}, so take turns. If two people have Tilik open at the same time, one of them loses their changes. Close Tilik when you are done, and let the folder finish syncing before someone else opens it."))),
+                None => point("monitor", "Only one computer can have this folder open at a time. The others are told which computer is using it.".into()),
+            });
             told.push(point("lock", "Anyone who can open this folder can also read your data and the database passwords saved in it.".into()));
         }
         let mut keys = vec![button(Kind::Bare, "", "Cancel").on_press(move || sh.dialog.set(None))];

@@ -181,10 +181,10 @@ Your peeks, dashboards, slides and uploads are stored in the data folder. To mak
 | macOS | `~/Library/Application Support/Tilik` |
 | Linux | `~/.local/share/tilik` |
 
-You can move it to another drive or a network folder in **Settings > Data**. Tilik copies your data there and leaves the old folder as it is.
+You can move it to another drive, a network folder or a synced folder like OneDrive in **Settings > Data**. Tilik copies your data there and leaves the old folder as it is.
 
-- **One computer at a time.** Several people can use the same network folder, but not at the same moment. While Tilik is open on one computer, the others are told which one it is. Two computers writing to the same database file can damage it, so Tilik doesn't allow it.
-- **No synced folders.** Tilik refuses folders of OneDrive, Dropbox, Google Drive and similar services when it recognizes them. They copy files on their own, so two computers could change the data without noticing each other.
+- **Network folder: one computer at a time.** Several people can use the same folder, but not at the same moment. While Tilik is open on one computer, the others are told which one it is. Two computers writing to the same database file can damage it, so Tilik doesn't allow it.
+- **OneDrive, Dropbox, Google Drive and similar: take turns yourself.** These services copy files between computers, and Tilik can't always see in time that it is open somewhere else. If two people change things at once, one of them loses their changes. Close Tilik when you are done, and let the folder finish syncing before someone else opens it. Tilik asks first when the folder says that it is still open on another computer.
 - **Everyone with access can read it.** That includes the database passwords, which are plain text.
 - **Everyone needs the same version.** After a newer Tilik has opened the folder, older ones ask to be updated first.
 

@@ -56,7 +56,7 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 
 **Settings**
 - **Settings** now has three parts: **General**, **Data** and **Updates**. Search also finds them by what is inside, like "currency" or "time zone".
-- Keep your data on another drive or in a network folder, with **Change folder** in **Settings > Data**. Several people can use the same folder, but only one computer at a time. The others are told which computer has it open.
+- Keep your data on another drive, in a network folder or in a synced folder like OneDrive, with **Change folder** in **Settings > Data**. Several people can use the same folder, but only one at a time. Tilik warns you when it is open on another computer.
 - Pick a theme from small pictures, and see right away how numbers, money and dates will look.
 - In Tilik's own window, make everything larger or smaller from **Settings** too.
 

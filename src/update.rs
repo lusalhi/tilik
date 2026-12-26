@@ -425,7 +425,7 @@ fn options() -> Vec<OsString> {
 }
 
 /// Antivirus sering memegang berkas yang baru dibuat atau baru dipakai untuk sebentar.
-fn stubborn<T>(go: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+pub fn stubborn<T>(go: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     for _ in 0..40 {
         if let Ok(x) = go() {
             return Ok(x);
