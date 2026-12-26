@@ -20,6 +20,9 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 - Star something right from its row.
 - Search results tell you which folder they are in.
 
+**Narrow windows**
+- Titles are no longer squeezed by the buttons next to them on **Data** and its pages, and the choices in **Settings** move below their description.
+
 **Pivot tables**
 - Build a pivot table by dragging: open **Pivot table** next to **Steps**, then drag columns into **Rows**, **Columns**, **Values** or **Filters**. Drag them again to move them, or back to the list to take them out. Without dragging, click a column to add or move it.
 - A pivot table can now have several groups across the top, and several values next to each other.

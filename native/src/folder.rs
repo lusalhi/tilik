@@ -215,9 +215,17 @@ pub fn sheet() -> View {
 }
 pub fn title(name: &str, note: impl Into<String>, tools: Vec<View>) -> View {
     let note = note.into();
-    view().flex_row().items_start().gap(p(8.0)).mb(p(20.0))
-        .child(view().flex_1().child(say(name.to_string(), 700, 23.0, 28.75).letter_spacing(p(-0.46))).when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(3.0)).max_w(p(560.0)))))
-        .children(tools)
+    header(view().child(say(name.to_string(), 700, 23.0, 28.75).letter_spacing(p(-0.46))).when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(3.0)).max_w(p(560.0)))), tools)
+}
+/// Judul di kiri dan tombolnya di kanan. Kalau judulnya jadi terlalu sempit, tombolnya turun ke bawahnya.
+pub fn header(words: View, tools: Vec<View>) -> View {
+    let some = !tools.is_empty();
+    view().flex_row().flex_wrap().items_start().gap_x(p(8.0)).gap_y(p(12.0)).mb(p(20.0)).child(words.flex_1().min_w(p(150.0)))
+        .when(some, |v| v.child(view().flex_row().flex_wrap().items_center().gap(p(8.0)).flex_shrink(1.0).min_w(p(0.0)).children(tools)))
+}
+/// Lebar tiap kotak supaya satu baris pas penuh. Dibulatkan ke bawah sedikit, supaya kotak terakhirnya tidak turun ke baris baru.
+pub fn share(w: f64, cols: f64, gap: f64) -> f64 {
+    ((w - gap * (cols - 1.0)) / cols * 8.0).floor() / 8.0
 }
 /// Jalan kembali ke folder di atasnya.
 pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
@@ -313,7 +321,7 @@ fn tile(sh: Shell, x: Item, note: String) -> View {
     let each = || {
         let w = broad();
         let cols = ((w + GAP) / (230.0 + GAP)).floor().max(1.0);
-        ((w - GAP * (cols - 1.0)) / cols * 10.0).floor() / 10.0
+        share(w, cols, GAP)
     };
     let room = untracked(&each) - if x.starred { 124.0 } else { 105.0 };
     row().w(move || p(each())).pl(p(13.0)).pr(p(8.0)).gap(p(6.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55)))
