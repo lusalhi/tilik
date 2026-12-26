@@ -11,7 +11,7 @@ use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
 use crate::store::{Board, Card, Tile};
 use crate::types::{Fail, Res, Table};
 use crate::window::{Cmd, Step};
-use crate::{desk, export, insight, update};
+use crate::{desk, export, insight, notes, update};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -117,6 +117,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
     Router::new()
         .route("/api/boot", get(boot))
         .route("/api/settings", put(settings))
+        .route("/api/notes", get(notes_list).post(notes_done))
         .route("/api/quit", post(quit))
         .route("/api/window", post(window))
         .route("/api/update", get(update_state).post(update_do))
@@ -183,6 +184,7 @@ async fn boot(State(a): Ax) -> Out {
         "timezone": a.tz().name(),
         "now": a.now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "window": a.window.open(),
+        "unseen": notes::unseen(&a.store) > 0,
         "preparing": a.preparing.load(std::sync::atomic::Ordering::Relaxed),
         "settings": {
             "theme": s("theme", "system"), "week_start": s("week_start", "monday"), "timezone": s("timezone", "system"),
@@ -233,6 +235,14 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
 
 async fn quit(State(a): Ax) -> Out {
     a.quit.notify_one();
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn notes_list(State(a): Ax) -> Json<Value> {
+    Json(notes::list(&a.store))
+}
+async fn notes_done(State(a): Ax) -> Out {
+    notes::done(&a.store)?;
     Ok(Json(json!({ "ok": true })))
 }
 

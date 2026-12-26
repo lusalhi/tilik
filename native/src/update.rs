@@ -161,7 +161,7 @@ pub fn updates(sh: Shell) -> View {
         let n = news.get();
         (n.source == "folder").then(|| line_of("Update folder", format!("{}\nPut the package from Tilik's release page here, without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.", n.folder.clone().unwrap_or_default()), button(Kind::Soft, "folder", "Change").on_press(move || sh.update_do("folder"))).border_t(p(1.0)).border_t_color(LINE2))
     });
-    part("Updates", vec![view().child(line_of("Get updates from", note, seg("Get updates from", source, all, move |v| sh.update_from(v)))).child(folder), line_of("Version", says, act)])
+    part("Updates", vec![view().child(line_of("Get updates from", note, seg("Get updates from", source, all, move |v| sh.update_from(v)))).child(folder), line_of("Version", says, act), line_of("Release notes", "What changed in the version you are using.", button(Kind::Soft, "sparkles", "See what's new").on_press(move || sh.whats_new(false)))])
 }
 
 #[cfg(test)]

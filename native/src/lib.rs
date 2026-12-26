@@ -37,6 +37,7 @@ mod maps;
 mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
+mod notes;
 mod over;
 mod pack;
 mod pane;

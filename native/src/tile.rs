@@ -117,24 +117,28 @@ pub fn marks(line: &str) -> Vec<(char, String, String)> {
     }
     out
 }
+/// Satu baris atau paragraf dengan tandanya.
+pub fn marked(t: &str, weight: u16, size: f64) -> Text {
+    marks(t).into_iter().fold(say("", weight, size, size * 1.5), |v, (kind, t, to)| v.child(match kind {
+        'b' => text(t).font_weight(FontWeight(700)),
+        'i' => text(t).italic(),
+        'c' => text(t).font_family(MONO).bg(WASH),
+        'a' => text(t).text_color(LINK).underline().cursor_pointer().on_press(move || drop(open_url(to.clone()))),
+        _ => text(t),
+    }))
+}
+/// Satu isi daftar, dengan bulatan di depannya.
+pub fn dotted(t: &str) -> View {
+    view().flex_row().items_start().pl(p(5.0)).gap(p(9.0)).child(say("\u{2022}", 450, 14.0, 21.0)).child(marked(t, 450, 14.0).flex_1())
+}
 /// Catatan sederhana: tebal, miring, kode, tautan, daftar, dan judul kecil.
 fn note(words: &str) -> Vec<View> {
-    let line = |t: &str, weight: u16, size: f64| {
-        let base = say("", weight, size, size * 1.5);
-        marks(t).into_iter().fold(base, |v, (kind, t, to)| v.child(match kind {
-            'b' => text(t).font_weight(FontWeight(700)),
-            'i' => text(t).italic(),
-            'c' => text(t).font_family(MONO).bg(WASH),
-            'a' => text(t).text_color(LINK).underline().cursor_pointer().on_press(move || drop(open_url(to.clone()))),
-            _ => text(t),
-        }))
-    };
     words.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
         let head = l.trim_start_matches('#');
         match (head.strip_prefix(' ').filter(|_| (1..=3).contains(&(l.len() - head.len()))), l.strip_prefix("- ").or(l.strip_prefix("* "))) {
-            (Some(rest), _) => view().child(line(rest.trim(), 700, 14.5)),
-            (_, Some(rest)) => view().flex_row().items_start().pl(p(5.0)).gap(p(9.0)).child(say("\u{2022}", 450, 14.0, 21.0)).child(line(rest, 450, 14.0).flex_1()),
-            _ => view().child(line(l, 450, 14.0)),
+            (Some(rest), _) => view().child(marked(rest.trim(), 700, 14.5)),
+            (_, Some(rest)) => dotted(rest),
+            _ => view().child(marked(l, 450, 14.0)),
         }
     }).collect()
 }

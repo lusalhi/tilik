@@ -31,7 +31,7 @@ Most analytics tools are servers. Someone has to host them, create accounts and 
 Tilik is a single program that opens in its own window. There is no server to set up, no account, and no Java, Node or Docker to install. Your data stays where it is.
 
 > [!NOTE]
-> Tilik is at version 0.6 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package has not been tried by hand on a real Mac yet, and reports from people who try it are very welcome.
+> Tilik is at version 0.7 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package has not been tried by hand on a real Mac yet, and reports from people who try it are very welcome.
 
 ## Install
 
@@ -49,7 +49,7 @@ On Windows, Tilik is installed for your account only, so you don't need to be an
 
 ### Updates
 
-On Windows and Linux, Tilik updates itself. It gets a new version in the background, then shows **Restart to update**. If you don't press it, the new version is installed the next time you open Tilik. On macOS, Tilik tells you when there is a new version, and you install it yourself.
+On Windows and Linux, Tilik updates itself. It gets a new version in the background, then shows **Restart to update**. If you don't press it, the new version is installed the next time you open Tilik. On macOS, Tilik tells you when there is a new version, and you install it yourself. After an update, Tilik shows what is new, once. See it again in **Settings > Updates**.
 
 Choose where updates come from in **Settings > Updates**:
 
@@ -259,7 +259,7 @@ bash tools/kemas/bangun.sh
 
 The results go to `dist/`. To build only one, add `windows`, `linux` or `macos` to the command.
 
-To release a new version, raise the number in the three `Cargo.toml` files, run `cargo update --workspace` next to each of them so that `Cargo.lock` follows, and write its notes in `CHANGES.md`. Once that is on `main`, start the **Release** workflow there from the Actions tab, with **Publish the release** on. It builds all three packages, tries the Windows and Linux ones, and publishes them.
+To release a new version, raise the number in the three `Cargo.toml` files, run `cargo update --workspace` next to each of them so that `Cargo.lock` follows, and write its notes in `CHANGES.md`. Tilik shows the same notes after the update. Once that is on `main`, start the **Release** workflow there from the Actions tab, with **Publish the release** on. It builds all three packages, tries the Windows and Linux ones, and publishes them.
 
 </details>
 

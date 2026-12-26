@@ -311,6 +311,9 @@ impl Shell {
                     None => Page::Board(to.parse().unwrap_or(1), Rc::default()),
                 });
             }
+            if untracked(|| me.boot.with(|b| b.unseen)) {
+                me.whats_new(true);
+            }
             if fresh {
                 me.watch_sources().await;
             }
