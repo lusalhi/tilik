@@ -14,36 +14,6 @@ from nyala import keadaan, minta, potret, powershell
 BATAS = 90  # detik
 KUNCI = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik"
 
-# Tombolnya dicari dari namanya dan ditunggu sampai bisa ditekan, lalu diklik dengan tetikus.
-TEKAN = r"""
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-Add-Type -Namespace U -Name T -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);'
-[void][U.T]::SetProcessDPIAware()
-$A = [Windows.Automation.AutomationElement]
-$nama = New-Object Windows.Automation.AndCondition((New-Object Windows.Automation.PropertyCondition($A::NameProperty, $env:TOMBOL)), (New-Object Windows.Automation.PropertyCondition($A::IsEnabledProperty, $true)))
-for ($i = 0; $i -lt 160; $i++) {
-  $w = $A::RootElement.FindFirst('Children', (New-Object Windows.Automation.PropertyCondition($A::NameProperty, $env:JENDELA)))
-  $e = if ($w) { $w.FindFirst('Descendants', $nama) }
-  if ($e) { break }
-  Start-Sleep -Milliseconds 250
-}
-if (-not $e) { throw "$env:TOMBOL tidak ditemukan" }
-if ($env:KLIK) {
-  $r = $e.Current.BoundingRectangle
-  [void][U.T]::SetCursorPos($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
-  Start-Sleep -Milliseconds 200
-  [U.T]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [U.T]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-  Start-Sleep -Milliseconds 500
-}
-'beres'
-"""
-
-
-def tombol(jendela, nama, klik=True):
-    hasil = powershell(TEKAN, JENDELA=jendela, TOMBOL=nama, KLIK="ya" if klik else "")
-    assert hasil == "beres", f"tombol {nama} di jendela {jendela}: {hasil}"
-
 
 def tunggu(apa, coba):
     habis = time.monotonic() + BATAS
@@ -55,6 +25,45 @@ def tunggu(apa, coba):
             pass
         time.sleep(0.25)
     raise AssertionError(f"lewat {BATAS} detik, tapi belum {apa}")
+
+
+def cari(jendela, nama):
+    """Tombol yang tampak dan bisa ditekan, dicari dari tulisannya. Judul jendela NSIS kadang diakhiri spasi."""
+    import ctypes
+    from ctypes import wintypes
+    u, ada = ctypes.windll.user32, []
+    tulisan = lambda h: (u.GetWindowTextW(h, t := ctypes.create_unicode_buffer(200), 200), t.value.replace("&", "").strip())[1]
+    jenis = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    @jenis
+    def isi(h, _):
+        if tulisan(h) == nama and u.IsWindowVisible(h) and u.IsWindowEnabled(h):
+            ada.append(h)
+        return True
+
+    @jenis
+    def luar(h, _):
+        if tulisan(h) == jendela and u.IsWindowVisible(h):
+            u.EnumChildWindows(h, isi, 0)
+        return True
+
+    u.EnumWindows(luar, 0)
+    return ada[0] if ada else None
+
+
+def tombol(jendela, nama):
+    """Tunggu tombolnya, lalu klik dengan tetikus."""
+    import ctypes
+    from ctypes import wintypes
+    u, r = ctypes.windll.user32, wintypes.RECT()
+    u.SetProcessDPIAware()
+    h = tunggu(f"ada tombol {nama!r} di jendela {jendela!r}", lambda: cari(jendela, nama))
+    u.GetWindowRect(wintypes.HWND(h), ctypes.byref(r))
+    u.SetCursorPos((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+    time.sleep(0.2)
+    u.mouse_event(2, 0, 0, 0, 0)
+    u.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(0.5)
 
 
 def daftar():
@@ -74,10 +83,13 @@ def tujuan(pintasan):
 def pasang(installer, versi, foto, lokal, rumah, data, pintasan):
     assert daftar() is None and not rumah.exists() and not data.exists(), "mesinnya sudah punya Tilik"
     p = subprocess.Popen([installer])
-    tombol("Tilik Setup", "Install", klik=False)
+    tunggu("terbuka installernya", lambda: cari("Tilik Setup", "Install"))
     if foto:
         print(potret(foto) or "")
+    mulai = time.monotonic()
     tombol("Tilik Setup", "Install")
+    tunggu("selesai memasang", lambda: cari("Tilik Setup", "Finish"))
+    print(f"memasangnya {time.monotonic() - mulai:.0f} detik")
     tombol("Tilik Setup", "Add an icon to the desktop")
     if foto:
         print(potret(foto.with_stem(foto.stem + "-selesai")) or "")
