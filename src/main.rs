@@ -12,6 +12,7 @@ mod history;
 mod import;
 mod insight;
 mod last;
+mod notes;
 mod origin;
 mod pick;
 mod query;
@@ -209,7 +210,11 @@ fn start(a: Args) -> Res<()> {
         };
     }
     let _ = std::fs::remove_file(&port_file);
-    let app = Arc::new(app::App::new(store::Store::open(&dir.join("tilik.db"))?, last::Last::new(dir.join("results.db")), dir.clone()));
+    let db = dir.join("tilik.db");
+    let fresh = !db.is_file();
+    let store = store::Store::open(&db)?;
+    notes::start(&store, fresh)?;
+    let app = Arc::new(app::App::new(store, last::Last::new(dir.join("results.db")), dir.clone()));
     app.settle()?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let l = rt.block_on(listen(a.port, a.again))?;

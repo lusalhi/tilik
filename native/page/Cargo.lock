@@ -2391,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "tilik-native"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "chrono-tz",
  "gtk4",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "tilik-page"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "nsh-base",
  "nsh-core",

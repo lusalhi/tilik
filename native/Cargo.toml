@@ -1,6 +1,6 @@
 [package]
 name = "tilik-native"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "Tilik's window drawn by the system itself, without a web engine."
 license = "MIT OR Apache-2.0"

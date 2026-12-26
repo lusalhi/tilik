@@ -130,6 +130,8 @@ pub struct Boot {
     pub timezone: String,
     /// Data contoh masih dibuat.
     pub preparing: bool,
+    /// Ada catatan rilis yang belum pernah ditampilkan.
+    pub unseen: bool,
     pub settings: Map<String, Value>,
 }
 

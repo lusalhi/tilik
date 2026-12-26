@@ -32,7 +32,7 @@ const KEPT: &str = "tilik-before-update.db";
 pub type Version = (u32, u32, u32);
 
 /// Hanya versi biasa seperti 1.2.3, dengan atau tanpa v di depan.
-fn version(s: &str) -> Option<Version> {
+pub fn version(s: &str) -> Option<Version> {
     let mut n = s.strip_prefix('v').unwrap_or(s).split('.').map(|x| x.parse().ok().filter(|_| x.bytes().all(|b| b.is_ascii_digit())));
     let v = (n.next()??, n.next()??, n.next()??);
     n.next().is_none().then_some(v)

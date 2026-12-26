@@ -103,6 +103,7 @@ def coba(nama, lama, versi, baru, program, rusak, kiriman, induk):
         p = nyala()
         tunggu("menyala lagi", siap)
         periksa = lambda ingin: (minta(port, "/api/update", {"do": "check"}), tunggu(ingin, lambda: (s := minta(port, "/api/update"))["state"] not in ("checking", "getting") and s["checked" if ingin == "idle" else "state"] and s))[1]
+        assert siap()["unseen"] is False, "yang baru dipasang tidak perlu diberi tahu apa yang baru"
         assert periksa("idle")["state"] == "idle", "folder yang kosong tidak punya versi baru"
         (paket / kiriman.name).write_bytes(b"belum selesai disalin")
         s = periksa("failed")
@@ -135,6 +136,11 @@ def coba(nama, lama, versi, baru, program, rusak, kiriman, induk):
             assert s["back"] == baru and s["state"] == "idle", s
             assert exe.read_bytes() == lama, "program lamanya tidak kembali"
         assert siap()["settings"]["currency"] == "UJI", "datanya berubah"
+        # Catatan rilisnya menunggu dibaca hanya kalau versinya memang berganti.
+        c = minta(port, "/api/notes")
+        assert (c["unseen"], c["all"][0]["version"]) == ((0, versi) if nama == "rusak" else (1, baru)), (c["unseen"], c["all"][0]["version"])
+        minta(port, "/api/notes", {})
+        assert siap()["unseen"] is False, "catatan rilisnya akan muncul lagi"
         tunggu("membersihkan sisanya", lambda: [x.name for x in rumah.iterdir()] == [exe.name])
         sisa = {x.name for x in (data / "update").iterdir()}
         assert sisa == ({"failed"} if nama == "rusak" else set()), f"sisanya {sisa}"
