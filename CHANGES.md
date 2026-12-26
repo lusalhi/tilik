@@ -11,6 +11,11 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 - Pick one of six templates or make your own, with your colors, font, logo and kinds of slide. A template can also be made from a PowerPoint file.
 - Present full screen, and write notes for each slide.
 
+**Installer for Windows**
+- Tilik for Windows is now one installer instead of a zip. It adds Tilik to the Start menu, does not need an administrator, and can be removed in **Settings > Apps**. Your data stays unless you choose to delete it too.
+- The download is smaller, about 37 MB instead of 51 MB.
+- Version 0.6.0 on Windows looks for the zip, so it won't find this version by itself. Download the installer once. Your data is found again, and you can delete the old `Tilik.exe`.
+
 **New names**
 - Questions are now called **peeks**, and **Collection** is now **Library**. Everything you saved is still there and works the same, and old bookmarks still open.
 

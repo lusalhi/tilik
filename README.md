@@ -39,11 +39,13 @@ Download the file for your system from the [Releases page](https://github.com/lu
 
 | System | File ending in | Start it |
 | --- | --- | --- |
-| Windows 10 or 11, 64-bit | `Windows.zip` | Extract the zip, then double-click `Tilik.exe` |
+| Windows 10 or 11, 64-bit | `Windows-Setup.exe` | Double-click it, then find Tilik in the Start menu |
 | macOS, Apple silicon or Intel | `Mac.zip` | Move `Tilik.app` to Applications, then open it |
 | Linux, 64-bit x86 | `Linux.tar.gz` | Run `./tilik`, or `./install.sh` to add it to your applications menu |
 
 The programs are not signed yet, so Windows and macOS warn you the first time. On Windows, choose **More info**, then **Run anyway**. On macOS, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+On Windows, Tilik is installed for your account only, so you don't need to be an administrator. Remove it in **Settings > Apps**. Your data stays on the computer unless you choose to delete it too.
 
 ### Updates
 
@@ -55,9 +57,9 @@ Choose where updates come from in **Settings > Updates**:
 - **Folder** looks in a folder on your computer or network, for computers without internet access. Put the package from the Releases page there without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.
 - **Off** never looks.
 
-Each update takes the whole package, about 30 MB, from GitHub or from your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your peeks, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
+Each update takes the whole package, 30 to 40 MB, from GitHub or from your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your peeks, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
 
-Tilik can't replace itself in a folder it may not write to, such as `Program Files`. It then only tells you about the new version. Versions up to 0.5.0 can't update themselves, so download the next one by hand.
+Tilik can't replace itself in a folder it may not write to, such as `Program Files`. It then only tells you about the new version.
 
 <details>
 <summary>What the window needs</summary>
@@ -234,7 +236,7 @@ cargo test --manifest-path native/Cargo.toml
 | `native/` | The interface, in Rust with nsh |
 | `native/page/` | Turns the interface into a web page, for browsers and for the macOS and Linux windows |
 | `vendor/` | The Oracle driver with support for 11g added |
-| `tools/` | Packaging, and a check that Tilik starts |
+| `tools/` | Packaging, and checks that Tilik starts, installs and updates |
 | `docs/` | Images for this page |
 
 <details>
@@ -246,7 +248,7 @@ All three packages can be built on Linux.
 
 | Package | Needs |
 | --- | --- |
-| Windows | `mingw-w64`, including `g++-mingw-w64-x86-64-posix` |
+| Windows | `mingw-w64`, including `g++-mingw-w64-x86-64-posix`, and `nsis` for the installer |
 | Linux | `cargo-zigbuild` |
 | macOS | `cargo-zigbuild` and `rcodesign` |
 
