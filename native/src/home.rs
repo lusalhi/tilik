@@ -1,6 +1,7 @@
 //! Beranda.
 use crate::app::{Page, Shell};
 use crate::data::{Item, Schema, Source, get};
+use crate::folder::share;
 use crate::format::{ago, count};
 use crate::look::*;
 use crate::soft::*;
@@ -28,11 +29,33 @@ pub fn kind(x: &Item) -> &'static str {
         _ => "Peek",
     }
 }
+fn plate(mark: &str, ink: AdaptiveColor, back: AdaptiveColor) -> View {
+    row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(back).text_color(ink).child(icon(mark, 17.0))
+}
+/// Tinta dan latar ikon menurut jenisnya, supaya dashboard, slide, dan folder terbaca sekilas di antara peek.
+fn tint(kind: &str) -> (AdaptiveColor, AdaptiveColor) {
+    match kind {
+        "folder" => (WARN, WARN_WASH),
+        "board" => (LINK, NOTE_WASH),
+        "deck" => (SPOT, fade(SPOT, 0.15, 0.2)),
+        // Lebih gelap dari latar yang sedang ditunjuk, atau lebih terang di mode gelap, supaya kotaknya tidak hilang di sana.
+        _ => (INK2, AdaptiveColor::new(WASH.light, NOOK.dark)),
+    }
+}
+pub fn badge(x: &Item) -> View {
+    let (ink, back) = tint(&x.kind);
+    plate(sign(x), ink, back)
+}
+/// Ikon untuk yang bukan isi Library, misalnya sumber data.
+pub fn plain(mark: &str) -> View {
+    let (ink, back) = tint("");
+    plate(mark, ink, back)
+}
 
 /// Satu pilihan: ikon, nama, dan keterangannya.
-fn pick(w: f64, mark: &str, idea: bool, name: &str, note: String, go: impl Fn() + 'static) -> View {
-    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
-        .child(row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(if idea { WARN_WASH } else { NOOK }).text_color(if idea { WARN } else { INK2 }).child(icon(mark, 18.0)))
+fn pick(w: f64, mark: View, name: &str, note: String, go: impl Fn() + 'static) -> View {
+    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55))).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
+        .child(mark)
         .child(view().flex_1().child(say(name.to_string(), 650, 14.0, 21.0).truncate()).child(say(note, 450, 12.0, 18.0).text_color(INK2).truncate()))
 }
 fn section(title: &'static str, note: &'static str, list: Vec<View>) -> View {
@@ -75,37 +98,39 @@ pub fn home(sh: Shell) -> View {
         let x = x.clone();
         move || sh.open(&x)
     };
-    let starts = [("search", "Take a peek", "Pick a table, filter, summarize. No SQL needed.", "/peek"), ("sql", "Write SQL", "With variables you can change.", "/sql"), ("board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("layers", "Make slides", "For PowerPoint or PDF, with your latest numbers.", "/slides/new"), ("upload", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
+    let starts = [("search", "", "Take a peek", "Pick a table, filter, summarize. No SQL needed.", "/peek"), ("sql", "", "Write SQL", "With variables you can change.", "/sql"), ("board", "board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("layers", "deck", "Make slides", "For PowerPoint or PDF, with your latest numbers.", "/slides/new"), ("upload", "", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
     view().flex_1().child(scroll().flex_1().child(dynamic(move || {
         let w = (window().width.0 as f64 - 48.0).min(1032.0);
         // Kolomnya sebanyak yang muat, paling sempit 250.
         let cols = ((w + GAP) / (250.0 + GAP)).floor().max(1.0);
-        let each = ((w - GAP * (cols - 1.0)) / cols).floor();
+        let each = share(w, cols, GAP);
         let five = if w >= 900.0 { 5.0 } else if w >= 600.0 { 3.0 } else { 2.0 };
-        let start = ((w - 12.0 * (five - 1.0)) / five).floor();
+        let start = share(w, five, GAP);
         let lib = sh.library.get().unwrap_or_default();
         let making = sh.boot.with(|b| b.preparing);
         let live: Vec<&Item> = lib.iter().filter(|x| x.trashed_at.is_none()).collect();
-        let stars = live.iter().filter(|x| x.starred).map(|x| pick(each, sign(x), false, &x.name, kind(x).into(), open(x))).collect::<Vec<_>>();
+        let stars = live.iter().filter(|x| x.starred).map(|x| pick(each, badge(x), &x.name, kind(x).into(), open(x))).collect::<Vec<_>>();
         let mut seen: Vec<&&Item> = live.iter().filter(|x| x.seen_at.is_some() && x.kind != "folder").collect();
         seen.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
-        let seen = seen.into_iter().take(8).map(|x| pick(each, sign(x), false, &x.name, format!("{} \u{b7} {}", kind(x), ago(x.seen_at.as_deref().unwrap_or_default())), open(x))).collect::<Vec<_>>();
+        let seen = seen.into_iter().take(8).map(|x| pick(each, badge(x), &x.name, format!("{} \u{b7} {}", kind(x), ago(x.seen_at.as_deref().unwrap_or_default())), open(x))).collect::<Vec<_>>();
         let tables = ideas.get();
         let tables = tables.iter().map(|(id, name, note)| {
             let id = *id;
-            pick(each, "sparkles", true, name, note.clone(), move || sh.go(Page::Summary(id)))
+            pick(each, plate("sparkles", WARN, WARN_WASH), name, note.clone(), move || sh.go(Page::Summary(id)))
         }).collect::<Vec<_>>();
         view().w(p(w)).self_center().pt(p(28.0)).pb(p(80.0))
             .child(say("What do you want to look at?", 700, 27.0, 33.75).letter_spacing(p(-0.54)).mt(p(10.0)).mb(p(18.0)))
-            .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
-                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
+            .child(view().flex_row().flex_wrap().gap(p(GAP)).children(starts.map(|(mark, kind, name, note, path)| {
+                let (ink, back) = tint(kind);
+                // Yang tersisa di baris terakhir melebar, supaya tidak ada tempat kosong di sebelahnya.
+                view().w(p(start)).flex_grow(1.0).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55))).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
                     "/upload" => crate::upload::pick(sh),
                     "/peek" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),
                     "/slides/new" => sh.go(Page::NewSlides(None)),
                     _ => sh.go(Page::NewBoard),
                 })
-                    .child(icon(mark, 20.0).text_color(INK2).mb(p(9.0)))
+                    .child(plate(mark, ink, back).mb(p(10.0)))
                     .child(say(name, 650, 14.5, 21.75))
                     .child(say(note, 450, 13.0, 18.2).text_color(INK2))
             })))

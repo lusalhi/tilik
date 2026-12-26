@@ -187,7 +187,7 @@ async fn boot(State(a): Ax) -> Out {
         "settings": {
             "theme": s("theme", "system"), "week_start": s("week_start", "monday"), "timezone": s("timezone", "system"),
             "timeout": a.timeout().as_secs(), "currency": s("currency", "Rp"), "number_style": s("number_style", "en"),
-            "remember": s("remember", "on"), "update": update::source(&a),
+            "remember": s("remember", "on"), "update": update::source(&a), "library_sort": s("library_sort", "kind"),
         },
     })))
 }
@@ -203,6 +203,7 @@ async fn settings(State(a): Ax, Json(v): Json<Value>) -> Out {
             "timeout" => v.parse::<u64>().is_ok_and(|n| (5..=3600).contains(&n)),
             "currency" => v.chars().count() <= 8,
             "remember" => matches!(v.as_str(), "on" | "off"),
+            "library_sort" => matches!(v.strip_suffix("-desc").unwrap_or(&v), "kind" | "name" | "updated"),
             // Foldernya sendiri hanya bisa dipilih lewat jendela milik sistem.
             "update" => matches!(v.as_str(), "github" | "off") || v == "folder" && a.store.setting("update_folder").is_some(),
             _ => false,

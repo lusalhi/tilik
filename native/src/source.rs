@@ -3,8 +3,9 @@ use crate::app::{Page, Shell};
 use crate::connect::{connect, engine, is_full};
 use crate::copies::way;
 use crate::data::{Col, Copied, Fail, Field, Origin, Schema, Source, Table, del, dropped, get, post, put};
-use crate::folder::{broad, crumbs, list, sheet, title};
+use crate::folder::{broad, crumbs, header, list, sheet, title};
 use crate::format::{Fmt, ago, count, date, num, show};
+use crate::home::plain;
 use crate::look::*;
 use crate::query::mark;
 use crate::over::{Row, dropdown, item, risky, select};
@@ -78,7 +79,7 @@ pub fn data(sh: Shell) -> View {
         };
         row().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(s.name.clone()).on_press(move || sh.go(Page::Source(id)))
             .child(row().flex_1().min_w(p(0.0)).gap(p(13.0)).py(p(14.0))
-                .child(row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(NOOK).text_color(INK2).child(icon(if s.kind.ends_with("uploads") { "sheet" } else { "database" }, 20.0)))
+                .child(plain(if s.kind.ends_with("uploads") { "sheet" } else { "database" }))
                 .child(view().flex_1().min_w(p(0.0)).child(say(s.name.clone(), 650, 14.5, 21.75).truncate()).child(say(told([Some(kind(s).to_string()), place(s)]), 450, 12.5, 18.75).text_color(INK2).truncate())))
             .child(state.flex_none().pr(p(4.0)))
     };
@@ -109,6 +110,11 @@ fn origin(t: &Table, c: Option<&Copied>, o: Option<&Origin>) -> String {
         Some(o) => told([own.filter(|d| !d.starts_with("From the file ") && !d.starts_with("Combined from the folder ")), Some(o.text())]) + &o.news().map_or(String::new(), |n| format!(". {n}")),
         None => own.unwrap_or_else(|| if t.kind == "view" { "View".into() } else { String::new() }),
     }
+}
+
+/// Baris di bawah nama tabel di jendela sempit. Banyak tabel tidak punya keterangan.
+fn below(rows: Option<String>, about: &str) -> String {
+    told([rows, Some(about.to_string()).filter(|a| !a.is_empty())])
 }
 
 pub fn source(sh: Shell, id: i64) -> View {
@@ -201,19 +207,26 @@ pub fn source(sh: Shell, id: i64) -> View {
         let about = told([Some(kind(&s).to_string()), s.version.clone().filter(|v| !v.is_empty()), place(&s), s.synced_at.as_deref().map(|t| format!("read {}", ago(t)))]);
         Some(view().child(title(&s.name, about, tools)).when(s.status == "error", |v| v.child(problem(&Fail { message: "This database can't be read yet.".into(), detail: s.error.clone(), code: 0 }, Some(Box::new(sync))))))
     });
+    let tight = computed(move || broad() < 600.0);
     let one = move |t: &Table| {
         let (id, db, over) = (t.id, t.db_id, signal(false));
         let mine = me.with(|m| matches!(m, Some(Some(s)) if s.kind == "uploads"));
         let (copy, from) = if mine { (sh.copy_in(id), sh.origin_of(id)) } else { (None, None) };
         let about = origin(t, copy.as_ref(), from.as_ref());
         let name = t.label.clone();
+        let rows = t.row_count.map(|n| count(n, "row"));
+        // Di jendela sempit, keterangan dan jumlah barisnya pindah ke bawah nama.
+        let tight = tight.get();
+        let more = if tight { below(rows.clone(), &about) } else { String::new() };
         row().opacity(if t.hidden { 0.6f32 } else { 1.0 })
-            .child(row().flex_1().min_w(p(0.0)).gap(p(10.0)).py(p(13.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(t.label.clone())
+            .child(view().flex_1().min_w(p(0.0)).py(p(if tight { 9.0 } else { 13.0 })).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(t.label.clone())
                 .on_mouse_enter(move |_: &MouseEvent| over.set(true)).on_mouse_leave(move |_: &MouseEvent| over.set(false)).on_press(move || sh.go(browse(db, id)))
-                .child(say(t.label.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).whitespace_nowrap().flex_none())
-                .when_some(t.place().map(str::to_string), |v, s| v.child(say(s, 450, 12.5, 18.75).font_family(MONO).flex_none()))
-                .child(say(about, 450, 13.0, 19.5).text_color(INK2).truncate().flex_shrink(1.0)))
-            .when_some(t.row_count, |v, n| v.child(say(count(n, "row"), 450, 13.0, 19.5).text_color(INK2).whitespace_nowrap().flex_none()))
+                .child(row().gap(p(10.0))
+                    .child(say(t.label.clone(), 650, 14.0, 21.0).text_color(move || if over.get() { LINK } else { INK }).whitespace_nowrap().map(|v| if tight { v.truncate().flex_shrink(1.0) } else { v.flex_none() }))
+                    .when_some(t.place().map(str::to_string), |v, s| v.child(say(s, 450, 12.5, 18.75).font_family(MONO).flex_none()))
+                    .when(!tight, |v| v.child(say(about, 450, 13.0, 19.5).text_color(INK2).truncate().flex_shrink(1.0))))
+                .when(!more.is_empty(), |v| v.child(say(more, 450, 12.5, 18.75).text_color(INK2).truncate())))
+            .when_some(rows.filter(|_| !tight), |v, n| v.child(say(n, 450, 13.0, 19.5).text_color(INK2).whitespace_nowrap().flex_none()))
             .when_some(from.filter(|o| o.state.as_deref() == Some("changed") && !o.many && !sh.renewing.get()), move |v, o| v.child(job(|i| small(i, "Update"), "refresh", o.busy, move || sh.keep_on(sh.update_file(id, name.clone(), false)))))
             .child(small("sparkles", "Summarize").on_press(move || sh.go(Page::Summary(id))))
             .child(tool("Edit columns and descriptions", 28.0, icon("sliders", 15.0)).on_press(move || sh.go(Page::Table(id))))
@@ -375,21 +388,19 @@ fn detail(sh: Shell, d: &Detail, around: Signal<Rc<Vec<Table>>>) -> View {
     let (mine, label) = (d.source.kind == "uploads", t.label.clone());
     let head = dynamic(move || {
         let (copy, from) = if mine { (sh.copy_in(id), sh.origin_of(id)) } else { (None, None) };
-        view().flex_row().items_start().gap(p(8.0)).mb(p(20.0))
-            .child(view().flex_1().min_w(p(0.0)).child(say(move || SharedString::from(name.get()), 700, 23.0, 28.75).letter_spacing(p(-0.46)))
-                .child(row().mt(p(3.0)).gap(p(4.0)).text_color(INK2).child(say(full.clone(), 450, 13.0, 21.0).font_family(MONO).truncate()).child(say(format!("\u{b7} {about}"), 450, 14.0, 21.0).whitespace_nowrap()))
+        header(view().child(say(move || SharedString::from(name.get()), 700, 23.0, 28.75).letter_spacing(p(-0.46)))
+                .child(row().mt(p(3.0)).gap(p(4.0)).text_color(INK2).child(say(full.clone(), 450, 13.0, 21.0).font_family(MONO).truncate().flex_shrink(1.0).min_w(p(0.0))).child(say(format!("\u{b7} {about}"), 450, 14.0, 21.0).whitespace_nowrap().flex_none()))
                 .when_some(copy.clone(), |v, c| v.child(row().gap(p(4.0)).text_color(INK2).child(say("Copy of", 450, 14.0, 21.0)).child(way(sh, c.name.unwrap_or_default(), Page::card(c.card)))
                     .child(say(format!("{}, updated {}", c.source.map_or(String::new(), |s| format!("from {s}")), ago(c.at.as_deref().unwrap_or_default())).trim_start_matches(", ").to_string(), 450, 14.0, 21.0).truncate())))
-                .when_some(from.as_ref(), |v, o| v.child(view().when_some(o.path.clone(), |v, at| v.tooltip(hint(&at))).child(say(o.line(), 450, 14.0, 21.0).text_color(INK2)))))
-            .children(actions(sh, id, db, &label, mine, copy, from))
+                .when_some(from.as_ref(), |v, o| v.child(view().when_some(o.path.clone(), |v, at| v.tooltip(hint(&at))).child(say(o.line(), 450, 14.0, 21.0).text_color(INK2)))), actions(sh, id, db, &label, mine, copy, from))
     });
     let at = move || format!("/api/tables/{id}");
-    let meta = view().flex_row().items_end().gap(p(14.0)).p(p(16.0)).bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0))
+    let meta = view().flex_row().flex_wrap().items_end().gap(p(14.0)).p(p(16.0)).bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0))
         .child(late("Display name", &t.label, "", move |v| {
             name.set(v.clone());
             save(sh, at(), json!({ "label": v }));
-        }).flex_1())
-        .child(late("Description", t.description.as_deref().unwrap_or_default(), "Describe what's in this table", move |v| save(sh, at(), json!({ "description": v }))).flex_1().flex_grow(1.6))
+        }).flex_1().min_w(p(180.0)))
+        .child(late("Description", t.description.as_deref().unwrap_or_default(), "Describe what's in this table", move |v| save(sh, at(), json!({ "description": v }))).flex_1().flex_grow(1.6).min_w(p(220.0)))
         .child(switch("Hide from list", move || hidden.get(), move |on| {
             hidden.set(on);
             save(sh, at(), json!({ "hidden": on }));
@@ -500,6 +511,15 @@ mod tests {
         assert_eq!(place(&src(json!({ "host": "db", "database": "shop", "user": "me" }))).as_deref(), Some("db/shop"));
         assert_eq!(place(&src(json!({ "host": "(DESCRIPTION=(ADDRESS=(Host = ora.local)(PORT=1521)))" }))).as_deref(), Some("ora.local"));
         assert_eq!(place(&Source { kind: "sample".into(), ..src(json!({ "path": "/x" })) }), None);
+    }
+
+    #[test]
+    fn a_table_without_a_description_shows_only_its_rows() {
+        let rows = || Some("8 rows".to_string());
+        assert_eq!(below(rows(), "One row per receipt."), "8 rows \u{b7} One row per receipt.");
+        assert_eq!(below(rows(), ""), "8 rows");
+        assert_eq!(below(None, "View"), "View");
+        assert_eq!(below(None, ""), "");
     }
 
     #[test]

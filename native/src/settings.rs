@@ -15,7 +15,8 @@ pub fn part(name: &'static str, rows: Vec<View>) -> View {
         .children(rows.into_iter().enumerate().map(|(i, r)| r.when(i > 0, |r| r.border_t(p(1.0)).border_t_color(LINE2))))
 }
 pub fn line_of(name: &'static str, note: impl IntoReactive<SharedString>, side: impl IntoElement) -> View {
-    row().justify_between().gap(p(22.0)).py(p(13.0)).child(view().flex_1().min_w(p(0.0)).child(say(name, 650, 14.0, 21.0)).child(say(note, 450, 13.0, 19.5).text_color(INK2))).child(view().flex_none().child(side))
+    // Di jendela sempit pilihannya turun ke bawah keterangannya.
+    row().flex_wrap().justify_between().gap_x(p(22.0)).gap_y(p(10.0)).py(p(13.0)).child(view().flex_1().min_w(p(170.0)).child(say(name, 650, 14.0, 21.0)).child(say(note, 450, 13.0, 19.5).text_color(INK2))).child(view().flex_none().child(side))
 }
 /// Contoh nilai uang dengan mata uang yang sedang dipakai.
 fn money(c: &str) -> String {
@@ -78,8 +79,8 @@ pub fn settings(sh: Shell) -> View {
         line_of("Time limit", "Queries that take longer than this are stopped so the database isn't overloaded.", view().w(p(262.0)).child(dynamic(move || select(sh, "Time limit", limit, limits(limit()), move |n| sh.set("timeout", n.into()))))),
         line_of("Remember dashboard results", "Dashboards open with the last results right away, then update them. The results are kept on this computer. Turning this off deletes them.", seg("Remember dashboard results", of("remember"), named(&[("on", "On", ""), ("off", "Off", "")]), put("remember"))),
     ]);
-    let store = row().justify_between().gap(p(22.0)).py(p(13.0))
-        .child(view().flex_1().min_w(p(0.0)).child(say("Storage location", 650, 14.0, 21.0)).child(say(move || SharedString::from(folder()), 450, 13.0, 19.5).font_family(MONO).text_color(INK2).selectable(true)).child(say("To make a backup, quit Tilik first, then copy this folder.", 450, 13.0, 19.5).text_color(INK2)))
+    let store = row().flex_wrap().justify_between().gap_x(p(22.0)).gap_y(p(10.0)).py(p(13.0))
+        .child(view().flex_1().min_w(p(170.0)).child(say("Storage location", 650, 14.0, 21.0)).child(say(move || SharedString::from(folder()), 450, 13.0, 19.5).font_family(MONO).text_color(INK2).selectable(true)).child(say("To make a backup, quit Tilik first, then copy this folder.", 450, 13.0, 19.5).text_color(INK2)))
         .child(button(Kind::Soft, "copy", "Copy path").on_press(move || {
             drop(set_clipboard_text(untracked(folder)));
             sh.toast("Path copied.", false, None);
