@@ -351,7 +351,7 @@ fn bar(sh: Shell) -> View {
             .child(icon("search", 16.0)).child(when(move || !slim(), || row().flex_1().gap(p(8.0)).child(say("Search", 450, 14.0, 21.0).flex_1()).child(view().px(p(6.0)).py(p(2.0)).rounded(p(5.0)).bg(WASH).child(say(if apple() { "\u{2318}K" } else { "Ctrl K" }, 450, 11.0, 16.5).font_family(MONO))))))
         .child(view().flex_1())
         .child(crate::update::badge(sh))
-        // Bergaris tepi saja: tombol hitam disisakan untuk tindakan utama halamannya.
+        // Bergaris tepi saja: tombol berwarna disisakan untuk tindakan utama halamannya.
         .child(button(Kind::Soft, "plus", "New").on_press(move |e: &PressEvent| fresh(e)))
         .child(tool("Settings", 34.0, icon("settings", 16.0)).on_press(move || sh.go(Page::Settings)))
 }

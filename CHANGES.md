@@ -20,6 +20,9 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 - Star something right from its row.
 - Search results tell you which folder they are in.
 
+**Look**
+- The main button of each page is now indigo, like the logo, and so are switches, checkboxes and whatever is selected. **New** is outlined, so it no longer competes with that button.
+
 **Narrow windows**
 - Titles are no longer squeezed by the buttons next to them on **Data** and its pages, and the choices in **Settings** move below their description.
 
