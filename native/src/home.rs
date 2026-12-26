@@ -28,11 +28,25 @@ pub fn kind(x: &Item) -> &'static str {
         _ => "Peek",
     }
 }
+fn plate(mark: &str, ink: AdaptiveColor, back: AdaptiveColor) -> View {
+    row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(back).text_color(ink).child(icon(mark, 17.0))
+}
+/// Ikon di atas warna jenisnya, supaya dashboard, slide, dan folder terbaca sekilas di antara peek.
+pub fn badge(x: &Item) -> View {
+    let (ink, back) = match x.kind.as_str() {
+        "folder" => (WARN, WARN_WASH),
+        "board" => (LINK, NOTE_WASH),
+        "deck" => (SPOT, fade(SPOT, 0.15, 0.2)),
+        // Sedikit lebih gelap dari latar yang sedang ditunjuk, supaya kotaknya tidak hilang di sana.
+        _ => (INK2, AdaptiveColor::new(WASH.light, NOOK.dark)),
+    };
+    plate(sign(x), ink, back)
+}
 
 /// Satu pilihan: ikon, nama, dan keterangannya.
-fn pick(w: f64, mark: &str, idea: bool, name: &str, note: String, go: impl Fn() + 'static) -> View {
-    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
-        .child(row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(if idea { WARN_WASH } else { NOOK }).text_color(if idea { WARN } else { INK2 }).child(icon(mark, 18.0)))
+fn pick(w: f64, mark: View, name: &str, note: String, go: impl Fn() + 'static) -> View {
+    row().w(p(w)).gap(p(12.0)).px(p(13.0)).py(p(11.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55))).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name.to_string()).on_press(move || go())
+        .child(mark)
         .child(view().flex_1().child(say(name.to_string(), 650, 14.0, 21.0).truncate()).child(say(note, 450, 12.0, 18.0).text_color(INK2).truncate()))
 }
 fn section(title: &'static str, note: &'static str, list: Vec<View>) -> View {
@@ -86,19 +100,19 @@ pub fn home(sh: Shell) -> View {
         let lib = sh.library.get().unwrap_or_default();
         let making = sh.boot.with(|b| b.preparing);
         let live: Vec<&Item> = lib.iter().filter(|x| x.trashed_at.is_none()).collect();
-        let stars = live.iter().filter(|x| x.starred).map(|x| pick(each, sign(x), false, &x.name, kind(x).into(), open(x))).collect::<Vec<_>>();
+        let stars = live.iter().filter(|x| x.starred).map(|x| pick(each, badge(x), &x.name, kind(x).into(), open(x))).collect::<Vec<_>>();
         let mut seen: Vec<&&Item> = live.iter().filter(|x| x.seen_at.is_some() && x.kind != "folder").collect();
         seen.sort_by(|a, b| b.seen_at.cmp(&a.seen_at));
-        let seen = seen.into_iter().take(8).map(|x| pick(each, sign(x), false, &x.name, format!("{} \u{b7} {}", kind(x), ago(x.seen_at.as_deref().unwrap_or_default())), open(x))).collect::<Vec<_>>();
+        let seen = seen.into_iter().take(8).map(|x| pick(each, badge(x), &x.name, format!("{} \u{b7} {}", kind(x), ago(x.seen_at.as_deref().unwrap_or_default())), open(x))).collect::<Vec<_>>();
         let tables = ideas.get();
         let tables = tables.iter().map(|(id, name, note)| {
             let id = *id;
-            pick(each, "sparkles", true, name, note.clone(), move || sh.go(Page::Summary(id)))
+            pick(each, plate("sparkles", WARN, WARN_WASH), name, note.clone(), move || sh.go(Page::Summary(id)))
         }).collect::<Vec<_>>();
         view().w(p(w)).self_center().pt(p(28.0)).pb(p(80.0))
             .child(say("What do you want to look at?", 700, 27.0, 33.75).letter_spacing(p(-0.54)).mt(p(10.0)).mb(p(18.0)))
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(starts.map(|(mark, name, note, path)| {
-                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(WASH)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
+                view().w(p(start)).p(p(16.0)).gap(p(2.0)).rounded(p(12.0)).border(p(1.0)).border_color(LINE).bg(TILE).soft().hover(|s| s.bg(fade(WASH, 0.55, 0.55))).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Link).label(name).on_press(move || match path {
                     "/upload" => crate::upload::pick(sh),
                     "/peek" => sh.go(Page::query(serde_json::Value::Null, serde_json::Value::Null)),
                     "/sql" => sh.go(Page::sql(None)),

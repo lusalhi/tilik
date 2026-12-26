@@ -2,9 +2,9 @@
 use crate::app::{Page, Shell};
 use crate::data::{Item, del, post, put};
 use crate::format::{ago, count};
-use crate::home::{kind, sign};
+use crate::home::{badge, kind};
 use crate::look::*;
-use crate::over::{Go, Row, away, item, risky, select};
+use crate::over::{Go, Row, away, choice, item, risky, select};
 use crate::soft::*;
 use crate::ui::*;
 use nsh_core::prelude::*;
@@ -36,11 +36,50 @@ fn natural(a: &str, b: &str) -> Ordering {
     }
     a.chars().count().cmp(&b.chars().count())
 }
+/// Urutan jenisnya: folder, dashboard, slide, lalu peek.
+fn rank(x: &Item) -> usize {
+    ["folder", "board", "deck"].iter().position(|k| *k == x.kind).unwrap_or(3)
+}
+/// Kolom yang menentukan urutan daftarnya.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Kind,
+    Name,
+    Updated,
+}
+/// Kolomnya, dan apakah dibalik. Folder tidak ikut, karena selalu menurut namanya.
+type Order = (By, bool);
+/// Semua urutan: nama yang disimpan di pengaturan, dan tulisannya di menu.
+const ORDERS: [(Order, &str, &str); 6] = [
+    ((By::Kind, false), "kind", "Kind"),
+    ((By::Kind, true), "kind-desc", "Kind, peeks first"),
+    ((By::Name, false), "name", "Name, A to Z"),
+    ((By::Name, true), "name-desc", "Name, Z to A"),
+    ((By::Updated, true), "updated-desc", "Newest first"),
+    ((By::Updated, false), "updated", "Oldest first"),
+];
+fn order_of(name: &str) -> Order {
+    ORDERS.iter().find(|o| o.1 == name).map_or(ORDERS[0].0, |o| o.0)
+}
+/// Urutan setelah judul kolomnya ditekan. Tanggal mulai dari yang terbaru, yang lain dari awal.
+fn turned((by, desc): Order, to: By) -> Order {
+    (to, if by == to { !desc } else { to == By::Updated })
+}
+/// Yang sama tetap menurut jenis, lalu namanya, seperti susunan dari `within`.
+fn arrange(all: &mut [Item], (by, desc): Order) {
+    all.sort_by(|a, b| {
+        let o = match by {
+            By::Kind => rank(a).cmp(&rank(b)),
+            By::Name => natural(&a.name, &b.name),
+            By::Updated => a.updated_at.cmp(&b.updated_at),
+        };
+        if desc { o.reverse() } else { o }
+    });
+}
 /// Isi satu folder. Kalau ada yang dicari, seluruh koleksi ikut dilihat.
 fn within(lib: &[Item], id: Option<i64>, q: &str) -> Vec<Item> {
     let q = q.trim().to_lowercase();
     let mut out: Vec<Item> = lib.iter().filter(|x| x.trashed_at.is_none() && if q.is_empty() { x.folder_id == id } else { format!("{} {}", x.name, x.description.as_deref().unwrap_or_default()).to_lowercase().contains(&q) }).cloned().collect();
-    let rank = |x: &Item| ["folder", "board", "deck"].iter().position(|k| *k == x.kind).unwrap_or(3);
     out.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| natural(&a.name, &b.name)));
     out
 }
@@ -188,17 +227,6 @@ pub fn crumbs(sh: Shell, ups: Vec<(String, Page)>) -> View {
     }
     out
 }
-/// Ikon di atas warna jenisnya, supaya dashboard, slide, dan folder terbaca sekilas di antara peek.
-fn badge(x: &Item) -> View {
-    let (ink, back) = match x.kind.as_str() {
-        "folder" => (WARN, WARN_WASH),
-        "board" => (LINK, NOTE_WASH),
-        "deck" => (SPOT, fade(SPOT, 0.15, 0.2)),
-        // Sedikit lebih gelap dari latar barisnya, supaya kotaknya tidak hilang saat barisnya ditunjuk.
-        _ => (INK2, AdaptiveColor::new(WASH.light, NOOK.dark)),
-    };
-    row().w(p(34.0)).h(p(34.0)).flex_none().rounded(p(8.0)).justify_center().bg(back).text_color(ink).child(icon(sign(x), 17.0))
-}
 /// Daftar berbingkai. Garis pemisahnya milik baris di bawahnya.
 pub fn list(rows: Vec<View>) -> View {
     let n = rows.len();
@@ -224,11 +252,41 @@ const TOOL: f64 = 30.0;
 fn head_of(t: &'static str) -> Text {
     say(t, 600, 12.5, 18.75).text_color(INK2)
 }
+/// Urutan yang sedang dipakai. Disimpan sebagai pengaturan, jadi sama di semua folder dan tetap ada saat Tilik dibuka lagi.
+fn order(sh: Shell) -> Order {
+    sh.boot.with(|b| order_of(b.settings.get("library_sort").and_then(Value::as_str).unwrap_or_default()))
+}
+fn reorder(sh: Shell, to: Order) {
+    if let Some(o) = ORDERS.iter().find(|o| o.0 == to) {
+        sh.set("library_sort", o.1.into());
+    }
+}
+/// Judul kolom. Ditekan untuk mengurutkan, ditekan lagi untuk membaliknya.
+fn head_by(sh: Shell, name: &'static str, by: By) -> View {
+    let now = computed(move || Some(order(sh)).filter(|o| o.0 == by).map(|o| o.1));
+    let told = move || SharedString::from(match now.get() {
+        Some(desc) => format!("{name}, sorted {}", if desc { "descending" } else { "ascending" }),
+        None => format!("Sort by {}", name.to_lowercase()),
+    });
+    row().child(row().gap(p(4.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(told).on_press(move || reorder(sh, turned(untracked(|| order(sh)), by)))
+        .child(say(name, 600, 12.5, 18.75).text_color(move || if now.get().is_some() { INK } else { INK2 }))
+        .child(dynamic(move || now.get().map(|desc| icon(if desc { "arrowDown" } else { "arrowUp" }, 12.0).text_color(INK3)))))
+}
 /// Nama kolom di atas daftarnya. found: hasil pencarian, yang juga menyebut letaknya.
-fn heads(found: bool) -> View {
-    row().pl(p(17.0)).pr(p(13.0)).gap(p(12.0)).child(head_of("Name").flex_1())
-        .when(found, |v| v.child(head_of("Folder").w(p(PLACE)))).child(head_of("Kind").w(p(KIND))).child(head_of("Updated").w(p(TIME)))
+fn heads(sh: Shell, found: bool) -> View {
+    row().pl(p(17.0)).pr(p(13.0)).gap(p(12.0)).child(head_by(sh, "Name", By::Name).flex_1())
+        .when(found, |v| v.child(head_of("Folder").w(p(PLACE)))).child(head_by(sh, "Kind", By::Kind).w(p(KIND))).child(head_by(sh, "Updated", By::Updated).w(p(TIME)))
         .child(view().w(p(TOOL * 2.0)))
+}
+/// Pengganti judul kolom di jendela sempit: urutannya dipilih dari menu.
+fn sorter(sh: Shell) -> View {
+    let me = element_ref();
+    let now = move || order(sh);
+    let shown = move || SharedString::from(ORDERS.iter().find(|o| o.0 == now()).map_or("", |o| o.2));
+    row().justify_between().child(head_of("Items"))
+        .child(row().element_ref(&me).gap(p(5.0)).text_color(INK2).soft().hover(|s| s.text_color(INK)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label("Sort")
+            .child(icon("sort", 13.0)).child(say(shown, 600, 12.5, 18.75))
+            .on_press(move || sh.menu_by(&me, ORDERS.iter().map(|o| choice(o.2, untracked(now) == o.0, move || reorder(sh, o.0))).collect())))
 }
 /// Bintang di ujung baris. Yang belum berbintang baru terlihat saat barisnya ditunjuk, atau saat tombolnya dipilih dengan Tab.
 fn star(sh: Shell, x: &Item, hot: Hot) -> View {
@@ -337,13 +395,18 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
             };
             tile(sh, x, note)
         }).collect::<Vec<_>>();
-        let rest = rest.into_iter().map(|x| {
-            let at = found.then(|| place(&lib, &x));
-            entry(sh, x, at, wide, hot)
-        }).collect::<Vec<_>>();
+        // Hanya barisnya yang dibuat ulang saat urutannya berganti, supaya judul kolom yang baru ditekan tetap terpilih.
+        let rows = dynamic(move || {
+            let mut rest = rest.clone();
+            arrange(&mut rest, order(sh));
+            list(rest.into_iter().map(|x| {
+                let at = found.then(|| place(&lib, &x));
+                entry(sh, x, at, wide, hot)
+            }).collect())
+        });
         view().gap(p(24.0))
             .when(some_dirs, |v| v.child(view().gap(p(8.0)).child(head_of("Folders")).child(view().flex_row().flex_wrap().gap(p(GAP)).children(dirs))))
-            .when(some_rest, |v| v.child(view().gap(p(8.0)).when(wide, |v| v.child(heads(found))).when(!wide && some_dirs, |v| v.child(head_of("Items"))).child(list(rest))))
+            .when(some_rest, |v| v.child(view().gap(p(8.0)).child(if wide { heads(sh, found) } else { sorter(sh) }).child(rows)))
     });
     let lost = move || id.is_some() && sh.library.with(|l| l.as_ref().is_some_and(|l| path(l, id).last().is_none_or(|f| f.trashed_at.is_some())));
     view().flex_1().child(dynamic(move || lost().then(|| empty("folder", "This folder doesn't exist", "").child(button(Kind::Soft, "", "Open Library").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))))))
@@ -406,6 +469,38 @@ mod tests {
         assert_eq!(names(None, ""), ["Yudi", "Zeta", "tabel 2", "Tabel 10"]);
         assert_eq!(names(Some(4), ""), ["Dalam"]);
         assert_eq!(names(None, "DAL"), ["Dalam"]);
+    }
+
+    #[test]
+    fn the_list_can_be_sorted_by_each_column() {
+        let at = |x: Item, t: &str| Item { updated_at: Some(t.into()), ..x };
+        let all = [at(it("card", 1, "Tabel 10", None), "2026-12-03 10:00:00"), at(it("card", 2, "tabel 2", None), "2026-12-01 10:00:00"), at(it("board", 3, "Zeta", None), "2026-12-02 10:00:00"), at(it("deck", 4, "Alfa", None), "2026-12-01 10:00:00")];
+        let names = |o: Order| {
+            let mut all = within(&all, None, "");
+            arrange(&mut all, o);
+            all.into_iter().map(|x| x.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names((By::Kind, false)), ["Zeta", "Alfa", "tabel 2", "Tabel 10"]);
+        assert_eq!(names((By::Kind, true)), ["tabel 2", "Tabel 10", "Alfa", "Zeta"]);
+        assert_eq!(names((By::Name, false)), ["Alfa", "tabel 2", "Tabel 10", "Zeta"]);
+        assert_eq!(names((By::Name, true)), ["Zeta", "Tabel 10", "tabel 2", "Alfa"]);
+        assert_eq!(names((By::Updated, true)), ["Tabel 10", "Zeta", "Alfa", "tabel 2"]);
+    }
+
+    #[test]
+    fn pressing_a_column_again_turns_it_around() {
+        let first = order_of("");
+        assert_eq!(first, (By::Kind, false));
+        assert_eq!(turned(first, By::Updated), (By::Updated, true));
+        assert_eq!(turned((By::Updated, true), By::Updated), (By::Updated, false));
+        assert_eq!(turned((By::Name, true), By::Kind), (By::Kind, false));
+        // Semua urutan yang bisa dicapai punya nama untuk disimpan.
+        for by in [By::Kind, By::Name, By::Updated] {
+            for desc in [false, true] {
+                let o = ORDERS.iter().find(|o| o.0 == (by, desc)).unwrap();
+                assert_eq!(order_of(o.1), (by, desc));
+            }
+        }
     }
 
     #[test]

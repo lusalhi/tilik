@@ -15,7 +15,8 @@ The notes of each release. `tools/kemas/catatan.py` adds the download table and 
 - Questions are now called **peeks**, and **Collection** is now **Library**. Everything you saved is still there and works the same, and old bookmarks still open.
 
 **Library**
-- Folders now stand apart from what is in them, and dashboards, slides and peeks each have their own color, with columns for the kind and the last change.
+- Folders now stand apart from what is in them, and dashboards, slides and peeks each have their own color, with columns for the kind and the last change. Home uses the same colors.
+- Press **Name**, **Kind** or **Updated** to sort the list, and again to turn it around. Tilik remembers your choice.
 - Star something right from its row.
 - Search results tell you which folder they are in.
 
