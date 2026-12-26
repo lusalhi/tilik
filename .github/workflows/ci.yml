@@ -110,6 +110,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 tools/uji/perbarui.py target/debug/tilik
 
+      - name: Move the data folder, and share it between two computers
+        if: runner.os == 'Linux'
+        run: python3 tools/uji/pindah.py target/debug/tilik
+
       - name: Install the Linux web engine
         if: runner.os == 'Linux'
         run: |

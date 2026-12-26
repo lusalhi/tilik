@@ -69,7 +69,7 @@ pub fn veil(sh: Shell) -> AnyElement {
             });
         }
     });
-    // Mesinnya sudah berganti versi, jadi halamannya juga harus yang baru, begitu tidak ada lagi yang belum disimpan.
+    // Mesinnya sudah berganti versi atau membuka folder data yang lain, jadi halamannya juga harus yang baru, begitu tidak ada lagi yang belum disimpan.
     let old = signal(false);
     effect(move || if old.get() && !sh.unsaved() {
         spawn(async move {
@@ -85,7 +85,7 @@ pub fn veil(sh: Shell) -> AnyElement {
         let now = run.get();
         if ![0, now].contains(&first.replace(now)) {
             spawn(async move {
-                if crate::data::get::<crate::data::Boot>("/api/boot").await.is_ok_and(|b| b.version != sh.boot.with_untracked(|b| b.version.clone())) {
+                if crate::data::get::<crate::data::Boot>("/api/boot").await.is_ok_and(|b| sh.boot.with_untracked(|was| b.version != was.version || b.data_dir != was.data_dir)) {
                     old.set(true);
                 }
             });
@@ -108,7 +108,7 @@ pub fn veil(sh: Shell) -> AnyElement {
         let (title, note) = match gone.get() {
             Gone::No => return None,
             Gone::Lost => ("Tilik stopped", "Open Tilik again and this page will reconnect by itself. Your unsaved work is still here."),
-            Gone::Updating(_) => ("Updating Tilik", "This page comes back by itself. If it takes longer than a minute, open Tilik again."),
+            Gone::Updating(_) => ("Restarting Tilik", "This page comes back by itself, usually within a minute. Moving a lot of data takes longer."),
             Gone::Quit => ("Tilik is closed", "You can close this tab. Double-click Tilik to open it again."),
         };
         Some(view().absolute().left(p(0.0)).right(p(0.0)).top(p(0.0)).bottom(p(0.0)).items_center().justify_center().bg(PAGE).text_color(INK2).on_press(|| ()).child(empty("power", title, note)))

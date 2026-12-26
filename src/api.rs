@@ -140,6 +140,8 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/export", post(export_file))
         .route("/api/export/save", post(export_save))
         .route("/api/export/reveal", post(export_reveal))
+        .route("/api/data-folder", post(data_folder))
+        .route("/api/place", post(place_do))
         .route("/api/image", post(image_save).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::max(300 << 20)))
         .route("/api/upload/{token}", post(upload_commit).delete(upload_drop))
@@ -181,6 +183,7 @@ async fn boot(State(a): Ax) -> Out {
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "data_dir": a.dir.to_string_lossy(),
+        "place": a.place.view(),
         "timezone": a.tz().name(),
         "now": a.now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "window": a.window.open(),
@@ -768,6 +771,49 @@ async fn export_reveal(State(a): Ax, Json(x): Json<RevealIn>) -> Out {
     let path = path.filter(|p| p.exists()).ok_or_else(|| Fail::not_found("The file"))?;
     desk::reveal(&path)?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Buka folder data di pengelola berkas.
+async fn data_folder(State(a): Ax) -> Out {
+    open::that_detached(&a.dir).map_err(|e| Fail::with("The folder could not be opened.", e))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+enum PlaceIn {
+    /// Pilih folder lain lewat jendela milik sistem.
+    Choose,
+    /// Folder bawaan di komputer ini.
+    Home,
+    /// Pakai folder yang tadi dipilih. Tilik menyala ulang untuk itu.
+    Use { copy: bool },
+}
+
+/// Halaman tidak pernah menyebut foldernya sendiri. Yang dipakai selalu yang tadi dipilih lewat jendela milik sistem.
+async fn place_do(State(a): Ax, Json(x): Json<PlaceIn>) -> Out {
+    let held = |p| *a.picked.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    let pick = match x {
+        PlaceIn::Choose => match a.ask_path(What::Folder, Some(a.dir.clone())).await? {
+            Asked::At(p) => Some(p),
+            Asked::Cancelled => return Ok(Json(json!({ "to": null }))),
+            Asked::Unable(why) => return Err(Fail::with("A window for choosing a folder can't be opened on this computer.", why)),
+        },
+        PlaceIn::Home => None,
+        PlaceIn::Use { copy } => {
+            let plan = a.picked.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or_else(|| Fail::new("Choose a folder first."))?;
+            a.place.ask(plan, copy)?;
+            a.update.again.store(true, Ordering::Relaxed);
+            a.quit.notify_one();
+            return Ok(Json(update::state(&a)));
+        }
+    };
+    let place = a.place.clone();
+    // Folder jaringan bisa lama menjawab.
+    let plan = tokio::task::spawn_blocking(move || place.plan(pick.as_deref())).await.map_err(|e| Fail::with("The folder could not be checked.", e))??;
+    let out = plan.view();
+    held(Some(plan));
+    Ok(Json(out))
 }
 
 async fn export_body(a: &Arc<App>, x: ExportIn) -> Result<(String, &'static str, Body), Fail> {

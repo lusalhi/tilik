@@ -1,6 +1,7 @@
 //! Alamat tiap halaman, dipakai saat Tilik dibuka di browser. Sampai versi 0.6, /peek bernama /ask dan /library bernama /collection. Keduanya masih dibaca, jadi penanda lama tetap bisa dibuka.
 use crate::app::{Page, Stay};
 use crate::data::{Picked, escape};
+use crate::settings::Section;
 use serde_json::{Value, json};
 use std::rc::Rc;
 
@@ -30,7 +31,7 @@ pub fn path_of(page: &Page, stay: &Stay) -> String {
         Page::Data => "/data".into(),
         Page::Source(id) => format!("/data/{id}"),
         Page::Table(id) => format!("/table/{id}"),
-        Page::Settings => "/settings".into(),
+        Page::Settings => stay.turned.as_deref().filter(|t| Section::of(t) != Some(Section::General)).map_or("/settings".into(), |t| format!("/settings/{t}")),
         Page::Ask(draft) => {
             let d = draft.borrow();
             let at = match d["id"].as_i64() {
@@ -61,6 +62,10 @@ pub fn page_of(path: &str) -> Option<(Page, Stay)> {
         ["library" | "collection", n] => Page::Folder(Some(id(n)?)),
         ["trash"] => Page::Trash,
         ["settings"] => Page::Settings,
+        ["settings", t] => {
+            Section::of(t)?;
+            return Some((Page::Settings, Stay { tab: Some(t.into()), ..Stay::default() }));
+        }
         ["dashboard", "new"] => Page::NewBoard,
         ["dashboard", n] => Page::Board(id(n)?, Rc::default()),
         ["summary", n] => Page::Summary(id(n)?),
@@ -127,11 +132,11 @@ mod tests {
 
     #[test]
     fn every_page_comes_back_from_its_address() {
-        for p in ["/", "/data", "/data/3", "/table/12", "/library", "/library/4", "/trash", "/settings", "/dashboard/new", "/dashboard/3", "/summary/9", "/slides/new", "/slides/new?dashboard=3", "/slides/4", "/slides/template/new", "/slides/template/2", "/sql", "/sql?db=2", "/peek", "/peek/7", "/dashboard/3?a1=%5B%22Bandung%20%26%20co%22%5D&_tab=t2"] {
+        for p in ["/", "/data", "/data/3", "/table/12", "/library", "/library/4", "/trash", "/settings", "/settings/updates", "/dashboard/new", "/dashboard/3", "/summary/9", "/slides/new", "/slides/new?dashboard=3", "/slides/4", "/slides/template/new", "/slides/template/2", "/sql", "/sql?db=2", "/peek", "/peek/7", "/dashboard/3?a1=%5B%22Bandung%20%26%20co%22%5D&_tab=t2"] {
             let (page, stay) = page_of(p).unwrap();
             assert_eq!(path_of(&page, &Stay { turned: stay.tab.clone(), ..stay }), p);
         }
-        for p in ["/nowhere", "/data/x", "/peek/1/2", "/dashboard/", "/slides", "/slides/x"] {
+        for p in ["/nowhere", "/data/x", "/peek/1/2", "/dashboard/", "/slides", "/slides/x", "/settings/x"] {
             assert!(page_of(p).is_none_or(|(p, _)| p == Page::Home), "{p}");
         }
     }

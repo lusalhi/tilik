@@ -173,7 +173,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **A sent file holds only what it shows.** A PowerPoint or PDF file carries the numbers on its slides, not the rows behind them. Pictures and fonts that you add to slides are copied into the data folder.
 - **Passwords are not encrypted.** Database passwords are saved as plain text in the data folder. Protect that folder like any other secret.
 
-Your peeks, dashboards, slides and uploads are stored here. To make a backup, close Tilik and copy the folder.
+Your peeks, dashboards, slides and uploads are stored in the data folder. To make a backup, close Tilik and copy the folder.
 
 | System | Data folder |
 | --- | --- |
@@ -181,9 +181,16 @@ Your peeks, dashboards, slides and uploads are stored here. To make a backup, cl
 | macOS | `~/Library/Application Support/Tilik` |
 | Linux | `~/.local/share/tilik` |
 
+You can move it to another drive, a network folder or a synced folder like OneDrive in **Settings > Data**. Tilik copies your data there and leaves the old folder as it is.
+
+- **Network folder: one computer at a time.** Several people can use the same folder, but not at the same moment. While Tilik is open on one computer, the others are told which one it is. Two computers writing to the same database file can damage it, so Tilik doesn't allow it.
+- **OneDrive, Dropbox, Google Drive and similar: take turns yourself.** These services copy files between computers, and Tilik can't always see in time that it is open somewhere else. If two people change things at once, one of them loses their changes. Close Tilik when you are done, and let the folder finish syncing before someone else opens it. Tilik asks first when the folder says that it is still open on another computer.
+- **Everyone with access can read it.** That includes the database passwords, which are plain text.
+- **Everyone needs the same version.** After a newer Tilik has opened the folder, older ones ask to be updated first.
+
 ## What Tilik does not do
 
-Tilik is built for one person on one computer, so it has no user accounts, scheduled reports, or embedding. It is not meant for teams that need shared live dashboards.
+Tilik is built for one person on one computer, so it has no user accounts, scheduled reports, or embedding. It is not meant for teams that need shared live dashboards. A shared data folder can be used by one computer at a time.
 
 ## Command line
 

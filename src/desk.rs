@@ -20,6 +20,36 @@ pub fn tell(title: &str, text: &str) {
     }
 }
 
+/// Tanya pengguna yang tidak membuka Tilik dari terminal. None: tidak ada cara bertanya di sini.
+/// `yes` tulisan tombolnya. Windows hanya punya Yes dan No, jadi `text` harus berupa pertanyaan.
+pub fn ask(title: &str, text: &str, yes: &str) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW};
+        let _ = yes;
+        let (t, x) = (wide(title), wide(text));
+        // SAFETY: kedua teks diakhiri nol dan hidup sampai kotaknya ditutup. Nol berarti kotaknya tidak bisa dibuka.
+        let got = unsafe { MessageBoxW(std::ptr::null_mut(), x.as_ptr(), t.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) };
+        (got != 0).then_some(got == IDYES)
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::IsTerminal;
+        if std::io::stderr().is_terminal() {
+            return None;
+        }
+        eprintln!("\n  {title}\n  {}\n", text.replace('\n', "\n  "));
+        // Tombol yang tidak dipilih, dan jendela yang ditutup, sama-sama keluar dengan kode 1.
+        let run = |c: &mut Command| c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?.code().filter(|c| [0, 1].contains(c)).map(|c| c == 0);
+        #[cfg(target_os = "macos")]
+        let got = run(Command::new("/usr/bin/osascript").args(["-e", "on run argv", "-e", "display dialog (item 2 of argv) with title (item 1 of argv) buttons {\"Cancel\", item 3 of argv} default button 2 cancel button 1 with icon caution", "-e", "end run", title, text, yes]));
+        #[cfg(not(target_os = "macos"))]
+        let got = run(Command::new("zenity").args(["--question", "--no-markup", "--title", title, "--text", text, "--ok-label", yes, "--cancel-label", "Cancel"]))
+            .or_else(|| run(Command::new("kdialog").args(["--title", title, "--yes-label", yes, "--no-label", "Cancel", "--yesno", text])));
+        got
+    }
+}
+
 #[cfg(not(windows))]
 fn quiet(c: &mut Command) -> std::io::Result<()> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|_| ())

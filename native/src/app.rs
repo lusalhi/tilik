@@ -6,7 +6,7 @@ use crate::data::{Boot, Copied, Fail, Item, Origin, Picked, Source, get, put};
 use crate::find::finder;
 use crate::format::set_prefs;
 use crate::home::home;
-use crate::settings::settings;
+use crate::settings::{Section, settings};
 use crate::source::{data, source, table};
 use crate::look::*;
 use crate::folder::{folder, trash};
@@ -102,6 +102,8 @@ pub struct Shell {
     pub renewed: Signal<Rc<Renewed>>,
     pub renewing: Signal<bool>,
     pub boot: Signal<Rc<Boot>>,
+    /// Bagian Settings yang terbuka.
+    pub section: Signal<Section>,
     /// Pembaruan Tilik sendiri.
     pub news: Signal<Rc<crate::update::News>>,
     pub hint: Signal<Option<Hint>>,
@@ -415,7 +417,7 @@ fn page(sh: Shell) -> impl IntoElement {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal_with((vec![step(Page::Home, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![step(Page::Home, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), section: signal(Section::General), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     sh.start();
     sh.watch_files();
     sh.watch_updates();

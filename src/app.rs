@@ -4,6 +4,7 @@ use crate::drivers::{Engine, Job, Rows, collect};
 use crate::import::Sheet;
 use crate::last::Last;
 use crate::origin::{Folder, Found, Watch};
+use crate::place::{Place, Plan};
 use crate::query::compile::{self, Ctx};
 use crate::query::past::Versus;
 use crate::query::sql::{Dialect, Sql, WeekStart};
@@ -52,6 +53,10 @@ pub struct App {
     pub store: Store,
     pub last: Last,
     pub dir: PathBuf,
+    /// Letak folder data itu, dan folder bawaan di komputer ini.
+    pub place: Place,
+    /// Folder data yang baru dipilih dan menunggu disetujui.
+    pub picked: Mutex<Option<Plan>>,
     engines: Mutex<HashMap<i64, (Dialect, Arc<Engine>)>>,
     pending: Mutex<HashMap<String, Pending>>,
     /// Dipegang selama berkas unggahan diubah, supaya perubahannya bergiliran.
@@ -128,8 +133,12 @@ pub struct Answer {
 const ROUND: &str = "results_round";
 
 impl App {
+    #[cfg(test)]
     pub fn new(store: Store, last: Last, dir: PathBuf) -> App {
-        App { store, last, dir, engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
+        App::over(store, last, Place::fixed(dir))
+    }
+    pub fn over(store: Store, last: Last, place: Place) -> App {
+        App { store, last, dir: place.dir.clone(), place, picked: Mutex::default(), engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {

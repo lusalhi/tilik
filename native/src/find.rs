@@ -3,6 +3,7 @@ use crate::app::{Page, Shell};
 use crate::data::{Schema, Source, get};
 use crate::home::sign;
 use crate::look::*;
+use crate::settings::Section;
 use crate::soft::*;
 use crate::ui::*;
 use nsh_core::element::input;
@@ -13,6 +14,8 @@ use std::rc::Rc;
 #[derive(Clone, PartialEq)]
 enum Goal {
     Here(Page),
+    /// Bagian ini di Settings.
+    Set(Section),
 }
 #[derive(Clone, PartialEq)]
 struct Found {
@@ -24,7 +27,7 @@ struct Found {
     icon: &'static str,
     goal: Goal,
 }
-const PAGES: [(&str, &str, &str); 8] = [("New peek", "/peek", "plus"), ("New SQL", "/sql", "sql"), ("New dashboard", "/dashboard/new", "board"), ("New slides", "/slides/new", "layers"), ("Data", "/data", "database"), ("Library", "/library", "folder"), ("Trash", "/trash", "trash"), ("Settings", "/settings", "settings")];
+const PAGES: [(&str, &str, &str); 7] = [("New peek", "/peek", "plus"), ("New SQL", "/sql", "sql"), ("New dashboard", "/dashboard/new", "board"), ("New slides", "/slides/new", "layers"), ("Data", "/data", "database"), ("Library", "/library", "folder"), ("Trash", "/trash", "trash")];
 /// Baris yang muat ditampilkan tanpa digulir.
 const TALL: f64 = 33.0;
 const HEAD: f64 = 31.0;
@@ -84,16 +87,21 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
             "/library" => Goal::Here(Page::Folder(None)),
             "/trash" => Goal::Here(Page::Trash),
             "/data" => Goal::Here(Page::Data),
-            "/settings" => Goal::Here(Page::Settings),
             _ => Goal::Here(Page::NewBoard),
         } });
-        let all = [library(sh), tables.get().to_vec(), pages.to_vec()].concat();
+        // Yang dicari biasanya nama pengaturannya, misalnya "currency", bukan nama bagiannya.
+        let sets = Section::ALL.map(|s| Found { group: "Pages", name: if s == Section::General { "Settings".into() } else { format!("Settings: {}", s.name()) }, more: s.words().into(), hint: String::new(), icon: "settings", goal: Goal::Set(s) });
+        let all = [library(sh), tables.get().to_vec(), pages.to_vec(), sets.to_vec()].concat();
         Rc::new(q.with(|q| pick(&all, q)))
     });
     let go = move |f: &Found| {
         open.set(false);
         match &f.goal {
             Goal::Here(p) => sh.go(p.clone()),
+            Goal::Set(s) => {
+                sh.section.set(*s);
+                sh.go(Page::Settings);
+            }
         }
     };
     let list = element_ref();

@@ -207,22 +207,27 @@ fn forget_gone(c: &Connection) -> Res<()> {
 impl Store {
     pub fn open(path: &Path) -> Res<Store> {
         let conn = Connection::open(path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        Store::init(conn)
+        crate::place::private(path)?;
+        Store::init(conn, "WAL")
+    }
+    /// Di folder yang mungkin ada di jaringan. WAL butuh memori bersama, yang tidak ada di sana, jadi dipakai catatan biasa.
+    /// Kuncinya dipegang terus, sehingga komputer lain tetap tertolak walaupun kunci folder datanya tidak bekerja.
+    pub fn open_alone(path: &Path) -> Res<Store> {
+        let conn = Connection::open(path)?;
+        crate::place::private(path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        Store::init(conn, "TRUNCATE")
     }
 
     #[cfg(test)]
     pub fn memory() -> Res<Store> {
-        Store::init(Connection::open_in_memory()?)
+        Store::init(Connection::open_in_memory()?, "WAL")
     }
 
-    fn init(conn: Connection) -> Res<Store> {
+    fn init(conn: Connection, journal: &str) -> Res<Store> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "journal_mode", journal)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v > VERSION {

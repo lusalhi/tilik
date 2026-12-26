@@ -9,7 +9,7 @@ Untuk Windows, paketnya sebuah installer. Itu dibuat lebih dulu di Linux dengan 
 Dicoba tiga kali: lewat tombol restart, dengan menutup lalu membuka lagi, dan dengan versi yang rusak.
 Yang rusak menghapus pengaturan lalu berhenti saat membuka datanya, setelah lolos pemeriksaan pertamanya.
 """
-import io, json, random, re, shutil, socket, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request
+import errno, io, json, random, re, shutil, socket, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -88,7 +88,16 @@ def coba(nama, lama, versi, baru, program, rusak, kiriman, induk):
     exe.chmod(0o755)
     port = next(p for p in PORT if kosong(p))
     catatan = (d / "keluaran.txt").open("wb")
-    nyala = lambda: subprocess.Popen([exe, "--no-browser", "--no-sample", "--port", str(port), "--data-dir", data], stdin=subprocess.DEVNULL, stdout=catatan, stderr=catatan)
+
+    def nyala():
+        # Percobaan lain yang sedang memulai proses bisa ikut memegang programnya sesaat setelah ditulis, dan Linux menolak menjalankannya.
+        for lagi in range(50):
+            try:
+                return subprocess.Popen([exe, "--no-browser", "--no-sample", "--port", str(port), "--data-dir", data], stdin=subprocess.DEVNULL, stdout=catatan, stderr=catatan)
+            except OSError as e:
+                if e.errno != errno.ETXTBSY or lagi == 49:
+                    raise
+                time.sleep(0.1)
     siap = lambda: minta(port, "/api/boot")
     p = None
     try:

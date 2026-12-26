@@ -34,11 +34,7 @@ pub struct Kept {
 
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let c = Connection::open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
+    let _ = crate::place::private(path);
     // Yang dihapus ditimpa nol dan ruangnya dikembalikan, karena isinya data pengguna.
     c.execute_batch("PRAGMA auto_vacuum = FULL; PRAGMA secure_delete = ON; PRAGMA journal_mode = TRUNCATE;")?;
     if c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? != VERSION {

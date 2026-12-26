@@ -27,7 +27,7 @@ pub const DEFAULT: &str = if cfg!(debug_assertions) { "off" } else { "github" };
 const DAY: i64 = 86_400;
 const MOST: u64 = 500 << 20;
 /// Salinan data sebelum versi baru membukanya.
-const KEPT: &str = "tilik-before-update.db";
+pub const KEPT: &str = "tilik-before-update.db";
 
 pub type Version = (u32, u32, u32);
 
@@ -311,7 +311,7 @@ pub fn state(a: &App) -> Value {
     v["source"] = json!(source(a));
     v["folder"] = json!(a.store.setting("update_folder"));
     v["checked"] = json!(at.map(|t| t.with_timezone(&a.tz()).format("%Y-%m-%dT%H:%M:%S").to_string()));
-    v["back"] = json!(failed(&a.dir).filter(|v| *v > mine()).map(text));
+    v["back"] = json!(failed(&a.place.home).filter(|v| *v > mine()).map(text));
     v
 }
 
@@ -322,18 +322,18 @@ fn look(a: &App, from: &(String, Option<String>)) -> Res<Phase> {
         (s, _) if s == "folder" => return Err(Fail::new("Choose the update folder first.")),
         _ => hub.newest()?,
     };
-    let Some((v, at)) = got.filter(|(v, _)| *v > mine() && Some(*v) != failed(&a.dir)) else {
-        clear(&a.dir, None);
+    let Some((v, at)) = got.filter(|(v, _)| *v > mine() && Some(*v) != failed(&a.place.home)) else {
+        clear(&a.place.home, None);
         return Ok(Phase::Idle);
     };
     let version = text(v);
     if !replaceable() {
         return Ok(Phase::Found { version });
     }
-    if !stage(&a.dir, v).is_file() {
+    if !stage(&a.place.home, v).is_file() {
         let tell = |percent| a.update.set(Phase::Getting { version: version.clone(), percent });
         tell(0);
-        prepare(&a.dir, v, &at, &hub.web, &tell, &|| origin(a) == *from)?;
+        prepare(&a.place.home, v, &at, &hub.web, &tell, &|| origin(a) == *from)?;
     }
     Ok(Phase::Ready { version })
 }
@@ -342,10 +342,10 @@ fn look(a: &App, from: &(String, Option<String>)) -> Res<Phase> {
 /// changed: sumbernya baru diganti. Yang disiapkan dari sumber lama langsung dibuang, supaya tidak terpasang kalau Tilik ditutup sekarang.
 pub fn begin(a: &Arc<App>, changed: bool) {
     if changed {
-        clear(&a.dir, None);
+        clear(&a.place.home, None);
         let _ = a.store.set_setting("update_found", "");
     }
-    let _ = fs::remove_file(room(&a.dir).join("failed"));
+    let _ = fs::remove_file(room(&a.place.home).join("failed"));
     let was = a.update.phase();
     a.update.set(Phase::Checking);
     tokio::spawn(check(a.clone(), was));
@@ -355,7 +355,7 @@ async fn check(a: Arc<App>, was: Phase) {
     let _turn = a.update.turn.lock().await;
     let from = origin(&a);
     if from.0 == "off" {
-        clear(&a.dir, None);
+        clear(&a.place.home, None);
         return a.update.set(Phase::Idle);
     }
     let (me, now) = (a.clone(), from.clone());
@@ -372,7 +372,7 @@ async fn check(a: Arc<App>, was: Phase) {
             p
         }
         // Yang sudah siap tetap bisa dipasang walaupun sedang tidak ada internet.
-        Err(_) if matches!(was, Phase::Ready { .. }) && staged(&a.dir).is_some() => was,
+        Err(_) if matches!(was, Phase::Ready { .. }) && staged(&a.place.home).is_some() => was,
         Err(e) => Phase::Failed { message: e.to_string() },
     });
 }
@@ -425,7 +425,7 @@ fn options() -> Vec<OsString> {
 }
 
 /// Antivirus sering memegang berkas yang baru dibuat atau baru dipakai untuk sebentar.
-fn stubborn<T>(go: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+pub fn stubborn<T>(go: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
     for _ in 0..40 {
         if let Ok(x) = go() {
             return Ok(x);
@@ -455,15 +455,18 @@ fn swap_back(exe: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Pindahkan yang masih di catatan WAL ke databasenya, supaya satu berkas itu lengkap dan bisa disalin.
+pub fn whole(db: &Path) -> Res<()> {
+    let c = rusqlite::Connection::open(db)?;
+    if c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0))? != 0 {
+        return Err(Fail::new("Another program is using Tilik's data."));
+    }
+    Ok(())
+}
 fn keep(dir: &Path) -> Res<()> {
     let db = dir.join("tilik.db");
     if db.is_file() {
-        // Yang masih di catatan WAL dipindahkan dulu, supaya satu berkas itu lengkap.
-        let c = rusqlite::Connection::open(&db)?;
-        if c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0))? != 0 {
-            return Err(Fail::new("Another program is using Tilik's data."));
-        }
-        drop(c);
+        whole(&db)?;
         fs::copy(&db, dir.join(KEPT))?;
     }
     Ok(())
@@ -500,17 +503,18 @@ fn alive(c: &mut Child, port_file: &Path, limit: Duration) -> Result<(), &'stati
 
 /// Pasang versi yang sudah disiapkan, lalu nyalakan. Dipanggil sebelum datanya dibuka, dengan kuncinya masih dipegang.
 /// Ok: tidak ada yang dipasang, jadi Tilik yang ini jalan terus. Err: sudah digantikan, dan ini kode keluarnya.
-pub fn install(dir: &Path, held: File, lock: impl Fn() -> Option<File>) -> Result<File, i32> {
-    let (Ok(exe), Some((v, new))) = (exe(), staged(dir)) else { return Ok(held) };
-    if !ABLE || failed(dir) == Some(v) {
+/// home: tempat versi barunya disiapkan. dir: folder datanya.
+pub fn install(home: &Path, dir: &Path, held: File, lock: impl Fn() -> Option<File>) -> Result<File, i32> {
+    let (Ok(exe), Some((v, new))) = (exe(), staged(home)) else { return Ok(held) };
+    if !ABLE || failed(home) == Some(v) {
         return Ok(held);
     }
     let port_file = dir.join("tilik.port");
     let _ = fs::remove_file(&port_file);
     let give_up = |why: &dyn std::fmt::Display| {
         eprintln!("  Tilik {} could not be installed, so {NOW} is still used: {why}", text(v));
-        let _ = fs::write(room(dir).join("failed"), text(v));
-        clear(dir, None);
+        let _ = fs::write(room(home).join("failed"), text(v));
+        clear(home, None);
     };
     if let Err(e) = keep(dir).and_then(|()| Ok(swap(exe, &new)?)) {
         give_up(&e);
