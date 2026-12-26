@@ -259,8 +259,7 @@ impl Map {
             let key = c.pick.by.map(|b| key_of(&r[b])).unwrap_or_default();
             Some(Pin { lon, lat, row, s: groups.get(&key).copied().unwrap_or(groups.len().saturating_sub(1)), v: y.and_then(|y| number(&r[y])) })
         }).collect();
-        let gone = rows.len() - pins.len();
-        let lost = if gone == 0 { String::new() } else { format!("{} {} no location that fits on a map.", crate::format::count(gone as i64, "row"), if gone == 1 { "has" } else { "have" }) };
+        let lost = unplaced(rows.len() - pins.len());
         // Nama titiknya: kolom nama, kota, lalu tulisan apa pun yang bukan alamat situs.
         let word = |c: &Col| c.ty == "text" && !["url", "image", "long_text", "email", "phone"].iter().any(|s| c.means(s));
         let by = c.pick.by;
@@ -270,12 +269,14 @@ impl Map {
         Map { body: Body::Spots { pins, title, most }, levels: Levels::default(), flat, frame, whole, lost, heaps: RefCell::default() }
     }
     fn grid(c: &Chart, (lat, lon): (usize, usize), size: (f64, f64), y: usize) -> Map {
-        let cells: Vec<(f64, f64, usize, f64)> = c.res.rows.iter().enumerate().filter_map(|(i, r)| Some((number(&r[lon])?, number(&r[lat])?, i, number(&r[y])?))).filter(|p| p.0.abs() <= 180.0 && p.1.abs() <= 90.0).collect();
+        let spot = |r: &[Value]| Some((number(&r[lon])?, number(&r[lat])?)).filter(|p| p.0.abs() <= 180.0 && p.1.abs() <= 90.0);
+        let cells: Vec<(f64, f64, usize, f64)> = c.res.rows.iter().enumerate().filter_map(|(i, r)| spot(r).and_then(|p| Some((p.0, p.1, i, number(&r[y])?)))).collect();
+        let lost = unplaced(c.res.rows.iter().filter(|r| spot(r).is_none()).count());
         let edge = |lon: f64, lat: f64| (lon.clamp(-180.0, 180.0), lat.clamp(-90.0, 90.0));
         let (flat, frame, whole) = Map::around(cells.iter().flat_map(|p| [edge(p.0, p.1), edge(p.0 + size.0, p.1 + size.1)]), 1.0);
         let vals: Vec<f64> = cells.iter().map(|p| p.3).collect();
         let best = peak(&vals.iter().map(|v| Some(*v)).collect::<Vec<_>>());
-        Map { body: Body::Grid { cells, size, best }, levels: Levels::apart(&vals), flat, frame, whole, lost: String::new(), heaps: RefCell::default() }
+        Map { body: Body::Grid { cells, size, best }, levels: Levels::apart(&vals), flat, frame, whole, lost, heaps: RefCell::default() }
     }
 
     /// Apakah yang digambar titik, bukan wilayah atau kisi.
@@ -524,7 +525,7 @@ impl Map {
         names.sort_by(|a, b| b.3.total_cmp(&a.3));
         for (name, x, y, own) in names {
             if w11(&name) <= own && full.take((x, y), (w11(&name), 13.0), || true) {
-                g.text(&name, x, y + 4.0, 500, 11.0, INK3, Side::Middle);
+                g.text(&name, x, y + 4.0, 500, 11.0, INK2, Side::Middle);
             }
         }
     }
@@ -641,6 +642,10 @@ impl Map {
 
 fn show_num(v: f64, vc: &Col, c: &Chart) -> String {
     show(&Value::from(v), vc, c.opts.fmt(vc))
+}
+/// Catatan tentang baris yang tidak punya letak.
+fn unplaced(n: usize) -> String {
+    if n == 0 { String::new() } else { format!("{} {} no location that fits on a map.", crate::format::count(n as i64, "row"), if n == 1 { "has" } else { "have" }) }
 }
 /// Apakah ada daratan yang terpotong di tepi. Kalau ada, lautnya ikut diwarnai supaya tepinya jelas.
 fn touches(lands: &[Land], w: f64, h: f64) -> bool {
@@ -761,6 +766,9 @@ mod tests {
         let parts = draw(&c, 800.0, 400.0, None, &Off::new(), None);
         assert!(words(&parts).iter().any(|t| t == "Jawa Barat") && words(&parts).iter().any(|t| t == "No data"));
         assert!((parts.last().unwrap().y + parts.last().unwrap().h - 400.0).abs() < 1e-9);
+        // Di tempat yang sempit pun warna abu-abunya tetap dijelaskan.
+        let small = draw(&c, 300.0, 400.0, None, &Off::new(), None);
+        assert!(words(&small).iter().any(|t| t == "No data") && !words(&small).iter().any(|t| t == "Orders"));
         // Dua sebutan untuk Jakarta dijumlahkan, jadi tidak bisa disaring sebagai satu nama.
         let g = ground(&parts);
         let jakarta = area("id").find("Jakarta").unwrap();
@@ -809,9 +817,12 @@ mod tests {
     #[test]
     fn binned_locations_become_a_grid() {
         let cols = json!([{ "name": "latitude", "ty": "float", "role": "dim", "semantic": "latitude", "bin_width": 2.0 }, { "name": "longitude", "ty": "float", "role": "dim", "semantic": "longitude", "bin_width": 2.0 }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }]);
-        let c = made(cols, json!([[-8.0, 106.0, 12], [-8.0, 110.0, 3]]), json!({}));
+        // Yang tidak punya letak disebut. Yang hanya tidak punya angka tidak ikut dihitung.
+        let c = made(cols, json!([[-8.0, 106.0, 12], [-8.0, 110.0, 3], [null, null, 7], [-8.0, null, 1], [-8.0, 112.0, null]]), json!({}));
+        assert_eq!(c.map.as_ref().unwrap().lost, "2 rows have no location that fits on a map.");
         assert_eq!(shape_of(&c.res, &json!({})), "map");
         let parts = draw(&c, 600.0, 300.0, None, &Off::new(), None);
+        assert!(words(&parts).iter().any(|t| t.starts_with("2 rows have no location")));
         let g = ground(&parts);
         let hit = (0..300).find_map(|x| g.find.as_ref().unwrap()(x as f64 * 2.0, g.h / 2.0)).unwrap();
         assert_eq!((hit.tip.unwrap().title.as_str(), hit.dot.unwrap().dims.len()), ("8\u{b0}S to 6\u{b0}S", 2));

@@ -831,8 +831,13 @@ impl Desk {
             return;
         }
         // Satu lintang atau bujur saja tidak menunjuk ke tempat mana pun, kecuali kalau dikelompokkan jadi rentang.
-        let spot = |c: &Col| c.bin_width.is_none() && (c.means("latitude") || c.means("longitude"));
-        let dims: Vec<&(usize, Value)> = dot.dims.iter().filter(|(i, _)| c.res.cols[*i].r.is_object() && !spot(&c.res.cols[*i])).collect();
+        // Peta juga memakai kolom yang hanya namanya yang menyebut lintang dan bujur.
+        let used = c.map.as_ref().and_then(|_| crate::atlas::spots(&c.res, &c.viz));
+        let spot = |i: usize| {
+            let col = &c.res.cols[i];
+            col.bin_width.is_none() && (col.means("latitude") || col.means("longitude") || used.is_some_and(|u| u.0 == i || u.1 == i))
+        };
+        let dims: Vec<&(usize, Value)> = dot.dims.iter().filter(|(i, _)| c.res.cols[*i].r.is_object() && !spot(*i)).collect();
         if !dims.is_empty() {
             rows.push(Row::Line);
         }

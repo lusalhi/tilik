@@ -107,6 +107,11 @@ impl Levels {
                 x += 13.0;
             }
             g.text(&b, x + 4.0, line, 450, 12.0, INK2, Side::Left);
+            x += 4.0 + wide(&b, 450, 12.0) + 14.0;
+            if none && x + 16.0 + wide("No data", 450, 12.0) <= w {
+                swatch(g, x, y + 9.0, WASH);
+                g.text("No data", x + 16.0, line, 450, 12.0, INK2, Side::Left);
+            }
         }
     }
 }

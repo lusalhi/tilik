@@ -449,6 +449,8 @@ fn roam(sheet: Rc<Sheet>, i: usize, w: f64, h: f64, on: Hover) -> View {
         .claim_touches(TouchClaim::on_start().ask(move |r: &ClaimRequest| if untracked(roomy) || zoom.with_untracked(Option::is_some) { r.claim() })).keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| {
             m1.set(false);
+            // Tablet cukup lebar untuk menggeser, tapi juga tidak punya tetikus.
+            near.set(true);
             f1.set(grant().map(|p| p.now));
         })
         .on_responder_move(move |e: &ResponderEvent| {
@@ -471,13 +473,13 @@ fn roam(sheet: Rc<Sheet>, i: usize, w: f64, h: f64, on: Hover) -> View {
         tool(name, 28.0, icon(sign, 14.0)).opacity(move || {
             zoom.get();
             if a().is_some_and(|p| p.can(by)) { 1.0f32 } else { 0.36 }
-        }).on_press(move || if let Some(p) = b() {
+        }).on_press(move || if let Some(p) = b().filter(|p| p.can(by)) {
             on.leave();
             zoom.set(Some(p.grow(by)));
         })
     };
-    // Di layar sentuh yang sempit tidak ada tetikus yang memunculkannya.
-    let seen = move || near.get() || zoom.with(Option::is_some) || on.wheel && !roomy();
+    // Di layar yang sempit biasanya tidak ada tetikus yang memunculkannya.
+    let seen = move || near.get() || zoom.with(Option::is_some) || !roomy();
     view().size_full().on_mouse_enter(move |_: &MouseEvent| near.set(true)).on_mouse_leave(move |_: &MouseEvent| near.set(false)).child(area)
         .when(w >= 240.0 && h >= 130.0, |v| v.child(view().absolute().right(p(0.0)).top(p(0.0)).rounded(p(8.0)).bg(CARD).border(p(1.0)).border_color(LINE).soft().opacity(move || if seen() { 1.0f32 } else { 0.0 }).pointer_events(move || if seen() { PointerEvents::Auto } else { PointerEvents::None }).focus_within(|s| s.opacity(1.0))
             .child(step("Zoom in", "plus", 1.6)).child(step("Zoom out", "minus", 1.0 / 1.6))

@@ -125,8 +125,9 @@ ST|São Tomé and Príncipe|Sao Tome and Principe
 
 def sederhana(s):
     """Sama dengan `plain` di atlas.rs."""
+    # Huruf tanpa padanan ASCII, misalnya ø, dibuang di sana, jadi di sini juga.
     s = unicodedata.normalize("NFKD", s).lower()
-    return "".join(c for c in s if c.isalnum())
+    return "".join(c for c in s if c.isascii() and c.isalnum())
 
 
 def unduh(dari, ke):
