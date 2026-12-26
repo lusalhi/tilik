@@ -1,9 +1,10 @@
 name: CI
 
+# Jalan setelah digabung ke main, bukan di setiap push ke PR. Untuk menguji sebuah branch sebelum digabung,
+# pakai tombol "Run workflow" di tab Actions dan pilih branch-nya.
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       apa:
@@ -13,11 +14,6 @@ on:
 
 permissions:
   contents: read
-
-# Commit baru di PR menghentikan pengujian commit sebelumnya. Di main semuanya diuji sampai selesai.
-concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
 
 env:
   # Sama dengan versi yang disebut di README.
