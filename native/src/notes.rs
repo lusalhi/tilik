@@ -77,7 +77,11 @@ fn body(sh: Shell, all: &Rc<Vec<Release>>) -> (View, Vec<View>) {
             head.into_iter().chain(r.parts.iter().map(|x| part(x).into_element())).collect::<Vec<_>>()
         }))
     });
-    let more = row().flex_1().child(button(Kind::Bare, "external", "All releases").ml(p(-13.0)).on_press(|| drop(open_url(SITE))));
+    // Di layar yang paling sempit tiga tombol tidak muat, jadi yang ini tinggal ikonnya.
+    let more = row().flex_1().child(dynamic(|| {
+        let b = if window().width.0 < 390.0 { tool("All releases", 34.0, icon("external", 16.0)).ml(p(-9.0)) } else { button(Kind::Bare, "external", "All releases").ml(p(-13.0)) };
+        Some(b.on_press(|| drop(open_url(SITE))))
+    }));
     let wide = view().child(dynamic(move || Some(if full.get() { button(Kind::Soft, "", "Show less") } else { button(Kind::Soft, "", "Show all changes") }.on_press(move || full.update(|f| *f = !*f)))));
     (view().child(list), vec![more, wide, button(Kind::Main, "", "Got it").on_press(shut)])
 }
