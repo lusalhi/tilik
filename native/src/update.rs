@@ -4,7 +4,7 @@ use crate::data::{Fail, get, post};
 use crate::format::date;
 use crate::look::*;
 use crate::saves::work;
-use crate::settings::{line_of, part};
+use crate::settings::{Section, bare_line, group, line_of};
 use crate::ui::*;
 use nsh_core::prelude::*;
 use serde::Deserialize;
@@ -32,11 +32,15 @@ impl News {
     fn busy(&self) -> bool {
         matches!(self.state.as_str(), "checking" | "getting")
     }
-    /// Keterangan di Settings.
+    /// Ada versi baru yang menunggu dipasang.
+    pub fn waiting(&self) -> bool {
+        matches!(self.state.as_str(), "ready" | "found")
+    }
+    /// Keterangan di Settings, di bawah versi yang sekarang.
     fn text(&self, now: &str) -> String {
         let v = &self.version;
         match self.state.as_str() {
-            _ if self.source == "off" => format!("Tilik doesn't look for new versions. This is Tilik {now}."),
+            _ if self.source == "off" => "Tilik doesn't look for new versions.".into(),
             "checking" => "Looking for a new version\u{2026}".into(),
             "getting" if self.percent >= 100 => format!("Checking Tilik {v}\u{2026}"),
             "getting" => format!("Getting Tilik {v}, {}% done. You can keep working.", self.percent),
@@ -45,8 +49,8 @@ impl News {
             "failed" => self.message.clone(),
             _ => match (&self.back, &self.checked) {
                 (Some(b), _) => format!("Tilik {b} could not start here, so Tilik went back to {now}. Your data is as it was before."),
-                (_, Some(t)) => format!("Tilik {now} is the newest version. Checked {}.", date(t, None, false)),
-                _ => format!("This is Tilik {now}. It has not looked for a new version yet."),
+                (_, Some(t)) => format!("This is the newest version. Checked {}.", date(t, Some("minute"), false)),
+                _ => "Tilik has not looked for a new version yet.".into(),
             },
         }
     }
@@ -111,9 +115,14 @@ impl Shell {
         });
     }
     fn restart(self) {
-        self.leave(|sh| {
+        self.again("/api/update", json!({ "do": "restart" }));
+    }
+    /// Kerjakan sesuatu yang membuat Tilik menyala ulang.
+    pub fn again(self, path: &'static str, body: Value) {
+        self.leave(move |sh| {
+            let body = body.clone();
             work(async move {
-                match post::<Value>("/api/update", json!({ "do": "restart" })).await {
+                match post::<Value>(path, body).await {
                     Ok(v) => {
                         sh.guard.set(None);
                         crate::frame::updating(v["run"].as_i64());
@@ -134,7 +143,10 @@ pub fn badge(sh: Shell) -> AnyElement {
             "found" => ("download", "New version"),
             _ => return None,
         };
-        let go = move || if sign == "refresh" { sh.restart() } else { sh.go(Page::Settings) };
+        let go = move || if sign == "refresh" { sh.restart() } else {
+            sh.section.set(Section::Updates);
+            sh.go(Page::Settings);
+        };
         Some(if crate::app::slim() { tool(name, 34.0, icon(sign, 16.0)).on_press(go) } else { button(Kind::Soft, sign, name).on_press(go) })
     })
 }
@@ -143,7 +155,7 @@ pub fn updates(sh: Shell) -> View {
     let news = sh.news;
     let source = move || news.with(|n| n.source.clone());
     let says = move || SharedString::from(sh.boot.with(|b| news.with(|n| n.text(&b.version))));
-    let note = "GitHub is asked once a day, and none of your data is sent. A folder can be on this computer or on your network.";
+    let note = "Tilik asks GitHub once a day and sends none of your data. A folder can also be on your network.";
     let all = [("github", "GitHub", ""), ("folder", "Folder", "folder"), ("off", "Off", "")].map(|(v, t, i)| (v.to_string(), t, i)).to_vec();
     let act = dynamic(move || {
         let n = news.get();
@@ -161,7 +173,13 @@ pub fn updates(sh: Shell) -> View {
         let n = news.get();
         (n.source == "folder").then(|| line_of("Update folder", format!("{}\nPut the package from Tilik's release page here, without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.", n.folder.clone().unwrap_or_default()), button(Kind::Soft, "folder", "Change").on_press(move || sh.update_do("folder"))).border_t(p(1.0)).border_t_color(LINE2))
     });
-    part("Updates", vec![view().child(line_of("Get updates from", note, seg("Get updates from", source, all, move |v| sh.update_from(v)))).child(folder), line_of("Version", says, act), line_of("Release notes", "What changed in the version you are using.", button(Kind::Soft, "sparkles", "See what's new").on_press(move || sh.whats_new(false)))])
+    // Yang dicari orang di sini versinya, jadi itu yang paling besar.
+    let head = row().flex_wrap().gap_x(p(14.0)).gap_y(p(12.0)).bg(TILE).border(p(1.0)).border_color(LINE).rounded(p(12.0)).p(p(18.0)).mb(p(14.0))
+        .child(row().w(p(48.0)).h(p(48.0)).flex_none().justify_center().rounded(p(12.0)).bg(WELL).child(logo()))
+        .child(view().flex_1().min_w(p(180.0)).child(say(move || SharedString::from(sh.boot.with(|b| format!("Tilik {}", b.version))), 700, 18.0, 27.0)).child(say(says, 450, 13.5, 20.25).text_color(INK2)))
+        .child(view().flex_none().child(act));
+    let from = view().child(line_of("Get updates from", note, seg("Get updates from", source, all, move |v| sh.update_from(v)))).child(folder);
+    view().child(head).child(group("", vec![from, bare_line("Release notes", button(Kind::Soft, "sparkles", "See what's new").on_press(move || sh.whats_new(false)))]))
 }
 
 #[cfg(test)]

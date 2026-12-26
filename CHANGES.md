@@ -54,6 +54,12 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 - Star something right from its row.
 - Search results tell you which folder they are in.
 
+**Settings**
+- **Settings** now has three parts: **General**, **Data** and **Updates**. Search also finds them by what is inside, like "currency" or "time zone".
+- Keep your data on another drive or in a network folder, with **Change folder** in **Settings > Data**. Several people can use the same folder, but only one computer at a time. The others are told which computer has it open.
+- Pick a theme from small pictures, and see right away how numbers, money and dates will look.
+- In Tilik's own window, make everything larger or smaller from **Settings** too.
+
 **Look**
 - The main buttons are now indigo, like the logo, and so are switches, checkboxes and whatever is selected.
 - In narrow windows, titles are no longer squeezed by the buttons next to them on **Data** and its pages, and the choices in **Settings** move below their description.

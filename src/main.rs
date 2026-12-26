@@ -15,6 +15,7 @@ mod last;
 mod notes;
 mod origin;
 mod pick;
+mod place;
 mod query;
 mod sample;
 mod slides;
@@ -25,8 +26,8 @@ mod types;
 mod update;
 mod window;
 
+use crate::place::Place;
 use crate::types::{Fail, Res};
-use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,20 +108,6 @@ fn args() -> Result<Args, String> {
     Ok(a)
 }
 
-fn data_dir(pick: Option<PathBuf>) -> Res<PathBuf> {
-    let d = match pick {
-        Some(d) => std::path::absolute(d)?,
-        None => directories::ProjectDirs::from("", "", "Tilik").ok_or_else(|| Fail::new("Your user data folder could not be found. Use --data-dir."))?.data_local_dir().to_path_buf(),
-    };
-    std::fs::create_dir_all(&d)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(d)
-}
-
 fn show(url: &str) {
     if open::that_detached(url).is_err() {
         println!("  Your browser did not open. Go to this address yourself: {url}");
@@ -139,16 +126,6 @@ async fn listen(want: Option<u16>, before: Option<u16>) -> Res<TcpListener> {
         }
     }
     Ok(TcpListener::bind(("127.0.0.1", 0)).await?)
-}
-
-/// Kunci folder data supaya dua Tilik tidak menulis bersamaan.
-fn lock(dir: &Path) -> Res<Option<File>> {
-    let f = OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("tilik.lock"))?;
-    match f.try_lock() {
-        Ok(()) => Ok(Some(f)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(e.into()),
-    }
 }
 
 /// Minta Tilik yang sudah berjalan memunculkan jendelanya. false kalau ia berjalan tanpa jendela.
@@ -184,27 +161,51 @@ fn wake(dir: &Path, view: View) {
     }
 }
 
-fn start(a: Args) -> Res<()> {
-    let dir = data_dir(a.dir)?;
-    let port_file = dir.join("tilik.port");
-    let mut held = lock(&dir)?;
-    for _ in 0..if a.again.is_some() { 200 } else { 0 } {
-        if held.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        held = lock(&dir)?;
+/// Folder data yang dipilih sendiri tidak bisa dibuka. Tanpa jalan keluar dari sini, Tilik tidak akan terbuka lagi di komputer ini.
+fn stuck(a: Args, at: &Place, e: Fail) -> Res<()> {
+    if !at.moved() || a.updated {
+        return Err(e);
     }
+    let why = format!("{e}\n\nFolder: {}", at.dir.display());
+    match desk::ask("Tilik can't open its data", &format!("{why}\n\nDo you want to use the data folder on this computer instead? You can choose the other folder again in Settings."), "Use this computer") {
+        Some(true) => {
+            at.forget()?;
+            start(a)
+        }
+        Some(false) => Ok(()),
+        None => Err(Fail::new(format!("{why}\n\nTo use the data folder on this computer instead, delete this file: {}", at.note_file().display()))),
+    }
+}
+
+fn start(a: Args) -> Res<()> {
+    let mut at = Place::find(a.dir.clone())?;
+    let held = match at.enter(a.again.is_some()) {
+        Ok(held) => held,
+        Err(e) => return stuck(a, &at, e),
+    };
     let Some(mut held) = held else {
-        wake(&dir, a.view);
+        wake(&at.dir, a.view);
         return Ok(());
     };
     if a.detach {
         drop(held);
-        return desk::detach(&dir);
+        return desk::detach(&at.home);
     }
+    held = at.follow(held);
+    // Kuncinya sudah didapat, jadi biasanya Tilik di sana berhenti mendadak. Tapi di folder yang disalin oleh layanan lain, kuncinya tidak berarti.
+    if let Some(name) = at.other().filter(|_| at.moved()) {
+        let text = format!("This folder was last open on {name}, and Tilik did not close normally there. If Tilik is still open on {name}, close it first. Otherwise, changes can be lost.\n\nFolder: {}\n\nDo you want to open it here?", at.dir.display());
+        match desk::ask("Is Tilik still open somewhere else?", &text, "Open") {
+            Some(false) => return Ok(()),
+            Some(true) => {}
+            None => eprintln!("  The data folder was last open on {name}, and Tilik did not close normally there."),
+        }
+    }
+    at.sign();
+    let dir = at.dir.clone();
+    let port_file = dir.join("tilik.port");
     if !a.updated {
-        held = match update::install(&dir, held, || lock(&dir).ok().flatten()) {
+        held = match update::install(&at.home, &dir, held, || place::lock(&dir).ok().flatten()) {
             Ok(held) => held,
             Err(code) => std::process::exit(code),
         };
@@ -212,9 +213,16 @@ fn start(a: Args) -> Res<()> {
     let _ = std::fs::remove_file(&port_file);
     let db = dir.join("tilik.db");
     let fresh = !db.is_file();
-    let store = store::Store::open(&db)?;
+    let store = match if at.moved() { store::Store::open_alone(&db) } else { store::Store::open(&db) } {
+        Ok(s) => s,
+        Err(e) => {
+            at.leave();
+            drop(held);
+            return stuck(a, &at, e);
+        }
+    };
     notes::start(&store, fresh)?;
-    let app = Arc::new(app::App::new(store, last::Last::new(dir.join("results.db")), dir.clone()));
+    let app = Arc::new(app::App::over(store, last::Last::new(dir.join("results.db")), at));
     app.settle()?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     let l = rt.block_on(listen(a.port, a.again))?;
@@ -240,7 +248,7 @@ fn start(a: Args) -> Res<()> {
     for s in app.store.sources()?.iter().filter(|s| s.kind != "sample" && s.status == "new") {
         app.sync_later(s.id);
     }
-    update::tidy(&dir);
+    update::tidy(&app.place.home);
     rt.spawn(update::watch(app.clone()));
     let tidy = app.clone();
     rt.spawn(async move { tidy.tidy_copies().await });
@@ -253,7 +261,7 @@ fn start(a: Args) -> Res<()> {
                 Some("light") => Some(false),
                 _ => None,
             };
-            match window::run(window::Plan { port, dir: dir.clone(), dark, remote: app.window.clone() }) {
+            match window::run(window::Plan { port, dir: app.place.home.clone(), dark, remote: app.window.clone() }) {
                 Ok(()) => app.quit.notify_one(),
                 Err(e) => {
                     eprintln!("  Tilik's window can't be opened here ({e}), so it opens in your browser. To stop: Settings > Quit Tilik.");
@@ -268,6 +276,7 @@ fn start(a: Args) -> Res<()> {
     }
     let out = rt.block_on(server).map_err(|e| Fail::with("Tilik stopped unexpectedly.", e))?;
     let _ = std::fs::remove_file(&port_file);
+    app.place.leave();
     drop(held);
     // Kueri yang masih berjalan di database lain tidak perlu ditunggu.
     rt.shutdown_background();
@@ -293,6 +302,7 @@ async fn serve(l: TcpListener, app: Arc<app::App>, port: u16) -> Res<()> {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let _ = std::fs::remove_file(port_file);
+            stop.place.leave();
             std::process::exit(0);
         });
     });

@@ -121,12 +121,24 @@ pub fn address(path: &str) -> String {
     base() + path
 }
 
+/// Letak folder datanya.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    /// Bukan di folder bawaan komputer ini.
+    pub moved: bool,
+    /// Ditentukan saat Tilik dinyalakan.
+    pub fixed: bool,
+    /// Kenapa pindahnya tadi gagal.
+    pub failed: Option<String>,
+}
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Boot {
     pub now: String,
     pub version: String,
     pub data_dir: String,
+    pub place: Place,
     pub timezone: String,
     /// Data contoh masih dibuat.
     pub preparing: bool,

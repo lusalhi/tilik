@@ -173,11 +173,14 @@ pub fn choices<T: Clone + PartialEq + 'static>(name: &'static str, now: impl Fn(
     }))
 }
 pub fn switch(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
+    toggle(name, on, set).child(say(name, 550, 14.0, 21.0).whitespace_nowrap())
+}
+/// Sakelar tanpa tulisan, untuk baris yang sudah menyebut namanya.
+pub fn toggle(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
     let (a, b, c) = (on.clone(), on.clone(), on.clone());
     row().gap(p(9.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Switch).label(name).on_press(move || set(!untracked(&on)))
         .child(view().w(p(34.0)).h(p(20.0)).flex_none().rounded(p(10.0)).soft().bg(move || if a() { ACTION } else { EDGE })
             .child(view().absolute().top(p(3.0)).left(p(3.0)).soft().translate_x(move || p(if b() { 14.0 } else { 0.0 })).w(p(14.0)).h(p(14.0)).rounded(p(7.0)).bg(move || if c() { ON_ACTION } else { CARD })))
-        .child(say(name, 550, 14.0, 21.0).whitespace_nowrap())
 }
 /// Kotak merah berisi apa yang gagal dan rinciannya.
 /// Tombol panah mengubah isi kendali ini selama ia sedang dipilih, bukan menggeser yang ada di halamannya.
