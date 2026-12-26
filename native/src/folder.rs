@@ -218,10 +218,12 @@ pub fn title(name: &str, note: impl Into<String>, tools: Vec<View>) -> View {
     header(view().child(say(name.to_string(), 700, 23.0, 28.75).letter_spacing(p(-0.46))).when(!note.is_empty(), |v| v.child(say(note, 450, 14.0, 21.0).text_color(INK2).mt(p(3.0)).max_w(p(560.0)))), tools)
 }
 /// Judul di kiri dan tombolnya di kanan. Kalau judulnya jadi terlalu sempit, tombolnya turun ke bawahnya.
-pub fn header(words: View, tools: Vec<View>) -> View {
+/// Dua tombol terakhir selalu sebaris, supaya tombol "More" tidak turun sendirian.
+pub fn header(words: View, mut tools: Vec<View>) -> View {
     let some = !tools.is_empty();
+    let last = tools.split_off(tools.len().saturating_sub(2));
     view().flex_row().flex_wrap().items_start().gap_x(p(8.0)).gap_y(p(12.0)).mb(p(20.0)).child(words.flex_1().min_w(p(150.0)))
-        .when(some, |v| v.child(view().flex_row().flex_wrap().items_center().gap(p(8.0)).flex_shrink(1.0).min_w(p(0.0)).children(tools)))
+        .when(some, |v| v.child(view().flex_row().flex_wrap().items_center().gap(p(8.0)).flex_shrink(1.0).min_w(p(0.0)).children(tools).child(row().flex_none().gap(p(8.0)).children(last))))
 }
 /// Lebar tiap kotak supaya satu baris pas penuh. Dibulatkan ke bawah sedikit, supaya kotak terakhirnya tidak turun ke baris baru.
 pub fn share(w: f64, cols: f64, gap: f64) -> f64 {
