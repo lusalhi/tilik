@@ -230,8 +230,10 @@ impl Place {
         let name = fs::read_to_string(self.dir.join(WHO)).ok()?.trim().to_string();
         (!name.is_empty() && name != computer()).then_some(name)
     }
-    pub fn sign(&self) {
+    /// Catat bahwa komputer ini yang membukanya, sampai catatannya dilepas. Kalau Tilik gagal menyala, catatannya ikut hilang.
+    pub fn sign(&self) -> Signed {
         let _ = fs::write(self.dir.join(WHO), computer());
+        Signed(self.clone())
     }
     pub fn leave(&self) {
         let _ = fs::remove_file(self.dir.join(WHO));
@@ -325,6 +327,12 @@ impl Place {
     }
     pub fn view(&self) -> Value {
         json!({ "moved": self.moved(), "fixed": self.fixed, "failed": self.note.failed, "synced": synced(&self.dir) })
+    }
+}
+pub struct Signed(Place);
+impl Drop for Signed {
+    fn drop(&mut self) {
+        self.0.leave();
     }
 }
 fn busy(name: &str) -> Fail {
@@ -434,8 +442,10 @@ mod tests {
         assert!(p.enter(false).unwrap_err().to_string().contains("SARI-PC"));
         drop(theirs);
         assert!(p.enter(false).unwrap().is_some());
-        p.sign();
-        assert_eq!(p.other(), None);
+        let signed = p.sign();
+        assert!(p.other().is_none() && r.at("team").join(WHO).is_file());
+        drop(signed);
+        assert!(!r.at("team").join(WHO).exists());
         // Foldernya hilang: tidak boleh diam-diam mulai dari kosong.
         fs::remove_dir_all(r.at("team")).unwrap();
         assert!(p.enter(false).unwrap_err().to_string().contains("can't be reached"));

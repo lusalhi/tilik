@@ -6,7 +6,7 @@ Pakai: pindah.py <berkas tilik>
 Jendela pilih folder diganti program zenity tiruan, yang menjawab dengan isi berkas `jawab`.
 Komputer kedua ditiru dengan folder rumah yang lain dan nama komputer yang lain di tilik.computer.
 """
-import json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import json, os, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
 BATAS = 60  # detik
@@ -44,8 +44,8 @@ class Komputer:
         self.env = {k: v for k, v in os.environ.items() if k != "TILIK_DATA_DIR"} | {"XDG_DATA_HOME": str(self.rumah), "DISPLAY": ":99", "PATH": f"{alat}:{os.environ['PATH']}"}
         self.data = self.rumah / "tilik"
 
-    def nyala(self):
-        self.proses = subprocess.Popen([self.tilik, "--no-browser", "--no-sample", "--port", str(self.port)], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def nyala(self, *lain):
+        self.proses = subprocess.Popen([self.tilik, "--no-browser", "--no-sample", "--port", str(self.port), *lain], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
     def boot(self):
         return minta(self.port, "/api/boot")
@@ -136,6 +136,20 @@ def utama(tilik):
             ani.nyala()
             assert ani.siap()["data_dir"] == str(awan)
             print("  peringatan di folder OneDrive: ok")
+
+            # Yang gagal menyala tidak boleh tercatat masih membuka foldernya.
+            ani.berhenti()
+            with socket.create_server(("127.0.0.1", ani.port)):
+                ani.nyala()
+                assert ani.proses.wait(BATAS) == 1
+            assert not (awan / "tilik.computer").exists(), "gagal menyala, tapi masih tercatat membuka foldernya"
+
+            # Versi yang memasang pembaruan sudah bertanya, dan menunggu versi barunya menyala.
+            (awan / "tilik.computer").write_text("KOMPUTER-BUDI")
+            ani.jawab.write_text("1")
+            ani.nyala("--updated")
+            assert ani.siap()["data_dir"] == str(awan), "versi yang baru dipasang bertanya lagi"
+            print("  gagal menyala tidak meninggalkan catatan: ok")
         finally:
             for k in (ani, budi):
                 if k.menjawab():

@@ -194,7 +194,8 @@ fn start(a: Args) -> Res<()> {
     held = at.follow(held);
     // Kuncinya sudah didapat, jadi biasanya Tilik di sana berhenti mendadak. Tapi di folder yang disalin OneDrive dan sejenisnya, kuncinya
     // tidak berarti, dan bisa saja Tilik di sana memang masih terbuka.
-    if let Some(name) = at.other().filter(|_| at.moved()) {
+    // Versi yang baru dipasang tidak bertanya lagi, karena versi yang memasangnya sudah.
+    if let Some(name) = at.other().filter(|_| at.moved() && !a.updated) {
         let text = format!("The last computer that opened this folder is {name}, and Tilik there has not closed it. If Tilik is still open on {name}, close it first and wait for the folder to sync. Otherwise, someone's changes will be lost.\n\nFolder: {}\n\nDo you want to open it here anyway?", at.dir.display());
         match desk::ask("Is Tilik still open somewhere else?", &text, "Open anyway") {
             Some(false) => return Ok(()),
@@ -202,7 +203,6 @@ fn start(a: Args) -> Res<()> {
             None => eprintln!("  The last computer that opened this folder is {name}, and Tilik there has not closed it."),
         }
     }
-    at.sign();
     let dir = at.dir.clone();
     let port_file = dir.join("tilik.port");
     if !a.updated {
@@ -211,13 +211,15 @@ fn start(a: Args) -> Res<()> {
             Err(code) => std::process::exit(code),
         };
     }
+    // Setelah pembaruan, karena versi yang baru mencatat dan melepasnya sendiri.
+    let signed = at.sign();
     let _ = std::fs::remove_file(&port_file);
     let db = dir.join("tilik.db");
     let fresh = !db.is_file();
     let store = match if at.moved() { store::Store::open_alone(&db) } else { store::Store::open(&db) } {
         Ok(s) => s,
         Err(e) => {
-            at.leave();
+            drop(signed);
             drop(held);
             return stuck(a, &at, e);
         }
@@ -277,7 +279,7 @@ fn start(a: Args) -> Res<()> {
     }
     let out = rt.block_on(server).map_err(|e| Fail::with("Tilik stopped unexpectedly.", e))?;
     let _ = std::fs::remove_file(&port_file);
-    app.place.leave();
+    drop(signed);
     drop(held);
     // Kueri yang masih berjalan di database lain tidak perlu ditunggu.
     rt.shutdown_background();

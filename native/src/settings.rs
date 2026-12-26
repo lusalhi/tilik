@@ -59,7 +59,7 @@ pub fn group(name: &'static str, rows: Vec<View>) -> View {
 fn line_with(name: &'static str, note: Option<Text>, side: impl IntoElement) -> View {
     // Di jendela sempit pilihannya turun ke bawah keterangannya. Nama saja tidak butuh tempat selebar itu.
     let least = if note.is_some() { 150.0 } else { 100.0 };
-    row().flex_wrap().justify_between().gap_x(p(22.0)).gap_y(p(10.0)).py(p(13.0)).child(view().flex_1().min_w(p(least)).child(say(name, 650, 14.0, 21.0)).when_some(note, |v, t| v.child(t))).child(view().flex_none().child(side))
+    row().flex_wrap().justify_between().gap_x(p(22.0)).gap_y(p(10.0)).py(p(13.0)).child(view().flex_1().min_w(p(least)).child(say(name, 650, 14.0, 21.0)).when_some(note, |v, t| v.child(t))).child(view().flex_none().max_w_full().child(side))
 }
 pub fn line_of(name: &'static str, note: impl IntoReactive<SharedString>, side: impl IntoElement) -> View {
     line_with(name, Some(say(note, 450, 13.0, 19.5).text_color(INK2)), side)
@@ -187,7 +187,7 @@ fn general(sh: Shell) -> View {
         .child(group("Numbers and dates", vec![
             view().child(sample).child(bare_line("Number format", seg("Number format", of(sh, "number_style"), named(&[("en", "1,234.5"), ("id", "1.234,5")]), put(sh, "number_style")))),
             line_of("Currency", "Shown before values in money columns.", boxed(line(cur, "", false).max_length(8u32)).w(p(92.0)).element_ref(&me)),
-            line_of("Time zone", "Decides what \"today\" means and how days are grouped.", view().w(p(262.0)).child(dynamic(move || select(sh, "Time zone", of(sh, "timezone"), zones(), put(sh, "timezone"))))),
+            line_of("Time zone", "Decides what \"today\" means and how days are grouped.", view().w(move || p((window().width.0 as f64 - 88.0).min(262.0))).child(dynamic(move || select(sh, "Time zone", of(sh, "timezone"), zones(), put(sh, "timezone"))))),
             bare_line("Weeks start on", seg("Weeks start on", of(sh, "week_start"), named(&[("monday", "Monday"), ("sunday", "Sunday")]), put(sh, "week_start"))),
         ]))
         // Jendela Tilik sendiri cukup ditutup.
@@ -289,7 +289,9 @@ fn moving(sh: Shell, plan: Plan) {
             });
             told.push(point("lock", "Anyone who can open this folder can also read your data and the database passwords saved in it.".into()));
         }
-        let mut keys = vec![button(Kind::Bare, "", "Cancel").on_press(move || sh.dialog.set(None))];
+        // Di layar paling sempit tiga tombol tidak muat. Membatalkannya tetap bisa dengan tanda silang di atas.
+        let room = !(open && copy) || window().width.0 >= 440.0;
+        let mut keys = Vec::from_iter(room.then(|| button(Kind::Bare, "", "Cancel").on_press(move || sh.dialog.set(None))));
         if open {
             keys.push(button(if copy { Kind::Soft } else { Kind::Main }, "", if copy { "Open that data" } else { "Open and restart" }).on_press(move || go(false)));
         }
