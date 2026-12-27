@@ -28,6 +28,8 @@ These are problems worth reporting:
 
 ## Known limits
 
+The [guide](docs/guide.md#privacy-and-security) explains how Tilik handles your data. These limits are known:
+
 - **Your own account is trusted.** Programs that run under your account, and administrators of the computer, can read the data folder. Database passwords are saved there as plain text.
 - **A shared data folder is open to everyone who can read it**, including the database passwords in it.
 - **A link to a dashboard is the only key to it.** Anyone on the network who has the link can open the dashboard and read the full results behind its cards, except columns that are hidden in a table. The connection is plain HTTP, so someone who can listen in on the network can see the link and the data.
