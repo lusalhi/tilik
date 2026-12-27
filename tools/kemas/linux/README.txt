@@ -6,12 +6,13 @@ Start
             applications menu and opens with one click.
 
 If Tilik opens in your browser instead of its own window
-  The window needs WebKitGTK. Many desktops already have it. If yours does
-  not, install it and open Tilik again:
-    Ubuntu, Debian, Mint : sudo apt install libwebkit2gtk-4.1-0
-    Fedora               : sudo dnf install webkit2gtk4.1
-    Arch                 : sudo pacman -S webkit2gtk-4.1
-  Everything also works in the browser.
+  The window needs GTK 4.14 or newer. Ubuntu 24.04, Mint 22, Debian 13 and
+  Fedora 40 are new enough, and so are later versions. Many desktops already
+  have it. If yours does not, install it and open Tilik again:
+    Ubuntu, Debian, Mint : sudo apt install libgtk-4-1
+    Fedora               : sudo dnf install gtk4
+    Arch                 : sudo pacman -S gtk4
+  On an older system Tilik keeps using your browser. Everything works there.
 
 Stop
   Close the window. In the browser: Settings > Quit Tilik.

@@ -25,6 +25,9 @@ mod formula;
 #[cfg_attr(target_arch = "wasm32", path = "frame_web.rs")]
 mod frame;
 mod graph;
+#[cfg(target_os = "linux")]
+#[path = "gtk.rs"]
+mod late;
 mod grid;
 mod guest;
 mod home;

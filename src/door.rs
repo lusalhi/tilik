@@ -23,10 +23,6 @@ impl Door {
     pub fn new() -> Res<Door> {
         Ok(Door { key: random()?, port: AtomicU16::new(0), tickets: Mutex::default() })
     }
-    #[cfg(test)]
-    pub fn at(port: u16) -> Door {
-        Door { port: port.into(), ..Door::new().unwrap() }
-    }
     /// Portnya sudah didapat. Catat kuncinya sebelum portnya ditulis, karena yang menunggu port itu langsung membutuhkannya.
     pub fn open(&self, port: u16, home: &Path) -> Res<()> {
         self.port.store(port, Ordering::Relaxed);
@@ -43,7 +39,6 @@ impl Door {
     pub fn port(&self) -> u16 {
         self.port.load(Ordering::Relaxed)
     }
-    #[cfg_attr(web_window, allow(dead_code))]
     pub fn key(&self) -> &str {
         &self.key
     }
@@ -125,8 +120,8 @@ mod tests {
     #[test]
     fn a_ticket_opens_the_door_once() {
         let d = Door::new().unwrap();
-        let (a, b) = (d.link("/").unwrap(), d.link("/dashboard/1?window=1").unwrap());
-        assert!(a.starts_with("http://localhost:0/?ticket=") && b.contains("/dashboard/1?window=1&ticket="), "{a} {b}");
+        let (a, b) = (d.link("/").unwrap(), d.link("/dashboard/1?tab=2").unwrap());
+        assert!(a.starts_with("http://localhost:0/?ticket=") && b.contains("/dashboard/1?tab=2&ticket="), "{a} {b}");
         let ticket = a.split_once("ticket=").unwrap().1;
         assert!(d.enter("").is_none() && !d.fits("") && !d.fits(ticket) && !d.fits(&"0".repeat(64)));
         let key = d.enter(ticket).unwrap().to_string();

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{LazyLock, Mutex};
 
-/// Tingkat perbesaran, sama dengan di jendela web.
+/// Tingkat perbesaran.
 const ZOOMS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 /// Besar isi yang sekarang, dan berkas tempat mengingatnya.
 static NOW: Mutex<(f32, Option<PathBuf>)> = Mutex::new((1.0, None));
@@ -353,7 +353,6 @@ mod mac {
 
 #[cfg(target_os = "linux")]
 pub use lin::*;
-/// Di Linux jendela ini hanya dibuka saat mengembangkannya.
 #[cfg(target_os = "linux")]
 mod lin {
     use super::*;
@@ -375,8 +374,29 @@ mod lin {
         with(move |view, _| view.set_ui_scale(to));
     }
     pub(super) fn open(options: AppOptions) -> Result<Rc<AppView>, String> {
-        gtk::init().map_err(|e| e.to_string())?;
+        crate::late::load()?;
+        // Dengan penggerak NVIDIA, penggambar Vulkan milik GTK jauh lebih berat daripada yang ini.
+        if std::env::var_os("GSK_RENDERER").is_none() && Path::new("/proc/driver/nvidia/version").exists() {
+            // SAFETY: dipanggil sebelum GTK dinyalakan. Utas lain tidak membaca variabel ini.
+            unsafe { std::env::set_var("GSK_RENDERER", "ngl") };
+        }
+        // Harus sama dengan nama di tools/kemas/linux/install.sh, supaya jendelanya dikenali sebagai Tilik di menu dan di bilah tugas.
+        glib::set_prgname(Some("tilik"));
+        glib::set_application_name("Tilik");
+        gtk::init().map_err(|_| "there is no display")?;
+        icon(options.data_dir.as_deref());
         Ok(AppView::new(options))
+    }
+    /// Ikon jendelanya, juga kalau Tilik belum dipasang ke menu. GTK hanya mau mencarinya di sebuah folder.
+    fn icon(dir: Option<&Path>) {
+        if let (Some(dir), Some(screen)) = (dir, gtk::gdk::Display::default()) {
+            let all = dir.join("icons");
+            let at = all.join("hicolor/128x128/apps");
+            if std::fs::create_dir_all(&at).is_ok() && std::fs::write(at.join("tilik.png"), include_bytes!("../../assets/tilik-window.png")).is_ok() {
+                gtk::IconTheme::for_display(&screen).add_search_path(all);
+            }
+        }
+        gtk::Window::set_default_icon_name("tilik");
     }
     pub(super) fn stay(make: impl FnOnce() -> Result<Rc<AppView>, String>) -> Result<(), String> {
         let (view, end) = (make()?, glib::MainLoop::new(None, false));

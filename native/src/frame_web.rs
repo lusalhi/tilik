@@ -1,4 +1,4 @@
-//! Tilik sebagai halaman web: di tab browser, atau di jendela macOS dan Linux yang isinya digambar mesin web.
+//! Tilik sebagai halaman web: di tab browser.
 //! Yang hanya bisa dilakukan halamannya dikerjakan page/start.js lewat pesan pendek.
 use crate::app::Shell;
 use crate::look::{INK2, PAGE};
@@ -9,21 +9,21 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::time::Duration;
 
-thread_local! { static AT: Cell<(bool, bool, bool)> = const { Cell::new((false, false, false)) }; }
-/// framed: di jendelanya sendiri. apple: papan ketiknya buatan Apple. guest: lihat `guest`.
-pub fn start(framed: bool, apple: bool, guest: bool) {
-    AT.set((framed, apple, guest));
+thread_local! { static AT: Cell<(bool, bool)> = const { Cell::new((false, false)) }; }
+/// apple: papan ketiknya buatan Apple. guest: lihat `guest`.
+pub fn start(apple: bool, guest: bool) {
+    AT.set((apple, guest));
 }
 /// Yang dibuka tautan sebuah dashboard dari komputer lain, bukan Tilik sendiri.
 pub fn guest() -> bool {
-    AT.get().2
+    AT.get().1
 }
 pub fn apple() -> bool {
-    AT.get().1
+    AT.get().0
 }
 /// Tilik tampil di jendelanya sendiri, bukan di tab browser.
 pub fn framed() -> bool {
-    AT.get().0
+    false
 }
 /// Riwayatnya dipegang browser, supaya tombol kembali di sana ikut bekerja.
 pub const OWN: bool = false;
@@ -136,21 +136,15 @@ pub fn veil(sh: Shell) -> AnyElement {
     })
 }
 
-fn tell(body: Value) {
-    spawn(async move { _ = crate::data::post::<Value>("/api/window", body).await });
-}
-pub fn zoom(by: i32) {
-    tell(json!({ "do": "zoom", "step": match by { 0 => "reset", 1 => "in", _ => "out" } }));
-}
-pub fn close() {
-    tell(json!({ "do": "close" }));
-}
+/// Besar halaman dan tabnya diurus browser.
+pub fn zoom(_: i32) {}
+pub fn close() {}
 /// Penuhi layar, atau kembali seperti semula.
 pub fn fill(on: bool) {
-    if framed() { tell(json!({ "do": "full", "on": on })) } else { host_post("full", json!(on)) }
+    host_post("full", json!(on));
 }
 
-/// Sambungkan alamat, riwayat, dan tombol tutup ke halamannya.
+/// Sambungkan alamat dan riwayat ke halamannya.
 pub fn obey(sh: Shell, _: WindowRef) {
     let known = signal(false);
     effect(move || if known.get() {
@@ -170,13 +164,5 @@ pub fn obey(sh: Shell, _: WindowRef) {
         }
         sh.arrive(id, &path);
         known.set(true);
-    });
-    on_host_event("closing", move |_| {
-        if untracked(|| sh.unsaved()) {
-            tell(json!({ "do": "hold" }));
-            sh.leave(|_| close());
-        } else {
-            close();
-        }
     });
 }

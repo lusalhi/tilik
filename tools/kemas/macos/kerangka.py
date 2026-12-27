@@ -10,7 +10,7 @@ jadi macOS mencarinya sendiri di semua pustaka yang dimuat.
 import os, re, sys
 
 SINI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kerangka")
-KERANGKA = ["AppKit", "ApplicationServices", "Carbon", "CoreFoundation", "CoreGraphics", "CoreText", "CoreVideo", "Foundation", "IOKit", "IOSurface", "ImageIO", "Network", "QuartzCore", "SystemConfiguration", "WebKit"]
+KERANGKA = ["AppKit", "ApplicationServices", "Carbon", "CoreFoundation", "CoreGraphics", "CoreText", "CoreVideo", "Foundation", "IOKit", "IOSurface", "ImageIO", "Network", "QuartzCore", "SystemConfiguration"]
 OBJC = r"_(objc_|class_|object_|sel_|protocol_|method_|ivar_|imp_|OBJC_EHTYPE_id$|__objc_personality_v0$)"
 # CGImageSource dan CGImageDestination ada di ImageIO, walaupun awalannya sama dengan CoreGraphics.
 ATURAN = [(r"_k?CGImage(Source|Destination|Propert)", "ImageIO"), (r"_k?CF[A-Z]", "CoreFoundation"), (r"_k?CG[A-Z]", "CoreGraphics"), (r"_k?CV[A-Z]", "CoreVideo"), (r"_k?SC[A-Z]", "SystemConfiguration"), (OBJC, "objc")]

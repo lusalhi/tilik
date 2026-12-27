@@ -18,14 +18,14 @@ bash tools/kemas/halaman.sh
 cargo run --release
 ```
 
-`halaman.sh` builds the interface for browsers and for the Linux window. On Windows, run it from Git Bash.
+`halaman.sh` builds the interface for browsers. On Windows, run it from Git Bash.
 
 ## Work on the interface
 
 The interface is in `native/`, and the same code runs everywhere. While you work on it:
 
-- **In the browser, or in the Linux window:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
-- **As the Windows and macOS window, from Linux:** add `--features nsh`. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
+- **In the browser:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
+- **In the window:** run Tilik again. On Linux the window needs GTK 4.14 or newer, for example `libgtk-4-1` on Ubuntu 24.04. Building it needs no GTK. If the linker reports an undefined GTK function, run `python3 tools/kemas/gtk.py`.
 
 ## Run the tests
 

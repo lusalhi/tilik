@@ -5,7 +5,7 @@ Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan [--sali
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
 Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto atau --papan.
---foto memeriksa isinya dari gambar layarnya. Hanya di Windows dan macOS.
+--foto memeriksa isinya dari gambar layarnya. Di Linux butuh ImageMagick dan layar X11, misalnya lewat xvfb-run.
 Layarnya dipotret sebelum Tilik ditutup, termasuk kalau ujinya gagal. Memori yang dipakai jendelanya ikut dicatat.
 --papan membuka dashboard contoh, bukan halaman depan, dan memastikan jendelanya benar-benar membaca dashboard itu.
 --salin menekan "Copy as image" di dashboard itu, memeriksa isi papan klipnya, lalu memperbesar tampilannya dengan Ctrl +.
@@ -66,6 +66,9 @@ def potret(foto):
         if not foto.is_file():
             return "layarnya tidak bisa dipotret"
         return print(f"layarnya dipotret ke {foto.name}")
+    if sys.platform == "linux":
+        h = subprocess.run(["import", "-window", "root", f"png24:{foto}"], capture_output=True, text=True, timeout=60)
+        return print(f"layarnya dipotret ke {foto.name}") if foto.is_file() else f"layarnya tidak bisa dipotret: {h.stderr.strip()}"
     pesan = powershell("Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $l = [Windows.Forms.SystemInformation]::VirtualScreen;"
                        "$g = New-Object Drawing.Bitmap $l.Width, $l.Height; [Drawing.Graphics]::FromImage($g).CopyFromScreen($l.Location, [Drawing.Point]::Empty, $l.Size); $g.Save($env:FOTO)",
                        FOTO=str(foto))
@@ -294,8 +297,6 @@ def main():
     windows = sys.platform == "win32"
     if (a.foto or a.papan) and not a.jendela:
         p.error("--foto dan --papan butuh --jendela")
-    if a.foto and sys.platform == "linux":
-        p.error("--foto belum bisa di Linux")
     if a.salin and not a.papan:
         p.error("--salin butuh --papan")
     # Di Windows, berkasnya kadang masih dipegang sebentar setelah Tilik ditutup.

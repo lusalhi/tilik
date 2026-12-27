@@ -34,6 +34,6 @@ Categories=Office;Database;
 ENTRY
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" >/dev/null 2>&1 || true
 echo "Done. Look for \"Tilik\" in your applications menu."
-if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libwebkit2gtk-4\.[01]\.so'; then
-  echo "WebKitGTK was not found, so Tilik will open in your browser. README.txt explains how to get its own window."
+if ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libgtk-4\.so\.1'; then
+  echo "GTK 4 was not found, so Tilik will open in your browser. README.txt explains how to get its own window."
 fi

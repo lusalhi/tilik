@@ -1,15 +1,12 @@
-// Menyalakan Tilik di halaman ini, dan mengurus yang hanya bisa dilakukan halamannya: alamat, riwayat, dan tombol tutup.
+// Menyalakan Tilik di halaman ini, dan mengurus yang hanya bisa dilakukan halamannya: alamat dan riwayat.
 // Gambarnya dikerjakan nsh.js, isinya tilik.wasm. Pasangannya di Rust: frame_web.rs.
 const q = new URLSearchParams(location.search), ticket = q.get("ticket");
-if (q.has("window")) sessionStorage.setItem("window", "1");
-if (q.has("window") || ticket) {
-  q.delete("window");
+if (ticket) {
   q.delete("ticket");
   history.replaceState(history.state, "", location.pathname + (q.size ? "?" + q : "") + location.hash);
 }
 /** Kunci dari tautan sebuah dashboard, kalau halaman ini dibuka dari komputer lain. Isinya hanya dashboard itu. */
 const link = location.pathname.startsWith("/s/") ? location.pathname.split("/")[2] : null, guest = link !== null;
-const framed = !guest && sessionStorage.getItem("window") === "1";
 
 /** Mesinnya hanya menjawab yang memegang kuncinya. Kuncinya baru setiap kali Tilik menyala, dan didapat dengan karcis di alamat yang dibuka Tilik. */
 const ask = (path, key, body) => fetch(path, { method: body ? "POST" : "GET", headers: { "X-Tilik": key || "-", "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -97,20 +94,6 @@ addEventListener("popstate", () => {
 });
 addEventListener("beforeunload", (e) => { save(); if (busy) e.preventDefault(); });
 
-if (framed) {
-  // Dipanggil jendela saat tombol tutup ditekan.
-  globalThis.tilikClosing = () => player.hostEvent("closing", null);
-  addEventListener("keydown", (e) => {
-    if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "r" && !e.shiftKey) || e.key === "F5") { e.preventDefault(); location.reload(); }
-    // Di luar kotak isian, tombol hapus di sebagian mesin web berarti mundur satu halaman.
-    else if (e.key === "Backspace" && !e.target.closest?.("input, textarea, [contenteditable]")) e.preventDefault();
-  });
-  // Tombol mundur dan maju di tetikus.
-  addEventListener("mouseup", (e) => { if (e.button === 3 || e.button === 4) { e.preventDefault(); history.go(e.button === 3 ? -1 : 1); } });
-  // Menu klik kanan bawaan mesin web hanya berguna untuk teks.
-  addEventListener("contextmenu", (e) => { if (!e.target.closest?.("input, textarea, [contenteditable]") && !String(getSelection())) e.preventDefault(); });
-}
-
 /** Ganti isi halaman dengan sebuah pesan. */
 const instead = (id) => {
   const box = document.getElementById(id);
@@ -134,15 +117,11 @@ else try {
   player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call() {}, post: (name, args) => does[name]?.(args) } });
   give(key);
   spell(player.wasm.tilik_from, location.origin);
-  player.wasm.tilik_start(framed, /Mac|iPhone|iPad/.test(navigator.platform), guest);
+  player.wasm.tilik_start(/Mac|iPhone|iPad/.test(navigator.platform), guest);
   player.runRust();
   restore();
   arrive();
 } catch (e) {
   console.error(e);
-  if (!player) {
-    const out = instead("old").querySelector("button");
-    out.hidden = !framed;
-    out.onclick = () => ask("/api/window", key, { do: "browser" });
-  }
+  if (!player) instead("old");
 }
