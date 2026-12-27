@@ -26,6 +26,9 @@ pub enum Cmd {
     /// Halaman sudah tergambar, jadi jendelanya boleh muncul.
     #[cfg_attr(not(web_window), allow(dead_code))]
     Show,
+    /// Minta ditutup, sama seperti menekan tombol tutup.
+    #[cfg_attr(not(web_window), allow(dead_code))]
+    Ask,
     Exit,
 }
 
