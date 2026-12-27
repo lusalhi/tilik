@@ -176,7 +176,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: Windows
-          path: dist/*-Windows-Setup.exe
+          path: dist/*-Windows.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -210,7 +210,7 @@ jobs:
           path: newer
 
       - name: Install it
-        run: python3 tools/test/install.py Tilik-*-Windows-Setup.exe --foto pasang.png
+        run: python3 tools/test/install.py Tilik-*-Windows.zip --foto pasang.png
 
       - name: Start Tilik and use it
         run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
@@ -229,7 +229,7 @@ jobs:
 
       - name: Remove it
         if: ${{ !cancelled() }}
-        run: python3 tools/test/install.py Tilik-*-Windows-Setup.exe --hapus --foto hapus.png
+        run: python3 tools/test/install.py Tilik-*-Windows.zip --hapus --foto hapus.png
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}

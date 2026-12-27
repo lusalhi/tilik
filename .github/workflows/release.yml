@@ -145,7 +145,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: Windows, on: windows-latest, open: "python3 tools/test/install.py Tilik-*-Windows-Setup.exe", exe: "$LOCALAPPDATA/Programs/Tilik/Tilik.exe", newer: newer }
+          - { name: Windows, on: windows-latest, open: "python3 tools/test/install.py Tilik-*-Windows.zip", exe: "$LOCALAPPDATA/Programs/Tilik/Tilik.exe", newer: newer }
           - { name: Linux, on: ubuntu-latest, open: "mkdir paket && tar xzf *-Linux.tar.gz -C paket", exe: paket/Tilik/tilik }
     defaults:
       run:
@@ -185,7 +185,7 @@ jobs:
 
       - name: Remove it
         if: matrix.name == 'Windows'
-        run: python3 tools/test/install.py Tilik-*-Windows-Setup.exe --hapus
+        run: python3 tools/test/install.py Tilik-*-Windows.zip --hapus
 
   # Mesin macOS di GitHub sering tidak tersedia, jadi penerbitan tidak menunggu pekerjaan ini. Hasilnya tetap perlu dilihat:
   # paketnya dirangkai tanpa berkas Apple, dan pustaka yang kurang baru ketahuan saat dinyalakan di Mac.

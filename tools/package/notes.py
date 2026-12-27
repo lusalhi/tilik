@@ -7,7 +7,7 @@ Pakai: notes.py --version   cetak versinya, dan gagal kalau CHANGES.md belum pun
 import hashlib, os, re, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-SISTEM = [("Windows 10 or 11, 64-bit", "Windows-Setup.exe"), ("Windows, the same installer in a zip file", "Windows.zip"), ("macOS 14 or newer, Apple silicon and Intel", "Mac.zip"), ("Linux, 64-bit x86", "Linux.tar.gz")]
+SISTEM = [("Windows 10 or 11, 64-bit", "Windows.zip"), ("macOS 14 or newer, Apple silicon and Intel", "Mac.zip"), ("Linux, 64-bit x86", "Linux.tar.gz")]
 UNDUH = "https://github.com/lusalhi/tilik/releases/download"
 
 
@@ -40,7 +40,7 @@ def main():
 | --- | --- |
 {chr(10).join(f"| {s} | [{n}]({UNDUH}/v{versi}/{n}) |" for s, n in paket)}
 
-The programs are not signed by Microsoft or Apple, so Windows and macOS show a warning the first time. On Windows, choose **More info**, then **Run anyway**. On macOS, try to open Tilik once and close the warning. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+The programs are not signed by Microsoft or Apple, so Windows and macOS show a warning the first time. On Windows, extract the zip file and start the installer inside. When the warning appears, choose **More info**, then **Run anyway**. On macOS, try to open Tilik once and close the warning. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 Database passwords are saved in the data folder without encryption.
 

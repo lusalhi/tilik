@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Coba installer Tilik di Windows: pasang, buka, pasang ulang, lalu hapus.
 
-Pakai: install.py <installer> [--foto <berkas png>]   pasang lewat jendelanya, dan biarkan terpasang untuk uji berikutnya
-       install.py <installer> --hapus [--foto <png>]  hapus lagi, dulu tanpa datanya, lalu bersama datanya
+Pakai: install.py <paket zip> [--foto <berkas png>]   pasang lewat jendelanya, dan biarkan terpasang untuk uji berikutnya
+       install.py <paket zip> --hapus [--foto <png>]  hapus lagi, dulu tanpa datanya, lalu bersama datanya
 
 Yang dipakai folder dan daftar aplikasi yang sebenarnya, jadi hanya boleh dijalankan di mesin uji.
 """
-import argparse, json, os, subprocess, sys, tempfile, time
+import argparse, json, os, subprocess, sys, tempfile, time, zipfile
 from pathlib import Path
 
 from start import keadaan, minta, potret, powershell
@@ -158,13 +158,15 @@ def hapus(installer, foto, lokal, rumah, data, pintasan):
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__)
-    p.add_argument("installer")
+    p.add_argument("paket")
     p.add_argument("--hapus", action="store_true")
     p.add_argument("--foto", type=Path)
     a = p.parse_args()
     if sys.platform != "win32" or not os.environ.get("CI"):
         p.error("hanya untuk mesin uji Windows, karena Tilik yang sudah terpasang dan datanya ikut terhapus")
-    installer = Path(a.installer).resolve()
+    with zipfile.ZipFile(a.paket) as z:
+        [nama] = z.namelist()
+        installer = Path(z.extract(nama, tempfile.mkdtemp(prefix="tilik-pasang-"))).resolve()
     versi = installer.name.removeprefix("Tilik-").removesuffix("-Windows-Setup.exe")
     lokal = Path(os.environ["LOCALAPPDATA"])
     rumah, data = lokal / "Programs/Tilik", lokal / "Tilik/data"

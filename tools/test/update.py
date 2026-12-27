@@ -5,7 +5,7 @@ Pakai: update.py <berkas tilik> [<folder>]
        update.py --siapkan <berkas tilik> <folder>
 
 Versi barunya dibuat dari berkas yang sama dengan mengganti nomornya, jadi tidak perlu dikompilasi dua kali.
-Untuk Windows, paketnya sebuah installer. Itu dibuat lebih dulu di Linux dengan --siapkan, lalu foldernya disebut saat menguji.
+Untuk Windows, paketnya zip berisi installer. Itu dibuat lebih dulu di Linux dengan --siapkan, lalu foldernya disebut saat menguji.
 Dicoba tiga kali: lewat tombol restart, dengan menutup lalu membuka lagi, dan dengan versi yang rusak.
 Yang rusak menghapus pengaturan lalu berhenti saat membuka datanya, setelah lolos pemeriksaan pertamanya.
 """
@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
-UJUNG = "-Windows-Setup.exe" if WINDOWS else "-Linux.tar.gz"
+UJUNG = "-Windows.zip" if WINDOWS else "-Linux.tar.gz"
 BATAS = 90  # detik
 RUSAK = {b"UPDATE source SET status = 'new' WHERE status = 'syncing'": b"DELETE FROM setting", b"INSERT INTO setting(key, value) SELECT 'last_card'": b"INSERT INTO gone_01(key, value) SELECT 'last_card'"}
 
@@ -62,7 +62,7 @@ def siapkan(berkas, folder):
     with tempfile.TemporaryDirectory(prefix="tilik-siapkan-") as t:
         program = Path(t) / "Tilik.exe"
         program.write_bytes(ganti(Path(berkas).read_bytes(), pack.VERSI.encode(), baru.encode()))
-        pack.pemasang(program, baru, folder / f"Tilik-{baru}-Windows-Setup.exe", cepat=True)
+        pack.pemasang(program, baru, folder, cepat=True)
 
 
 # Di luar jangkauan yang dibagikan sistem ke sambungan lain, supaya tidak direbut selagi Tilik dinyalakan ulang.

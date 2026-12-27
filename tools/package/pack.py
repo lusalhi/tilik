@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bungkus hasil kompilasi jadi berkas siap unduh di folder dist/: installer untuk Windows (juga di dalam zip), arsip untuk Linux dan macOS.
+"""Bungkus hasil kompilasi jadi berkas siap unduh di folder dist/: installer di dalam zip untuk Windows, arsip untuk Linux dan macOS.
 
 Pakai: pack.py [--windows tilik.exe] [--linux tilik] [--macos Tilik.app]
 
@@ -33,10 +33,14 @@ def bungkus_zip(folder, hasil):
                     z.writestr(i, f.read())
 
 
-def pemasang(program, versi, hasil, cepat=False):
-    """Installer Windows. cepat: tidak dipadatkan, untuk tes."""
-    nilai = {"VERSI": versi, "PROGRAM": os.path.abspath(program), "HASIL": os.path.abspath(hasil), "AKAR": ROOT, "SINI": os.path.join(SINI, "windows"), **({"CEPAT": "1"} if cepat else {})}
-    subprocess.run(["makensis", "-V2", "-WX", "-INPUTCHARSET", "UTF8", *(f"-D{k}={v}" for k, v in nilai.items()), os.path.join(SINI, "windows/setup.nsi")], check=True)
+def pemasang(program, versi, folder, cepat=False):
+    """Paket Windows: zip berisi installernya. Banyak browser, antivirus, dan jaringan menahan unduhan .exe. cepat: tidak dipadatkan, untuk tes."""
+    with tempfile.TemporaryDirectory() as t:
+        hasil = os.path.join(t, f"Tilik-{versi}-Windows-Setup.exe")
+        nilai = {"VERSI": versi, "PROGRAM": os.path.abspath(program), "HASIL": hasil, "AKAR": ROOT, "SINI": os.path.join(SINI, "windows"), **({"CEPAT": "1"} if cepat else {})}
+        subprocess.run(["makensis", "-V2", "-WX", "-INPUTCHARSET", "UTF8", *(f"-D{k}={v}" for k, v in nilai.items()), os.path.join(SINI, "windows/setup.nsi")], check=True)
+        with zipfile.ZipFile(os.path.join(folder, f"Tilik-{versi}-Windows.zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=1 if cepat else 9) as z:
+            z.write(hasil, os.path.basename(hasil))
 
 
 def main():
@@ -55,11 +59,7 @@ def main():
                 salin(x, os.path.join(f, os.path.basename(x) + (".txt" if "." not in os.path.basename(x) else "")), 0o644)
             return f
         if a.windows:
-            hasil = os.path.join(DIST, f"Tilik-{VERSI}-Windows-Setup.exe")
-            pemasang(a.windows, VERSI, hasil)
-            # Untuk yang tidak bisa mengunduh berkas .exe. Installernya tetap diterbitkan, karena itu yang dicari pembaruan otomatis.
-            with zipfile.ZipFile(os.path.join(DIST, f"Tilik-{VERSI}-Windows.zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-                z.write(hasil, os.path.basename(hasil))
+            pemasang(a.windows, VERSI, DIST)
         if a.macos:
             f = siap("macos")
             shutil.copytree(a.macos, os.path.join(f, "Tilik.app"))
