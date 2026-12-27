@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bungkus hasil kompilasi jadi berkas siap unduh di folder dist/: installer untuk Windows, arsip untuk Linux dan macOS.
+"""Bungkus hasil kompilasi jadi berkas siap unduh di folder dist/: installer untuk Windows (juga di dalam zip), arsip untuk Linux dan macOS.
 
 Pakai: kemas.py [--windows tilik.exe] [--linux tilik] [--macos Tilik.app]
 
@@ -55,7 +55,11 @@ def main():
                 salin(x, os.path.join(f, os.path.basename(x) + (".txt" if "." not in os.path.basename(x) else "")), 0o644)
             return f
         if a.windows:
-            pemasang(a.windows, VERSI, os.path.join(DIST, f"Tilik-{VERSI}-Windows-Setup.exe"))
+            hasil = os.path.join(DIST, f"Tilik-{VERSI}-Windows-Setup.exe")
+            pemasang(a.windows, VERSI, hasil)
+            # Untuk yang tidak bisa mengunduh berkas .exe. Installernya tetap diterbitkan, karena itu yang dicari pembaruan otomatis.
+            with zipfile.ZipFile(os.path.join(DIST, f"Tilik-{VERSI}-Windows.zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+                z.write(hasil, os.path.basename(hasil))
         if a.macos:
             f = siap("macos")
             shutil.copytree(a.macos, os.path.join(f, "Tilik.app"))

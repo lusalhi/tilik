@@ -46,6 +46,7 @@ Download the file for your system from the [Releases page](https://github.com/lu
 | System | File ending in | Start it |
 | --- | --- | --- |
 | Windows 10 or 11, 64-bit | `Windows-Setup.exe` | Double-click it, then find Tilik in the Start menu |
+| Windows, if the `.exe` file does not download | `Windows.zip` | Extract it, then double-click the installer inside |
 | macOS 14 or newer, Apple silicon or Intel | `Mac.zip` | Move `Tilik.app` to Applications, then open it |
 | Linux, 64-bit x86 | `Linux.tar.gz` | Run `./tilik`, or `./install.sh` to add it to your applications menu |
 
