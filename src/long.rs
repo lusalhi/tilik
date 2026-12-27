@@ -55,10 +55,31 @@ struct Text<'a> {
     end: usize,
     last: bool,
     done: bool,
+    /// Huruf yang sudah dibaca, tapi belum muat di ruang yang diberikan.
+    kept: Vec<u8>,
     meter: &'a Meter,
 }
 impl Read for Text<'_> {
+    /// Ruangnya bisa lebih sempit dari satu huruf, dan pengubah hurufnya tidak akan pernah maju di ruang sesempit itu.
+    /// Jadi hurufnya ditampung dulu, lalu diserahkan sedikit demi sedikit.
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        const NARROW: usize = 16;
+        if self.kept.is_empty() && out.len() >= NARROW {
+            return self.fill(out);
+        }
+        if self.kept.is_empty() {
+            let mut few = [0; NARROW];
+            let n = self.fill(&mut few)?;
+            self.kept.extend_from_slice(&few[..n]);
+        }
+        let n = out.len().min(self.kept.len());
+        out[..n].copy_from_slice(&self.kept[..n]);
+        self.kept.drain(..n);
+        Ok(n)
+    }
+}
+impl Text<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> io::Result<usize> {
         while !self.done {
             if self.at == self.end && !self.last {
                 self.end = self.file.read(&mut self.raw)?;
@@ -96,7 +117,7 @@ fn cannot(e: impl std::fmt::Display) -> Fail {
 
 fn text<'a>(path: &Path, code: &'static Encoding, foreign: Option<&'a AtomicBool>, meter: &'a Meter) -> Res<Text<'a>> {
     let file = std::fs::File::open(path).map_err(import::cannot_open)?;
-    Ok(Text { file, code: code.new_decoder_with_bom_removal(), foreign, raw: vec![0; 256 << 10], at: 0, end: 0, last: false, done: false, meter })
+    Ok(Text { file, code: code.new_decoder_with_bom_removal(), foreign, raw: vec![0; 256 << 10], at: 0, end: 0, last: false, done: false, kept: vec![], meter })
 }
 
 fn way(path: &Path) -> Res<Way> {
@@ -311,6 +332,42 @@ mod tests {
         std::fs::write(&p, bytes).unwrap();
         let l = Look::new(&Found::at(&p).unwrap(), &AtomicBool::new(false), &Meter::default());
         (p, l)
+    }
+
+    /// Ruang bacanya boleh sesempit apa pun, dan batasnya boleh jatuh di tengah huruf.
+    #[test]
+    fn a_letter_that_does_not_fit_waits_for_more_room() {
+        let s = "a;é;’;😀;b\r\n".repeat(30);
+        let wide = |le: bool| [0xFEFFu16].into_iter().chain(s.encode_utf16()).flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() }).collect::<Vec<u8>>();
+        let old = "a;é;’;b\r\n".repeat(30);
+        let p = std::env::temp_dir().join(format!("tilik-long-narrow-{}.csv", std::process::id()));
+        for (code, bytes, want) in [
+            (UTF_8, s.clone().into_bytes(), &s),
+            (encoding_rs::UTF_16LE, wide(true), &s),
+            (encoding_rs::UTF_16BE, wide(false), &s),
+            (WINDOWS_1252, WINDOWS_1252.encode(&old).0.into_owned(), &old),
+        ] {
+            std::fs::write(&p, bytes).unwrap();
+            for room in (1..=20).chain([4096]) {
+                let (meter, mut got, mut out) = (Meter::default(), vec![], vec![0; room]);
+                let mut t = text(&p, code, None, &meter).unwrap();
+                loop {
+                    let n = t.read(&mut out).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&out[..n]);
+                }
+                assert!(got == want.as_bytes(), "{} {room}", code.name());
+            }
+            // Yang mencari pemisahnya berhenti di 1 MiB, di huruf mana pun itu.
+            for cut in 0..want.len().min(40) {
+                let (meter, mut got) = (Meter::default(), vec![]);
+                text(&p, code, None, &meter).unwrap().take(cut as u64).read_to_end(&mut got).unwrap();
+                assert!(got == want.as_bytes()[..cut], "{} {cut}", code.name());
+            }
+        }
+        std::fs::remove_file(p).unwrap();
     }
 
     /// Dibaca bertahap atau sekaligus, penilaian kolomnya harus sama persis.

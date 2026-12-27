@@ -494,9 +494,12 @@ mod tests {
     async fn ask(port: u16, line: &str, token: &str, body: Value) -> (u16, Value) {
         let Ok(mut s) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await else { return (0, Value::Null) };
         let body = if body.is_null() { String::new() } else { body.to_string() };
-        s.write_all(format!("{line} HTTP/1.1\r\nHost: 192.168.1.5:{port}\r\nX-Tilik: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        // Pintu yang sedang ditutup bisa memutus sambungannya tanpa menjawab, dan itu sama dengan tidak ada yang menjawab.
+        let sent = s.write_all(format!("{line} HTTP/1.1\r\nHost: 192.168.1.5:{port}\r\nX-Tilik: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
         let mut got = String::new();
-        s.read_to_string(&mut got).await.unwrap();
+        if sent.is_err() || s.read_to_string(&mut got).await.is_err() || got.is_empty() {
+            return (0, Value::Null);
+        }
         let (head, body) = got.split_once("\r\n\r\n").unwrap();
         assert!(head.to_lowercase().contains("content-security-policy") && head.to_lowercase().contains("connection: close"), "{head}");
         (head.split(' ').nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap_or_default())

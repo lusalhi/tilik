@@ -91,7 +91,12 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Build the tests
+        run: cargo test --locked --no-run
+
+      # Semua tesnya selesai dalam beberapa menit. Yang macet harus ketahuan sebelum menghabiskan batas waktu pekerjaannya.
       - name: Run the tests
+        timeout-minutes: 15
         run: cargo test --locked
 
       # Antarmuka di jendela Windows.

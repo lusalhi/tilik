@@ -34,13 +34,14 @@ mod window;
 
 use crate::place::Place;
 use crate::types::{Fail, Res};
+use axum::serve::ListenerExt;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
-use std::net::Ipv6Addr;
+use std::net::{Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpSocket};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 const PORT: u16 = 7373;
 
@@ -123,14 +124,48 @@ fn show(url: &str) {
 
 /// Port ini di 127.0.0.1, dan pemegang port yang sama di ::1. Untuk "localhost" browser mencoba ::1 lebih dulu, jadi kalau dibiarkan
 /// kosong, akun lain bisa menunggu di sana dan mengambil kunci dari browser. Yang di ::1 hanya dipegang, supaya browser ditolak dan pindah ke 127.0.0.1.
-type Doorway = (TcpListener, Option<TcpSocket>);
+/// macOS tidak menolak sambungan ke port yang hanya dipegang, melainkan membiarkannya menunggu. Jadi di sana ::1 ikut dilayani.
+/// Di Linux tidak boleh, karena `Door::stranger` hanya mengenali pemilik sambungan IPv4.
+type Doorway = (TcpListener, Option<Six>);
+enum Six {
+    Held(#[allow(dead_code)] TcpSocket),
+    Open(TcpListener),
+}
 async fn bind(port: u16) -> std::io::Result<Doorway> {
     let l = TcpListener::bind(("127.0.0.1", port)).await?;
     let port = l.local_addr()?.port();
-    match TcpSocket::new_v6().and_then(|s| s.bind((Ipv6Addr::LOCALHOST, port).into()).map(|()| s)) {
+    match six(port, cfg!(target_os = "macos")) {
         Err(e) if matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => Err(e),
         // Komputer tanpa IPv6, jadi tidak ada yang bisa menunggu di sana.
         held => Ok((l, held.ok())),
+    }
+}
+fn six(port: u16, open: bool) -> std::io::Result<Six> {
+    let s = TcpSocket::new_v6()?;
+    if open {
+        // Supaya portnya bisa dipakai lagi setelah dinyalakan ulang, sama seperti yang di 127.0.0.1.
+        s.set_reuseaddr(true)?;
+    }
+    s.bind((Ipv6Addr::LOCALHOST, port).into())?;
+    Ok(if open { Six::Open(s.listen(1024)?) } else { Six::Held(s) })
+}
+/// Kedua pintunya sekaligus.
+struct Both(TcpListener, Option<Six>);
+impl axum::serve::Listener for Both {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        use axum::serve::Listener;
+        match &mut self.1 {
+            Some(Six::Open(six)) => tokio::select! {
+                x = Listener::accept(&mut self.0) => x,
+                x = Listener::accept(six) => x,
+            },
+            _ => Listener::accept(&mut self.0).await,
+        }
+    }
+    fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.0.local_addr()
     }
 }
 async fn listen(want: Option<u16>, before: Option<u16>) -> Res<Doorway> {
@@ -262,7 +297,7 @@ fn start(a: Args) -> Res<()> {
     let app = Arc::new(app::App::over(store, last::Last::new(dir.join("results.db")), at, door::Door::new()?));
     app.settle()?;
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    let (l, _six) = rt.block_on(listen(a.port, a.again))?;
+    let (l, six) = rt.block_on(listen(a.port, a.again))?;
     let port = l.local_addr()?.port();
     app.door.open(port, &app.place.home)?;
     std::fs::write(&port_file, port.to_string())?;
@@ -295,7 +330,7 @@ fn start(a: Args) -> Res<()> {
     rt.spawn(async move { tidy.tidy_copies().await });
     let share = app.clone();
     rt.spawn(async move { share.share_check().await });
-    let server = rt.spawn(serve(l, app.clone(), port));
+    let server = rt.spawn(serve(Both(l, six), app.clone(), port));
 
     match a.view {
         View::Window => {
@@ -327,9 +362,10 @@ fn start(a: Args) -> Res<()> {
 }
 
 /// Layani antarmuka sampai diminta berhenti.
-async fn serve(l: TcpListener, app: Arc<app::App>, port: u16) -> Res<()> {
+async fn serve(l: Both, app: Arc<app::App>, port: u16) -> Res<()> {
     let stop = app.clone();
-    let run = axum::serve(l, api::router(app.clone(), port).into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(async move {
+    // `tap_io` hanya supaya alamat pengunjungnya ikut diteruskan.
+    let run = axum::serve(l.tap_io(|_| {}), api::router(app.clone(), port).into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(async move {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {}
             // Beri waktu supaya jawaban terakhir sampai ke halaman.
@@ -384,12 +420,36 @@ mod tests {
             return;
         }
         assert_eq!(std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap_err().kind(), ErrorKind::AddrInUse);
-        assert_eq!(tokio::net::TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.unwrap_err().kind(), ErrorKind::ConnectionRefused);
-        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok());
+        let came = TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await.map(|_| ()).map_err(|e| e.kind());
+        assert_eq!(came, if cfg!(target_os = "macos") { Ok(()) } else { Err(ErrorKind::ConnectionRefused) });
+        assert!(TcpStream::connect(("127.0.0.1", port)).await.is_ok());
         // Kalau sudah ada yang menunggu di ::1, portnya tidak dipakai.
         drop((l, six));
         let Ok(_other) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, port)) else { return };
         assert!(listen(Some(port), None).await.is_err());
         assert_ne!(listen(None, Some(port)).await.unwrap().0.local_addr().unwrap().port(), port);
+    }
+
+    /// Jalan yang dipakai di macOS, dicoba di semua sistem.
+    #[tokio::test]
+    async fn a_page_can_come_in_over_ipv6_too() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let Ok(open) = six(port, true) else { return };
+        let who = |axum::extract::ConnectInfo(from): axum::extract::ConnectInfo<SocketAddr>| async move { from.ip().to_string() };
+        let router = axum::Router::new().route("/", axum::routing::get(who)).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(Both(l, Some(open)).tap_io(|_| {}), router).await });
+        for ip in ["127.0.0.1", "::1"] {
+            let mut s = TcpStream::connect((ip, port)).await.unwrap();
+            s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+            let mut got = String::new();
+            s.read_to_string(&mut got).await.unwrap();
+            assert!(got.starts_with("HTTP/1.1 200") && got.ends_with(&format!("\r\n\r\n{ip}")), "{got}");
+        }
+        server.abort();
+        let _ = server.await;
+        // Setelah dinyalakan ulang, portnya langsung bisa dipakai lagi.
+        assert!(six(port, true).is_ok());
     }
 }
