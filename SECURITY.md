@@ -1,0 +1,36 @@
+# Security
+
+## Report a problem
+
+Please don't open a public issue for a security problem. Go to the [Security tab](https://github.com/lusalhi/tilik/security) and choose **Report a vulnerability**, so that only the maintainers can read it. If you don't see that button, open an issue that only says you found a security problem, without the details.
+
+It helps to include:
+
+- your system and the Tilik version, from `tilik --version`
+- the steps that show the problem, with made-up data
+- what someone could do with it
+
+Leave out real passwords and data.
+
+## Supported versions
+
+Only the [latest release](https://github.com/lusalhi/tilik/releases) gets security fixes. Tilik for Windows and Linux updates itself unless that is turned off.
+
+## What Tilik should protect against
+
+These are problems worth reporting:
+
+- A website, another computer, or another account on the same computer can read your data or control Tilik.
+- Someone with the link to a shared dashboard can see or do more than that dashboard shows and its filters allow, such as reading another table, seeing the SQL, or opening another dashboard. The same goes for someone who uses a link after it was turned off.
+- A file you open in Tilik, such as a CSV, Excel, PowerPoint, picture or font file, or an answer from a database, makes Tilik run code or touch files it shouldn't.
+- Tilik changes something in a database that you only connected to.
+- Tilik installs an update that didn't come from the place you chose in **Settings > Updates**.
+
+## Known limits
+
+- **Your own account is trusted.** Programs that run under your account, and administrators of the computer, can read the data folder. Database passwords are saved there as plain text.
+- **A shared data folder is open to everyone who can read it**, including the database passwords in it.
+- **A link to a dashboard is the only key to it.** Anyone on the network who has the link can open the dashboard and read the full results behind its cards, except columns that are hidden in a table. The connection is plain HTTP, so someone who can listen in on the network can see the link and the data.
+- **Connections to databases are not checked by default.** PostgreSQL and MySQL are encrypted when the server supports it, but Tilik doesn't check the server's certificate. Oracle is not encrypted. Choose **Require, and verify the certificate** in the connection to change that.
+- **Read-only depends on the database too.** On Oracle, a function that is already stored in the database can write even inside a read-only query. Connect with a user that can only read.
+- **Packages and updates are not signed.** Tilik checks a downloaded update against the SHA-256 checksum that GitHub publishes for it. That catches a damaged download, but not someone who takes over the GitHub account. An update folder has no checksum, so use one that only people you trust can change.

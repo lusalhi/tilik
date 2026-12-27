@@ -1,0 +1,674 @@
+//! Isi satu presentasi: slide, elemennya, dan template yang dipakai. Belum menyentuh layar, supaya hitungannya bisa diuji.
+use crate::data::Picked;
+use crate::hue::{Look, Theme};
+use crate::kinds;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Ukuran slide. Satu satuan sama dengan satu poin di PowerPoint.
+pub const W: f64 = 960.0;
+pub const H: f64 = 540.0;
+/// Jarak isi dari tepi slide.
+pub const EDGE: f64 = 48.0;
+
+fn plain<X: Default + PartialEq>(v: &X) -> bool {
+    *v == X::default()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum T {
+    #[default]
+    Text,
+    Box,
+    Pic,
+    Chart,
+    /// Tempat kosong untuk grafik, tabel, atau gambar.
+    Hole,
+    /// Hiasan bawaan jenis slidenya.
+    Art,
+}
+
+/// Angka yang mengikuti datanya: kartunya, angka yang mana, dan cara menulisnya.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub card: i64,
+    #[serde(skip_serializing_if = "plain")]
+    pub what: String,
+    #[serde(skip_serializing_if = "plain")]
+    pub how: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Run {
+    Word(String),
+    /// `s`: tulisannya saat angka ini dipasang. Dipakai selama datanya belum terbaca.
+    Live { live: Link, s: String },
+}
+impl Run {
+    pub fn word(s: &str) -> Run {
+        Run::Word(s.into())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct El {
+    pub id: String,
+    pub t: T,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// Warnanya. Kosong: warna tulisan biasa, atau warna utama untuk bentuk dan grafik.
+    #[serde(skip_serializing_if = "plain")]
+    pub c: String,
+    /// Seberapa pekat, dalam persen. Kosong: penuh.
+    #[serde(skip_serializing_if = "plain")]
+    pub o: Option<u8>,
+    #[serde(skip_serializing_if = "plain")]
+    pub shadow: bool,
+
+    // Tulisan.
+    #[serde(skip_serializing_if = "plain")]
+    pub runs: Vec<Run>,
+    /// Ukuran huruf.
+    #[serde(skip_serializing_if = "plain")]
+    pub s: f64,
+    /// Memakai huruf judul dari template.
+    #[serde(skip_serializing_if = "plain")]
+    pub f: bool,
+    /// Tebal huruf. Kosong: 500, atau tebal huruf judulnya.
+    #[serde(skip_serializing_if = "plain")]
+    pub b: u16,
+    /// Rata: kosong untuk kiri, "mid" untuk tengah, "end" untuk kanan.
+    #[serde(skip_serializing_if = "plain")]
+    pub a: String,
+    /// Masih kosong. `hint` tampil samar sebagai petunjuk, dan tidak ikut saat presentasi atau ekspor.
+    #[serde(skip_serializing_if = "plain")]
+    pub ph: bool,
+    #[serde(skip_serializing_if = "plain")]
+    pub hint: String,
+    /// Tempat untuk sebuah angka.
+    #[serde(skip_serializing_if = "plain")]
+    pub num: bool,
+    /// Tempat angka dan namanya saling terhubung lewat nomor yang sama.
+    #[serde(skip_serializing_if = "plain")]
+    pub tag: u8,
+
+    // Grafik, gambar, dan bentuk.
+    #[serde(skip_serializing_if = "plain")]
+    pub card: Option<i64>,
+    /// Tampilan yang berbeda dari kartunya.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub viz: Value,
+    #[serde(skip_serializing_if = "plain")]
+    pub pic: Option<i64>,
+    /// Ukuran asli gambarnya, supaya bisa dipotong tanpa menunggu gambarnya terbaca.
+    #[serde(skip_serializing_if = "plain")]
+    pub pw: f64,
+    #[serde(skip_serializing_if = "plain")]
+    pub tall: f64,
+    #[serde(skip_serializing_if = "plain")]
+    pub alt: String,
+    /// Isi yang ditunggu tempat kosong: "chart", "table", atau "picture".
+    #[serde(skip_serializing_if = "plain")]
+    pub want: String,
+    #[serde(skip_serializing_if = "plain")]
+    pub art: String,
+    /// Bentuk: kosong untuk kotak, atau "circle", "pill", "half", "quarter", "leaf", "line".
+    #[serde(skip_serializing_if = "plain")]
+    pub form: String,
+    /// Lengkung sudut kotak dan gambar.
+    #[serde(skip_serializing_if = "plain")]
+    pub r: f64,
+
+    /// Bagian dari jenis slidenya, bukan buatan pengguna. Dilepas saat jenisnya diganti.
+    #[serde(skip_serializing_if = "plain")]
+    pub kit: bool,
+    /// Di template: ikut tampil di slide, tapi terkunci.
+    #[serde(skip_serializing_if = "plain")]
+    pub fix: bool,
+    /// Yang tampil di semua slide: juga di slide pembuka, dan di bawah isi slidenya.
+    #[serde(skip_serializing_if = "plain")]
+    pub cover: bool,
+    #[serde(skip_serializing_if = "plain")]
+    pub under: bool,
+}
+impl El {
+    /// Masih kosong, jadi hanya tampil di editor.
+    pub fn blank(&self) -> bool {
+        self.ph || self.t == T::Hole
+    }
+    /// Isinya angka saja.
+    fn number(&self) -> bool {
+        matches!(self.runs.as_slice(), [Run::Live { .. }])
+    }
+    pub fn table(&self) -> bool {
+        self.t == T::Chart && matches!(self.viz["type"].as_str(), Some("table" | "pivot"))
+    }
+    pub fn solid(&self) -> f64 {
+        self.o.map_or(1.0, |o| o.min(100) as f64 / 100.0)
+    }
+    /// Lengkung tiap sudut bentuknya: kiri atas, kanan atas, kanan bawah, kiri bawah. Tiap sudut punya lengkung mendatar dan tegak.
+    pub fn corners(&self) -> [(f64, f64); 4] {
+        let (w, h) = (self.w, self.h);
+        let none = (0.0, 0.0);
+        match self.form.as_str() {
+            "circle" => [(w / 2.0, h / 2.0); 4],
+            "half" => [(w / 2.0, h), (w / 2.0, h), none, none],
+            "quarter" => [(w, h), none, none, none],
+            "leaf" => [none, (w, h), none, (w, h)],
+            "pill" | "line" => [(w.min(h) / 2.0, w.min(h) / 2.0); 4],
+            _ => {
+                let r = self.r.min(w / 2.0).min(h / 2.0).max(0.0);
+                [(r, r); 4]
+            }
+        }
+    }
+    fn covers(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Slide {
+    pub id: String,
+    /// Pengenal jenis slidenya.
+    pub kind: String,
+    pub back: String,
+    pub els: Vec<El>,
+    #[serde(skip_serializing_if = "plain")]
+    pub notes: String,
+    #[serde(skip_serializing_if = "plain")]
+    pub picked: Picked,
+    /// Gambar dari template tidak ditampilkan di slide ini.
+    #[serde(skip_serializing_if = "plain")]
+    pub bare: bool,
+}
+
+/// Satu jenis slide di sebuah template.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kind {
+    pub id: String,
+    pub name: String,
+    pub back: String,
+    pub els: Vec<El>,
+}
+
+/// Isi sebuah template buatan sendiri.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    pub look: Look,
+    pub kinds: Vec<Kind>,
+    /// Gambar dan bentuk di semua jenis slide.
+    pub every: Vec<El>,
+    #[serde(skip_serializing_if = "plain")]
+    pub seq: u32,
+}
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Template {
+    pub id: i64,
+    pub name: String,
+    pub body: Style,
+}
+
+/// Template yang dipakai: bawaan menurut namanya, atau buatan sendiri menurut nomornya.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Worn {
+    Own(i64),
+    Tilik(String),
+}
+impl Default for Worn {
+    fn default() -> Worn {
+        Worn::Tilik("nila".into())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Deck {
+    pub template: Worn,
+    /// Salinan template buatan sendiri, supaya slidenya tetap sama walau templatenya dihapus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Style>,
+    #[serde(skip_serializing_if = "plain")]
+    pub params: Vec<Value>,
+    /// Kolom yang disaring di tiap kartu, menurut nomor kartu lalu nama filternya.
+    #[serde(skip_serializing_if = "plain")]
+    pub maps: BTreeMap<String, Value>,
+    pub slides: Vec<Slide>,
+    #[serde(skip_serializing_if = "plain")]
+    pub every: Vec<El>,
+    /// Nomor terakhir yang dipakai untuk pengenal.
+    pub seq: u32,
+}
+
+/// Template yang siap dipakai.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dress {
+    pub worn: Worn,
+    pub name: String,
+    pub theme: Theme,
+    pub kinds: Rc<Vec<Kind>>,
+    pub every: Vec<El>,
+}
+impl Dress {
+    pub fn tilik(id: &str) -> Dress {
+        let theme = kinds::theme(id).or_else(|| kinds::theme("nila")).expect("Nila selalu ada");
+        Dress { worn: Worn::Tilik(id.into()), name: kinds::theme_name(id).into(), theme, kinds: Rc::new(kinds::kinds()), every: Vec::new() }
+    }
+    pub fn own(id: i64, name: &str, s: &Style) -> Dress {
+        Dress { worn: Worn::Own(id), name: name.into(), theme: Theme::of(&s.look), kinds: Rc::new(s.kinds.clone()), every: s.every.clone() }
+    }
+    pub fn kind(&self, id: &str) -> Option<&Kind> {
+        self.kinds.iter().find(|k| k.id == id)
+    }
+    /// Gambar dan bentuk dari template untuk satu slide. Tidak bisa dipilih di slidenya.
+    pub fn fixed(&self, s: &Slide) -> Vec<&El> {
+        if s.bare {
+            return Vec::new();
+        }
+        let own = self.kind(&s.kind).into_iter().flat_map(|k| k.els.iter().filter(|e| e.fix));
+        self.every.iter().filter(|e| e.cover || !opens(&s.kind)).chain(own).collect()
+    }
+}
+/// Slide pembuka tidak ikut memakai yang tampil di semua slide, kecuali diminta.
+pub fn opens(kind: &str) -> bool {
+    kind == "Cover"
+}
+
+/// Asal sebuah elemen di layar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum From {
+    /// Milik slide ini.
+    Slide,
+    /// Tampil di semua slide.
+    Every,
+    /// Milik template, terkunci.
+    Template,
+}
+pub struct Layer<'a> {
+    pub from: From,
+    pub el: &'a El,
+    /// Warna yang ada di bawahnya.
+    pub below: &'a str,
+}
+/// Semua yang tampil di sebuah slide, dari yang paling bawah.
+pub fn layers<'a>(d: &'a Dress, every: &'a [El], s: &'a Slide) -> Vec<Layer<'a>> {
+    let fixed = d.fixed(s);
+    let shared: Vec<&El> = every.iter().filter(|e| e.cover || !opens(&s.kind)).collect();
+    let mut all: Vec<(From, &El)> = Vec::new();
+    for under in [true, false] {
+        if !under {
+            all.extend(s.els.iter().map(|e| (From::Slide, e)));
+        }
+        all.extend(fixed.iter().filter(|e| e.under == under).map(|e| (From::Template, *e)));
+        all.extend(shared.iter().filter(|e| e.under == under).map(|e| (From::Every, *e)));
+    }
+    stack(&s.back, all)
+}
+fn stack<'a>(back: &'a str, all: Vec<(From, &'a El)>) -> Vec<Layer<'a>> {
+    let back = if back.is_empty() { "bg" } else { back };
+    (0..all.len()).map(|i| {
+        let (from, el) = all[i];
+        let (x, y) = (el.x + el.w.min(200.0) / 2.0, el.y + el.h.min(60.0) / 2.0);
+        let below = all[..i].iter().rev().find(|(_, o)| o.t == T::Box && o.form != "line" && o.solid() > 0.6 && o.covers(x, y));
+        Layer { from, el, below: below.map_or(back, |(_, o)| if o.c.is_empty() { "p" } else { &o.c }) }
+    }).collect()
+}
+/// Isi satu jenis slide di pembuat template.
+pub fn kind_layers<'a>(every: &'a [El], k: &'a Kind) -> Vec<Layer<'a>> {
+    let mut all: Vec<(From, &El)> = Vec::new();
+    let shared = |under: bool| every.iter().filter(move |e| e.under == under && (e.cover || !opens(&k.id))).map(|e| (From::Every, e));
+    all.extend(shared(true));
+    all.extend(k.els.iter().map(|e| (From::Slide, e)));
+    all.extend(shared(false));
+    stack(&k.back, all)
+}
+
+impl Deck {
+    pub fn next(&mut self) -> String {
+        self.seq += 1;
+        format!("e{}", self.seq)
+    }
+    /// Slide baru dari satu jenis, dengan tempat kosong yang tinggal diisi.
+    pub fn slide(&mut self, k: &Kind) -> Slide {
+        let els = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), ..e.clone() }).collect();
+        Slide { id: self.next(), kind: k.id.clone(), back: k.back.clone(), els, ..Slide::default() }
+    }
+    /// Salinan dengan pengenal baru.
+    pub fn copy(&mut self, s: &Slide) -> Slide {
+        let els = s.els.iter().map(|e| El { id: self.next(), ..e.clone() }).collect();
+        Slide { id: self.next(), els, ..s.clone() }
+    }
+    /// Ganti jenis slide yang sudah berisi. Isinya pindah ke tempat yang baru, dan yang tidak kebagian tempat tetap ada.
+    pub fn change(&mut self, s: &Slide, k: &Kind) -> Slide {
+        let mut next = self.slide(k);
+        let mut have: Vec<El> = s.els.iter().filter(|e| !e.blank() && !e.kit).cloned().collect();
+        for same in [true, false] {
+            for e in &mut next.els {
+                let fits = |o: &El| match (e.ph, e.want.as_str()) {
+                    (true, _) => o.t == T::Text && o.number() == e.num && (!same || o.f == e.f),
+                    (false, "table") => o.t == T::Chart && o.table() == same,
+                    (false, "chart") => o.t == T::Chart && o.table() != same,
+                    (false, "picture") => o.t == T::Pic,
+                    _ => false,
+                };
+                if !e.blank() {
+                    continue;
+                }
+                if let Some(i) = have.iter().position(fits) {
+                    let o = have.remove(i);
+                    *e = if e.ph { El { ph: false, runs: o.runs, ..e.clone() } } else { El { id: e.id.clone(), x: e.x, y: e.y, w: e.w, h: e.h, ..o } };
+                }
+            }
+        }
+        next.els.extend(have);
+        Slide { id: s.id.clone(), notes: s.notes.clone(), picked: s.picked.clone(), bare: s.bare, ..next }
+    }
+    /// Nomor semua kartu yang dipakai, di grafik maupun di dalam tulisan.
+    pub fn cards(&self) -> Vec<i64> {
+        let mut out: Vec<i64> = self.slides.iter().flat_map(cards_of).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+}
+pub fn cards_of(s: &Slide) -> Vec<i64> {
+    let mut out: Vec<i64> = s.els.iter().flat_map(|e| e.card.into_iter().chain(e.runs.iter().filter_map(|r| match r {
+        Run::Live { live, .. } => Some(live.card),
+        Run::Word(_) => None,
+    }))).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Tulisan yang tampil, dan letak tiap angka yang mengikuti data di dalamnya.
+pub fn told(runs: &[Run], live: impl Fn(&Link) -> Option<String>) -> (String, Vec<(usize, usize)>) {
+    let (mut s, mut spans) = (String::new(), Vec::new());
+    for r in runs {
+        match r {
+            Run::Word(w) => s += w,
+            Run::Live { live: l, s: was } => {
+                let from = s.len();
+                s += &live(l).unwrap_or_else(|| was.clone());
+                spans.push((from, s.len()));
+            }
+        }
+    }
+    (s, spans)
+}
+/// Pecah lagi tulisan yang selesai diketik. Angka yang masih utuh tetap mengikuti datanya, yang diubah jadi tulisan biasa.
+pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) -> Vec<Run> {
+    let (was, spans) = told(old, live);
+    let links = old.iter().filter_map(|r| if let Run::Live { live, .. } = r { Some(live) } else { None });
+    // Awal dan akhir yang tidak disentuh letaknya pasti. Di antaranya, angka yang sama bisa muncul lebih dari sekali.
+    let head = same(was.chars(), text.chars());
+    let tail = same(was[head..].chars().rev(), text[head..].chars().rev());
+    // Angka yang ditempeli angka lain sudah jadi angka yang berbeda.
+    let glued = |s: &str, a: usize, b: usize| s[..a].ends_with(|c: char| c.is_ascii_digit()) || s[b..].starts_with(|c: char| c.is_ascii_digit());
+    let (mut out, mut from) = (Vec::new(), 0);
+    for (link, (a, b)) in links.zip(spans) {
+        let shown = &was[a..b];
+        let fits = |i: &usize| *i >= from && (glued(&was, a, b) || !glued(text, *i, *i + shown.len()));
+        let at = if shown.is_empty() {
+            None
+        } else if b <= head {
+            Some(a).filter(fits)
+        } else if a >= was.len() - tail {
+            Some(text.len() - (was.len() - a)).filter(fits)
+        } else {
+            // Yang tulisan di kiri dan kanannya paling mirip dengan sebelum diubah.
+            let near = |i: usize| same(was[..a].chars().rev(), text[..i].chars().rev()) + same(was[b..].chars(), text[i + shown.len()..].chars());
+            text.match_indices(shown).map(|m| m.0).filter(fits).min_by_key(|i| (std::cmp::Reverse(near(*i)), *i))
+        };
+        let Some(i) = at else { continue };
+        if i > from {
+            out.push(Run::word(&text[from..i]));
+        }
+        out.push(Run::Live { live: link.clone(), s: shown.into() });
+        from = i + shown.len();
+    }
+    if from < text.len() {
+        out.push(Run::word(&text[from..]));
+    }
+    out
+}
+/// Panjang bagian awal yang sama, dalam byte.
+fn same(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum()
+}
+
+/// Kotak: kiri, atas, lebar, tinggi.
+pub type Rect = (f64, f64, f64, f64);
+/// Garis bantu yang tampil selama digeser: tegak atau mendatar, dan letaknya.
+pub type Guide = (bool, f64);
+const NEAR: f64 = 6.0;
+
+fn closest(at: f64, size: f64, lines: &[f64]) -> Option<(f64, f64)> {
+    lines.iter().flat_map(|l| [0.0, size / 2.0, size].map(|p| (l - at - p, *l))).filter(|(d, _)| d.abs() < NEAR).min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()))
+}
+/// Geser sebuah kotak. Tepi dan tengahnya menempel ke garis slide dan ke tepi elemen lain yang dekat.
+pub fn slide_to(r: Rect, by: (f64, f64), others: &[Rect], free: bool) -> (Rect, Vec<Guide>) {
+    let (mut x, mut y, w, h) = (r.0 + by.0, r.1 + by.1, r.2, r.3);
+    let mut guides = Vec::new();
+    if !free {
+        let xs: Vec<f64> = [0.0, EDGE, W / 2.0, W - EDGE, W].into_iter().chain(others.iter().flat_map(|o| [o.0, o.0 + o.2])).collect();
+        let ys: Vec<f64> = [0.0, H / 2.0, H].into_iter().chain(others.iter().flat_map(|o| [o.1, o.1 + o.3])).collect();
+        if let Some((d, l)) = closest(x, w, &xs) {
+            x += d;
+            guides.push((true, l));
+        }
+        if let Some((d, l)) = closest(y, h, &ys) {
+            y += d;
+            guides.push((false, l));
+        }
+    }
+    ((x.round(), y.round(), w, h), guides)
+}
+/// Pegangan di tepi atau sudut: -1 untuk kiri atau atas, 1 untuk kanan atau bawah, dan 0 kalau tidak ikut bergerak.
+pub type Grip = (i8, i8);
+pub const GRIPS: [Grip; 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
+/// Ubah ukuran. keep: perbandingan lebar dan tingginya dijaga, untuk gambar yang ditarik dari sudutnya.
+pub fn resize(r: Rect, grip: Grip, by: (f64, f64), keep: bool) -> Rect {
+    let (mut x, mut y, mut w, mut h) = r;
+    match grip.0 {
+        1 => w = (w + by.0).max(24.0),
+        -1 => {
+            let d = by.0.min(w - 24.0);
+            (x, w) = (x + d, w - d);
+        }
+        _ => {}
+    }
+    match grip.1 {
+        1 => h = (h + by.1).max(4.0),
+        -1 => {
+            let d = by.1.min(h - 4.0);
+            (y, h) = (y + d, h - d);
+        }
+        _ => {}
+    }
+    if keep && grip.0 != 0 && grip.1 != 0 {
+        h = w * r.3 / r.2;
+        if grip.1 < 0 {
+            y = r.1 + r.3 - h;
+        }
+    }
+    (x.round(), y.round(), w.round(), h.round().max(1.0))
+}
+/// Ubah ukuran, dengan tepi yang ditarik menempel ke garis slide dan ke tepi elemen lain yang dekat.
+pub fn stretch(r: Rect, grip: Grip, by: (f64, f64), keep: bool, others: &[Rect], free: bool) -> (Rect, Vec<Guide>) {
+    let mut by = by;
+    let mut guides = Vec::new();
+    if !free {
+        let xs: Vec<f64> = [0.0, EDGE, W / 2.0, W - EDGE, W].into_iter().chain(others.iter().flat_map(|o| [o.0, o.0 + o.2])).collect();
+        let ys: Vec<f64> = [0.0, H / 2.0, H].into_iter().chain(others.iter().flat_map(|o| [o.1, o.1 + o.3])).collect();
+        let edge = |side: i8, at: f64, size: f64, by: f64| at + if side > 0 { size } else { 0.0 } + by;
+        if grip.0 != 0 && let Some((d, l)) = closest(edge(grip.0, r.0, r.2, by.0), 0.0, &xs) {
+            by.0 += d;
+            guides.push((true, l));
+        }
+        // Tinggi yang mengikuti lebarnya tidak ditempelkan sendiri.
+        if grip.1 != 0 && !(keep && grip.0 != 0) && let Some((d, l)) = closest(edge(grip.1, r.1, r.3, by.1), 0.0, &ys) {
+            by.1 += d;
+            guides.push((false, l));
+        }
+    }
+    (resize(r, grip, by, keep), guides)
+}
+/// Letak untuk salah satu dari sembilan titik. Yang kecil menempel lebih dekat ke tepi.
+pub fn nine(e: &El, col: i8, line: i8) -> (f64, f64) {
+    let m = if e.w < 200.0 { 12.0 } else { EDGE };
+    let at = |i: i8, size: f64, all: f64| match i {
+        -1 => m,
+        0 => ((all - size) / 2.0).round(),
+        _ => all - m - size,
+    };
+    (at(col, e.w, W), at(line, e.h, H))
+}
+/// Ukuran awal sebuah gambar, sesuai bentuk aslinya, di tengah slide.
+pub fn fitted(w: f64, h: f64) -> Rect {
+    let q = (360.0 / w).min(300.0 / h).min(1.0);
+    let (w, h) = ((w * q).round().max(1.0), (h * q).round().max(1.0));
+    (((W - w) / 2.0).round(), ((H - h) / 2.0).round(), w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn text(s: &str, f: bool) -> El {
+        El { t: T::Text, runs: vec![Run::word(s)], f, w: 100.0, h: 20.0, s: 20.0, ..El::default() }
+    }
+
+    #[test]
+    fn content_moves_to_the_spots_of_the_new_kind() {
+        let (dress, mut d) = (Dress::tilik("nila"), Deck::default());
+        let mut s = d.slide(dress.kind("Chart").unwrap());
+        assert!(s.els.iter().all(|e| e.blank() && !e.kit));
+        for e in &mut s.els {
+            match (e.ph, e.f) {
+                (true, true) => (e.ph, e.runs) = (false, vec![Run::word("Revenue grows")]),
+                (true, false) => (e.ph, e.runs) = (false, vec![Run::word("Per month")]),
+                _ => (e.t, e.card, e.want) = (T::Chart, Some(4), String::new()),
+            }
+        }
+        s.notes = "Say hello".into();
+        s.els.push(El { id: "mine".into(), t: T::Box, w: 10.0, h: 10.0, ..El::default() });
+        let n = d.change(&s, dress.kind("Two charts").unwrap());
+        assert_eq!((&n.id, &n.notes, n.kind.as_str()), (&s.id, &s.notes, "Two charts"));
+        let title = n.els.iter().find(|e| e.f).unwrap();
+        assert_eq!(title.runs, [Run::word("Revenue grows")]);
+        let chart = n.els.iter().find(|e| e.t == T::Chart).unwrap();
+        assert_eq!((chart.card, chart.x, chart.w), (Some(4), 48.0, 420.0));
+        // Satu grafik dan satu judul kecil belum terisi, dan kotak buatan pengguna tetap ada.
+        assert_eq!(n.els.iter().filter(|e| e.blank()).count(), 2);
+        assert!(n.els.iter().any(|e| e.id == "mine"));
+        // Ke jenis tanpa tempat: isinya tetap ada semua.
+        let e = d.change(&n, dress.kind("Empty").unwrap());
+        assert_eq!(e.els.len(), 4);
+    }
+
+    #[test]
+    fn numbers_and_tables_go_to_their_own_spots() {
+        let (dress, mut d) = (Dress::tilik("nila"), Deck::default());
+        let live = Run::Live { live: Link { card: 2, ..Link::default() }, s: "42".into() };
+        let table = El { t: T::Chart, card: Some(3), viz: json!({ "type": "table" }), ..text("", false) };
+        let s = Slide { els: vec![text("Hello", true), El { runs: vec![live.clone()], ..text("", true) }, table], ..Slide::default() };
+        let n = d.change(&s, dress.kind("Big number").unwrap());
+        assert_eq!(n.els[0].runs, [live]);
+        assert_eq!(n.els[1].runs, [Run::word("Hello")]);
+        assert_eq!(n.els.last().unwrap().card, Some(3));
+        // Bagian jenis lama tidak ikut terbawa.
+        let back = d.change(&n, dress.kind("Table").unwrap());
+        assert!(back.els.iter().all(|e| e.t != T::Art));
+        assert_eq!(d.cards(), Vec::<i64>::new());
+        d.slides = vec![back];
+        assert_eq!(d.cards(), [2, 3]);
+    }
+
+    #[test]
+    fn typing_keeps_the_numbers_that_were_not_touched() {
+        let live = |card: i64, s: &str| Run::Live { live: Link { card, ..Link::default() }, s: s.into() };
+        let old = [Run::word("Revenue "), live(1, "10"), Run::word(" of "), live(2, "20")];
+        let now = |l: &Link| (l.card == 1).then(|| "12".to_string());
+        assert_eq!(told(&old, now), ("Revenue 12 of 20".into(), vec![(8, 10), (14, 16)]));
+        assert_eq!(split(&old, now, "Up to 12 from 20!"), [Run::word("Up to "), live(1, "12"), Run::word(" from "), live(2, "20"), Run::word("!")]);
+        assert_eq!(split(&old, now, "Up to 13 from 20"), [Run::word("Up to 13 from "), live(2, "20")]);
+        assert!(split(&old, now, "").is_empty());
+        // Angka yang sama di tulisan biasa tidak merebut sambungannya.
+        let old = [Run::word("Top 5 cities sold "), live(1, "5"), Run::word(" items")];
+        let same = |_: &Link| None;
+        assert_eq!(split(&old, same, "The top 5 cities sold 5 items"), [Run::word("The top 5 cities sold "), live(1, "5"), Run::word(" items")]);
+        assert_eq!(split(&old, same, "In 5 towns, cities sold 5 items a day"), [Run::word("In 5 towns, cities sold "), live(1, "5"), Run::word(" items a day")]);
+        // Angka yang ditambah angka lain bukan lagi angka dari datanya.
+        assert_eq!(split(&old, same, "Top 5 cities sold 55 items"), [Run::word("Top 5 cities sold 55 items")]);
+        assert_eq!(split(&old, same, "Top 5 caf\u{e9}s sold 5 items"), [Run::word("Top 5 caf\u{e9}s sold "), live(1, "5"), Run::word(" items")]);
+    }
+
+    #[test]
+    fn dragging_snaps_to_the_slide_and_to_others() {
+        let r = (100.0, 100.0, 200.0, 50.0);
+        assert_eq!(slide_to(r, (-55.0, 0.0), &[], false), ((48.0, 100.0, 200.0, 50.0), vec![(true, 48.0)]));
+        assert_eq!(slide_to(r, (-55.0, 0.0), &[], true).0.0, 45.0);
+        // Tengahnya menempel ke tengah slide.
+        assert_eq!(slide_to(r, (283.0, 147.0), &[], false), ((380.0, 245.0, 200.0, 50.0), vec![(true, 480.0), (false, 270.0)]));
+        // Tepi kanannya menempel ke tepi kiri elemen lain.
+        assert_eq!(slide_to(r, (18.0, 0.0), &[(322.0, 300.0, 40.0, 40.0)], false).0.0, 122.0);
+        assert_eq!(resize(r, (1, 1), (100.0, 0.0), true), (100.0, 100.0, 300.0, 75.0));
+        assert_eq!(resize(r, (-1, -1), (100.0, 0.0), true), (200.0, 125.0, 100.0, 25.0));
+        assert_eq!(resize(r, (0, 1), (0.0, 20.0), true), (100.0, 100.0, 200.0, 70.0));
+        assert_eq!(resize(r, (-1, 0), (900.0, 0.0), false), (276.0, 100.0, 24.0, 50.0));
+        let e = El { w: 44.0, h: 44.0, ..El::default() };
+        assert_eq!((nine(&e, 1, 1), nine(&e, 0, -1)), ((904.0, 484.0), (458.0, 12.0)));
+        assert_eq!(fitted(720.0, 300.0), (300.0, 195.0, 360.0, 150.0));
+    }
+
+    #[test]
+    fn template_pictures_are_shared_but_not_on_the_cover() {
+        let badge = El { id: "b".into(), t: T::Pic, fix: true, ..El::default() };
+        let style = Style { kinds: kinds::kinds(), every: vec![badge.clone()], ..Style::default() };
+        let (dress, mut d) = (Dress::own(3, "Kopi", &style), Deck::default());
+        let (cover, mut chart) = (d.slide(&dress.kinds[0]), d.slide(&dress.kinds[2]));
+        assert_eq!((dress.fixed(&cover).len(), dress.fixed(&chart).len()), (0, 1));
+        let band = El { id: "w".into(), t: T::Box, w: W, h: H, c: "x".into(), under: true, cover: true, ..El::default() };
+        let all = [band];
+        let l = layers(&dress, &all, &chart);
+        assert_eq!((l[0].from, l[0].below, l[1].below), (From::Every, "bg", "x"));
+        assert_eq!(l.last().unwrap().from, From::Template);
+        chart.bare = true;
+        assert!(dress.fixed(&chart).is_empty());
+    }
+
+    #[test]
+    fn what_lies_beneath_decides_the_color() {
+        let dress = Dress::tilik("nila");
+        let mut d = Deck::default();
+        let s = d.slide(dress.kind("Four numbers").unwrap());
+        let l = layers(&dress, &[], &s);
+        let names: Vec<&str> = l.iter().filter(|l| l.el.hint == "Name").map(|l| l.below).collect();
+        assert_eq!(names, ["p", "s", "soft", "x"]);
+    }
+
+    #[test]
+    fn saved_slides_are_small_and_read_back() {
+        let mut d = Deck { template: Worn::Own(7), ..Deck::default() };
+        let s = d.slide(Dress::tilik("nila").kind("Cover").unwrap());
+        d.slides.push(s);
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!((&v["template"], v.get("every"), v["slides"][0]["els"][0].get("shadow")), (&json!(7), None, None));
+        assert_eq!(serde_json::from_value::<Deck>(v).unwrap(), d);
+        assert_eq!(serde_json::from_value::<Deck>(json!({ "template": "bata" })).unwrap().template, Worn::Tilik("bata".into()));
+    }
+}

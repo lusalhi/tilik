@@ -1,0 +1,685 @@
+//! Dashboard yang dibagikan lewat tautan di jaringan yang sama. Pintunya terpisah dari `api`: hanya terbuka selama ada yang dibagikan,
+//! dan hanya mengenal dashboard itu. Penerimanya mengirim nomor kartu dan isi filter, lalu kuerinya disusun di sini dari dashboard yang
+//! tersimpan. Jadi mereka tidak pernah mengirim SQL atau nama kolom, dan tidak pernah menerimanya.
+use crate::api;
+use crate::app::{Answer, App, Extra, Goal, Target};
+use crate::bind::{self, Like, Links, Picked, Reach};
+use crate::query::Ask;
+use crate::store::{Board, Card, Store};
+use crate::types::{Fail, OutCol, Res};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Extension, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rusqlite::{OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, oneshot};
+
+/// Ikut terhapus bersama dashboardnya, karena nomor dashboard bisa dipakai lagi.
+pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS share(
+  board_id INTEGER NOT NULL REFERENCES board(id) ON DELETE CASCADE, home TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+  at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(board_id, home));
+";
+/// Catatan komputer ini, di folder bawaan.
+const FILE: &str = "share.json";
+const PORT: u16 = 7400;
+/// Sambungan yang dilayani sekaligus. Yang berikutnya menunggu, supaya orang di jaringan tidak bisa menghabiskan jatah berkas terbuka Tilik.
+const CROWD: usize = 120;
+/// Kueri tamu yang berjalan bersamaan, dan berapa lama jawabannya dipakai bersama.
+const TURNS: usize = 4;
+const WARM: Duration = Duration::from_secs(20);
+/// Hasil yang diingat sekaligus.
+const KEPT: usize = 40;
+
+/// Folder datanya bisa saja dibuka dari komputer lain. Di sana tautan dari komputer ini tidak berlaku, jadi tidak ada pintu yang terbuka
+/// tanpa diminta. Portnya diingat supaya tautan yang sudah dikirim tetap bisa dibuka setelah Tilik dinyalakan ulang.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Here {
+    id: String,
+    port: Option<u16>,
+}
+impl Here {
+    fn read(home: &Path) -> Here {
+        std::fs::read_to_string(home.join(FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+    fn write(&self, home: &Path) -> Res<()> {
+        Ok(std::fs::write(home.join(FILE), json!(self).to_string())?)
+    }
+}
+
+pub struct Link {
+    pub board: i64,
+    pub name: String,
+    pub token: String,
+    pub at: String,
+}
+impl Store {
+    /// Tautan yang berlaku. Selama dashboardnya di tempat sampah, tautannya tidak.
+    fn links(&self, home: &str) -> Res<Vec<Link>> {
+        let c = self.conn();
+        let mut st = c.prepare(
+            "WITH RECURSIVE gone(id) AS (SELECT id FROM folder WHERE trashed_at IS NOT NULL UNION SELECT f.id FROM folder f JOIN gone g ON f.parent_id = g.id)
+             SELECT s.board_id, b.name, s.token, s.at FROM share s JOIN board b ON b.id = s.board_id
+             WHERE s.home = ?1 AND b.trashed_at IS NULL AND (b.folder_id IS NULL OR b.folder_id NOT IN (SELECT id FROM gone)) ORDER BY b.name",
+        )?;
+        let all = st.query_map([home], |r| Ok(Link { board: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)? }))?.collect::<Result<_, _>>()?;
+        Ok(all)
+    }
+    fn link_add(&self, board: i64, home: &str, token: &str) -> Res<()> {
+        let c = self.conn();
+        c.query_row("SELECT id FROM board WHERE id = ?1", [board], |_| Ok(())).optional()?.ok_or_else(|| Fail::not_found("The dashboard"))?;
+        c.execute("INSERT OR IGNORE INTO share(board_id, home, token) VALUES(?1, ?2, ?3)", params![board, home, token])?;
+        Ok(())
+    }
+    fn link_drop(&self, board: i64, home: &str) -> Res<()> {
+        self.conn().execute("DELETE FROM share WHERE board_id = ?1 AND home = ?2", params![board, home])?;
+        Ok(())
+    }
+}
+
+type Kept = Arc<OnceCell<(Instant, Res<Bytes>)>>;
+/// Pintu untuk tamu. Isi `door` ada selama pintunya terbuka, dan membuangnya menutup pintu itu.
+pub struct Hub {
+    door: tokio::sync::Mutex<Option<(u16, oneshot::Sender<()>)>>,
+    turns: Semaphore,
+    warm: Mutex<HashMap<String, Kept>>,
+}
+impl Default for Hub {
+    fn default() -> Hub {
+        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default() }
+    }
+}
+impl Hub {
+    /// Beberapa orang yang membuka dashboard yang sama cukup dijawab dari satu kueri.
+    async fn once(&self, key: String, make: impl Future<Output = Res<Value>>) -> Res<Bytes> {
+        let mine = {
+            let mut all = self.warm.lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|_, k| match k.get() {
+                Some((at, out)) => at.elapsed() < if out.is_ok() { WARM } else { WARM / 10 },
+                // Masih dihitung, selama ada yang menunggunya.
+                None => Arc::strong_count(k) > 1,
+            });
+            if all.len() >= KEPT {
+                all.clear();
+            }
+            all.entry(key).or_default().clone()
+        };
+        let work = async {
+            let _turn = self.turns.acquire().await;
+            let out = make.await.map(|v| Bytes::from(v.to_string()));
+            (Instant::now(), out)
+        };
+        mine.get_or_init(|| work).await.1.clone()
+    }
+}
+
+impl App {
+    fn links(&self) -> Res<Vec<Link>> {
+        self.store.links(&Here::read(&self.place.home).id)
+    }
+    /// Yang sedang dibagikan, untuk pemiliknya.
+    pub async fn shares(&self) -> Res<Value> {
+        let base = self.share.door.lock().await.as_ref().map(|d| d.0).and_then(|p| Some(format!("http://{}:{p}", address()?)));
+        let links = self.links()?.into_iter().map(|l| json!({ "board": l.board, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at })).collect::<Vec<_>>();
+        Ok(json!({ "base": base, "links": links }))
+    }
+    pub async fn share_on(self: &Arc<App>, board: i64) -> Res<()> {
+        let mut here = Here::read(&self.place.home);
+        if here.id.is_empty() {
+            here.id = crate::door::random()?;
+            here.write(&self.place.home)?;
+        }
+        // 32 huruf sudah tidak mungkin ditebak, dan alamatnya tetap muat di satu baris.
+        self.store.link_add(board, &here.id, &crate::door::random()?[..32])?;
+        if let Err(e) = self.tend().await {
+            self.store.link_drop(board, &here.id)?;
+            return Err(e);
+        }
+        Ok(())
+    }
+    pub async fn share_off(self: &Arc<App>, board: i64) -> Res<()> {
+        self.store.link_drop(board, &Here::read(&self.place.home).id)?;
+        self.tend().await
+    }
+    /// Sesuaikan pintunya setelah Tilik menyala, atau setelah dashboardnya dibuang atau dikembalikan.
+    pub async fn share_check(self: &Arc<App>) {
+        if let Err(e) = self.tend().await {
+            eprintln!("  Shared dashboards can't be opened: {e}");
+        }
+    }
+    /// Buka pintunya kalau ada yang dibagikan, dan tutup kalau tidak ada lagi.
+    async fn tend(self: &Arc<App>) -> Res<()> {
+        let mut door = self.share.door.lock().await;
+        if self.links()?.is_empty() {
+            *door = None;
+        } else if door.is_none() {
+            let mut here = Here::read(&self.place.home);
+            let l = listen(here.port).await.map_err(|e| Fail::with("Tilik can't share on this network.", e))?;
+            let port = l.local_addr()?.port();
+            // Port yang sedang dipakai program lain tidak dilupakan, karena tautan yang sudah dikirim menyebutnya.
+            if here.port.is_none() {
+                here.port = Some(port);
+                here.write(&self.place.home)?;
+            }
+            let (stop, stopped) = oneshot::channel::<()>();
+            let app = self.clone();
+            tokio::spawn(async move {
+                let run = axum::serve(Few(l, Arc::new(Semaphore::new(CROWD))), router(app)).with_graceful_shutdown(async { _ = stopped.await });
+                if let Err(e) = run.await {
+                    eprintln!("  Shared dashboards can't be opened anymore: {e}");
+                }
+            });
+            *door = Some((port, stop));
+        }
+        Ok(())
+    }
+}
+
+async fn listen(before: Option<u16>) -> io::Result<TcpListener> {
+    let at = |p: u16| TcpListener::bind((Ipv4Addr::UNSPECIFIED, p));
+    if let Some(p) = before {
+        // Pintu yang baru saja ditutup butuh sesaat untuk melepas portnya.
+        for _ in 0..20 {
+            if let Ok(l) = at(p).await {
+                return Ok(l);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    for p in PORT..PORT + 20 {
+        if let Ok(l) = at(p).await {
+            return Ok(l);
+        }
+    }
+    at(0).await
+}
+/// Alamat komputer ini di jaringannya. Tidak ada yang dikirim: membuka soket UDP hanya menanyakan jalan mana yang akan dipakai.
+/// Alamat di internet dicoba dulu, lalu alamat yang biasa ada di jaringan tanpa internet.
+fn address() -> Option<Ipv4Addr> {
+    [[1, 1, 1, 1], [192, 168, 1, 1], [192, 168, 0, 1], [10, 0, 0, 1], [172, 16, 0, 1], [169, 254, 1, 1]].into_iter().find_map(|to| {
+        let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        s.connect((Ipv4Addr::from(to), 9)).ok()?;
+        match s.local_addr().ok()?.ip() {
+            IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+            _ => None,
+        }
+    })
+}
+
+/// Pintu yang jumlah sambungannya dibatasi. Sambungan yang ditutup memberi tempat untuk yang berikutnya.
+struct Few(TcpListener, Arc<Semaphore>);
+struct Seat(TcpStream, #[allow(dead_code)] Option<OwnedSemaphorePermit>);
+impl axum::serve::Listener for Few {
+    type Io = Seat;
+    type Addr = SocketAddr;
+    async fn accept(&mut self) -> (Seat, SocketAddr) {
+        let seat = self.1.clone().acquire_owned().await.ok();
+        let (io, from) = axum::serve::Listener::accept(&mut self.0).await;
+        (Seat(io, seat), from)
+    }
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+}
+impl AsyncRead for Seat {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for Seat {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+// Yang bisa diminta tamu
+
+pub fn router(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/api/boot", get(boot))
+        .route("/api/board", get(board))
+        .route("/api/card", post(card))
+        .route("/api/choices", post(choices))
+        // Yang di atas ini butuh tautan yang berlaku, termasuk yang ditambahkan nanti.
+        .route_layer(from_fn_with_state(app.clone(), invited))
+        .fallback(page)
+        .layer(DefaultBodyLimit::max(64 << 10))
+        .layer(from_fn(sealed))
+        .with_state(app)
+}
+
+type Ax = State<Arc<App>>;
+/// Dashboard yang boleh dilihat pemegang tautan ini.
+#[derive(Clone, Copy)]
+struct Guest(i64);
+
+fn closed() -> Fail {
+    Fail { status: 401, ..Fail::new("This link no longer works.") }
+}
+async fn invited(State(a): Ax, mut req: Request, next: Next) -> Response {
+    let token = req.headers().get("x-tilik").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let find = || a.links().ok()?.into_iter().find(|l| l.token == token).map(|l| Guest(l.board));
+    let Some(g) = find() else { return closed().into_response() };
+    req.extensions_mut().insert(g);
+    let r = next.run(req).await;
+    // Tautannya bisa saja dimatikan selama kuerinya berjalan.
+    if find().is_some() { r } else { closed().into_response() }
+}
+/// Halamannya sama dengan halaman Tilik sendiri, dan tidak berisi data.
+async fn page(headers: axum::http::HeaderMap, req: Request) -> Response {
+    let path = req.uri().path();
+    let known = path.starts_with("/s/") || !path.starts_with("/api/") && path.contains('.');
+    if known { api::asset(headers, req).await } else { StatusCode::NOT_FOUND.into_response() }
+}
+async fn sealed(req: Request, next: Next) -> Response {
+    let mut r = next.run(req).await;
+    api::seal(&mut r);
+    // Sambungan yang menganggur tidak menghabiskan tempat untuk orang lain.
+    r.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+    r
+}
+
+/// Dashboard seperti yang dilihat tamu, dan bahan untuk menjawab permintaannya.
+struct Shown {
+    /// Filternya, seperti yang tersimpan.
+    params: Vec<Value>,
+    cards: HashMap<i64, (Card, Value)>,
+    view: Value,
+    /// Berubah kalau yang dilihat tamu berubah.
+    rev: String,
+}
+/// Yang dibutuhkan halamannya dari sebuah pertanyaan: hitungannya apa saja.
+fn gist(ask: &Ask) -> Value {
+    match ask {
+        Ask::Query(q) => json!({ "query": { "aggs": q.aggs.iter().map(|a| json!({ "fn": a.func })).collect::<Vec<_>>() } }),
+        Ask::Native(_) => json!({ "native": {} }),
+    }
+}
+fn shown(a: &App, id: i64) -> Res<Shown> {
+    let b: Board = a.store.board(id)?;
+    let meta = a.store.meta();
+    let params: Vec<Value> = b.params.as_array().cloned().unwrap_or_default();
+    let mut cards = HashMap::new();
+    let mut tiles = Vec::new();
+    for t in b.tiles {
+        let mut opts = json!({});
+        for k in ["text", "tab", "title"] {
+            if !t.opts[k].is_null() {
+                opts[k] = t.opts[k].clone();
+            }
+        }
+        let mut v = json!({ "id": t.id, "kind": t.kind, "x": t.x, "y": t.y, "w": t.w, "h": t.h });
+        if let Some(c) = t.card_id {
+            let c = a.store.card(c)?;
+            let ask = json!(c.ask);
+            // Hanya apakah filternya berpengaruh. Kolomnya sendiri tidak disebut.
+            for p in &params {
+                if let Some(r) = bind::reach(&ask, &t.opts["maps"], p) {
+                    opts["maps"][bind::text(p, "id")] = json!(!matches!(r, Reach::Idle));
+                }
+            }
+            v["card"] = json!({ "name": c.name, "description": c.description, "viz": c.viz, "ask": gist(&c.ask), "trashed": c.trashed_at.is_some() });
+            cards.insert(t.id, (c, t.opts));
+        }
+        v["opts"] = opts;
+        tiles.push(v);
+    }
+    let filters: Vec<Value> = params.iter().enumerate().map(|(i, p)| {
+        let mut v = json!({});
+        for k in ["id", "name", "type", "default", "by"] {
+            if !p[k].is_null() {
+                v[k] = p[k].clone();
+            }
+        }
+        if let Some((_, f)) = p["field"].as_i64().and_then(|f| meta.field(f)) {
+            v["field"] = json!({ "id": i, "label": f.label, "ty": f.ty, "semantic": f.semantic, "coerce": f.coerce, "stats": f.stats.as_ref().map(|s| json!({ "distinct": s.distinct })) });
+        }
+        v
+    }).collect();
+    let mut view = json!({ "name": b.name, "description": b.description, "params": filters, "tiles": tiles });
+    let sum = ring::digest::digest(&ring::digest::SHA256, view.to_string().as_bytes());
+    let rev: String = sum.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    view["rev"] = json!(rev);
+    Ok(Shown { params, cards, view, rev })
+}
+impl Shown {
+    /// Halaman tamunya masih memakai susunan yang lama, jadi harus dimuat ulang.
+    fn check(&self, rev: &str) -> Res<()> {
+        if self.rev == rev { Ok(()) } else { Err(Fail { status: 409, ..Fail::new("This dashboard was changed.") }) }
+    }
+    /// Isi filter dari tamu, dibatasi ke filter yang ada dan ke bagian yang memang dimiliki sebuah filter.
+    fn pure(&self, picked: &Picked) -> Picked {
+        const UNITS: [&str; 5] = ["day", "week", "month", "quarter", "year"];
+        self.params.iter().filter_map(|p| {
+            let (id, v) = (bind::text(p, "id"), picked.get(bind::text(p, "id"))?);
+            let clean = if p["type"] == "unit" {
+                json!(v.as_str().filter(|u| UNITS.contains(u))?)
+            } else {
+                json!({ "op": v["op"].as_str()?, "args": v["args"].as_array().filter(|l| l.len() <= 1000)? })
+            };
+            Some((id.to_string(), clean))
+        }).collect()
+    }
+}
+/// Pesan dari database bisa menyebut tabel, SQL, atau alamat servernya, jadi tamu hanya mendapat pesan umum.
+fn vague(e: Fail) -> Fail {
+    match e.status {
+        422 => Fail { detail: None, ..e },
+        _ => Fail::new("Try again later, or tell the person who shared this dashboard."),
+    }
+}
+
+async fn boot(State(a): Ax, Extension(g): Extension<Guest>) -> Result<Json<Value>, Fail> {
+    let s = |k: &str, d: &str| a.store.setting(k).unwrap_or_else(|| d.to_string());
+    Ok(Json(json!({
+        "name": a.store.board(g.0)?.name, "version": env!("CARGO_PKG_VERSION"), "timezone": a.tz().name(), "now": a.now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "settings": { "theme": "system", "week_start": s("week_start", "monday"), "currency": s("currency", "Rp"), "number_style": s("number_style", "en") },
+    })))
+}
+async fn board(State(a): Ax, Extension(g): Extension<Guest>) -> Result<Json<Value>, Fail> {
+    Ok(Json(shown(&a, g.0).map_err(vague)?.view))
+}
+
+#[derive(Deserialize)]
+struct CardIn {
+    rev: String,
+    tile: i64,
+    #[serde(default)]
+    picked: Picked,
+}
+async fn card(State(a): Ax, Extension(g): Extension<Guest>, Json(x): Json<CardIn>) -> Result<Response, Fail> {
+    let b = shown(&a, g.0).map_err(vague)?;
+    b.check(&x.rev)?;
+    let (c, opts) = b.cards.get(&x.tile).filter(|(c, _)| c.trashed_at.is_none()).ok_or_else(|| Fail::not_found("The card"))?;
+    let (body, _) = bind::asked(&json!(c.ask), &c.viz, &opts["maps"], &b.params, &b.pure(&x.picked));
+    let extra: Extra = serde_json::from_value(body.clone()).map_err(|_| Fail::new("This filter can't be used."))?;
+    let goal: Option<Goal> = serde_json::from_value(body["goal"].clone()).unwrap_or_default();
+    let run = async {
+        let aim = async {
+            match &goal {
+                Some(g) => Some(a.target(g).await),
+                None => None,
+            }
+        };
+        let (out, goal) = tokio::join!(a.run(&c.ask, &extra), aim);
+        Ok(json!(public(Answer { goal, ..out.map_err(vague)? }, &c.viz)))
+    };
+    let key = format!("{}{}{}", a.key(&c.ask, &extra), json!(goal), c.viz);
+    Ok(api::json_text(a.share.once(key, run).await?))
+}
+/// Hasil tanpa keterangan tentang asalnya, dan tanpa isi kolom yang disembunyikan di tabelnya.
+fn public(mut x: Answer, viz: &Value) -> Answer {
+    let hide: Vec<&str> = viz["hide"].as_array().filter(|_| viz["type"].as_str().is_none_or(|t| t == "table")).into_iter().flatten().filter_map(Value::as_str).collect();
+    for (i, c) in x.rows.cols.iter_mut().enumerate() {
+        *c = OutCol { field_id: None, r: None, ..c.clone() };
+        // Kolomnya sendiri tetap ada, karena urutannya dipakai untuk mengenali hitungannya.
+        if hide.contains(&c.name.as_str()) {
+            c.label.clear();
+            x.rows.rows.iter_mut().for_each(|r| r[i] = Value::Null);
+        }
+    }
+    x.copies.clear();
+    x.goal = x.goal.map(|t| Target { cols: vec![], error: t.error.map(|_| "Its number can't be read right now.".into()), ..t });
+    x
+}
+
+#[derive(Deserialize)]
+struct ChoicesIn {
+    rev: String,
+    /// Urutan filternya di dashboard.
+    param: usize,
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    picked: Picked,
+    /// Hanya periksa apakah nilai-nilai ini masih ada.
+    #[serde(default)]
+    only: Vec<Value>,
+}
+/// Pilihan isi sebuah filter. Yang bisa dibaca hanya kolom yang dipilih pemiliknya untuk filter itu.
+async fn choices(State(a): Ax, Extension(g): Extension<Guest>, Json(x): Json<ChoicesIn>) -> Result<Response, Fail> {
+    let b = shown(&a, g.0).map_err(vague)?;
+    b.check(&x.rev)?;
+    let p = b.params.get(x.param).filter(|p| p["type"] == "text").ok_or_else(|| Fail::not_found("The filter"))?;
+    let field = p["field"].as_i64().ok_or_else(|| Fail::not_found("The filter"))?;
+    let links = |f: i64| {
+        let meta = a.store.meta();
+        let db = meta.field(f)?.0.db_id;
+        let mut all: Vec<_> = meta.tables.values().filter(|t| t.db_id == db).map(|t| (t.id, t.fields.iter().map(|f| (f.id, f.fk_field)).collect())).collect();
+        all.sort_by_key(|t: &(i64, Vec<_>)| t.0);
+        Some(Links::new(all))
+    };
+    let mut like = Like::default();
+    b.cards.values().for_each(|(c, opts)| like.add(&json!(c.ask), &opts["maps"]));
+    let from = bind::narrow(p, &b.params, &b.pure(&x.picked), links, &like).unwrap_or(Value::Null);
+    let only: Vec<Value> = x.only.into_iter().filter(|v| !v.is_array() && !v.is_object()).take(1000).collect();
+    let q: String = x.q.chars().take(200).collect();
+    let key = json!(["choices", field, from, only, q, a.tz().name()]).to_string();
+    let run = async { api::choices(&a, field, from, only, &q).await.map_err(vague) };
+    Ok(api::json_text(a.share.once(key, run).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drivers::ConnSpec;
+    use crate::last::Last;
+    use crate::query::sql::Dialect;
+    use crate::store::Tile;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Kirim satu permintaan ke pintu tamu. 0: pintunya tertutup.
+    async fn ask(port: u16, line: &str, token: &str, body: Value) -> (u16, Value) {
+        let Ok(mut s) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await else { return (0, Value::Null) };
+        let body = if body.is_null() { String::new() } else { body.to_string() };
+        s.write_all(format!("{line} HTTP/1.1\r\nHost: 192.168.1.5:{port}\r\nX-Tilik: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).await.unwrap();
+        let (head, body) = got.split_once("\r\n\r\n").unwrap();
+        assert!(head.to_lowercase().contains("content-security-policy") && head.to_lowercase().contains("connection: close"), "{head}");
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap_or_default())
+    }
+    /// Pesanan di dua kota, dan dashboard yang menampilkannya.
+    async fn shop(name: &str) -> (Arc<App>, i64, impl Fn(&str) -> i64) {
+        let dir = std::env::temp_dir().join(format!("tilik-share-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("shop.sqlite");
+        rusqlite::Connection::open(&file).unwrap().execute_batch(
+            "CREATE TABLE city(id INTEGER PRIMARY KEY, city TEXT, area TEXT); INSERT INTO city VALUES(1, 'Bandung', 'West'), (2, 'Solo', 'Middle');
+             CREATE TABLE sale(id INTEGER PRIMARY KEY, city_id INTEGER REFERENCES city(id), amount INTEGER, buyer TEXT);
+             INSERT INTO sale VALUES(1, 1, 10, 'Hidden Ana'), (2, 2, 5, 'Hidden Budi'), (3, 1, 7, 'Hidden Cici');",
+        ).unwrap();
+        // Tiap tes punya portnya sendiri, supaya tidak berebut saat berjalan bersamaan.
+        let free = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap().local_addr().unwrap().port();
+        Here { id: String::new(), port: Some(free) }.write(&dir).unwrap();
+        let app = Arc::new(App::new(Store::memory().unwrap(), Last::none(), dir));
+        let db = app.store.add_source("Shop", Dialect::Sqlite, &ConnSpec { path: Some(file.to_string_lossy().into_owned()), ..Default::default() }, "user").unwrap();
+        app.sync(db).await.unwrap();
+        let meta = app.store.meta();
+        let field = move |n: &str| {
+            let (t, f) = n.split_once('.').unwrap();
+            meta.tables.values().find(|x| x.name == t).unwrap().fields.iter().find(|x| x.name == f).unwrap().id
+        };
+        (app, db, field)
+    }
+    fn save(app: &App, name: &str, ask: Value, viz: Value) -> i64 {
+        app.store.save_card(&serde_json::from_value(json!({ "name": name, "ask": ask, "viz": viz })).unwrap()).unwrap()
+    }
+    fn tile(card: i64, y: i64, maps: Value) -> Tile {
+        serde_json::from_value(json!({ "card_id": card, "x": 0, "y": y, "w": 12, "h": 4, "opts": { "maps": maps, "jump": { "board": 77 } } })).unwrap()
+    }
+    fn make(app: &App, params: Value, tiles: Vec<Tile>) -> i64 {
+        app.store.save_board(&Board { tiles, ..serde_json::from_value(json!({ "name": "Sales", "params": params })).unwrap() }).unwrap()
+    }
+    async fn link(app: &Arc<App>, board: i64) -> (u16, String) {
+        app.share_on(board).await.unwrap();
+        let port = app.share.door.lock().await.as_ref().unwrap().0;
+        (port, app.links().unwrap().into_iter().find(|l| l.board == board).unwrap().token)
+    }
+
+    #[tokio::test]
+    async fn a_link_shows_one_dashboard_and_nothing_else() {
+        let (app, db, f) = shop("one").await;
+        let city = json!({ "field": f("city.city"), "via": f("sale.city_id") });
+        let sums = save(&app, "Sum", json!({ "query": { "db": db, "source": { "table": app.store.meta().field(f("sale.id")).unwrap().0.id }, "aggs": [{ "fn": "sum", "col": { "field": f("sale.amount") } }], "groups": [{ "col": city }] } }), json!({ "type": "bar" }));
+        let rows = save(&app, "Rows", json!({ "native": { "db": db, "sql": "SELECT buyer, amount FROM sale JOIN city ON city.id = city_id WHERE {{place}}", "vars": { "place": { "type": "field", "field": f("city.city") } } } }), json!({ "type": "table", "hide": ["buyer"] }));
+        let bad = save(&app, "Broken", json!({ "native": { "db": db, "sql": "SELECT * FROM nowhere" } }), json!({}));
+        let asks = save(&app, "Asks", json!({ "native": { "db": db, "sql": "SELECT {{n}} AS n", "vars": { "n": { "type": "number", "label": "Size" } } } }), json!({}));
+        let params = json!([{ "id": "city", "name": "City", "type": "text", "field": f("city.city"), "by": ["area"] }, { "id": "area", "name": "Area", "type": "text", "field": f("city.area") }, { "id": "when", "name": "Time", "type": "date" }]);
+        let id = make(&app, params, vec![tile(sums, 0, json!({ "city": { "col": city } })), tile(rows, 4, json!({ "city": { "var": "place" } })), tile(bad, 8, json!({})), tile(asks, 12, json!({}))]);
+        let other = make(&app, json!([]), vec![tile(sums, 0, json!({}))]);
+        assert!(app.share.door.lock().await.is_none());
+        let (port, token) = link(&app, id).await;
+
+        // Tanpa tautan yang benar tidak ada jawaban, juga dengan kunci milik Tilik sendiri.
+        for t in ["", "0", &token[1..], app.door.key()] {
+            assert_eq!(ask(port, "GET /api/board", t, Value::Null).await.0, 401);
+        }
+        // Yang lain tidak ada di pintu ini.
+        for line in ["GET /api/sources".into(), "GET /api/library".into(), "POST /api/run".into(), "GET /api/shares".into(), format!("GET /api/boards/{other}"), "GET /api/settings".into(), "GET /".into(), "GET /dashboard/1".into()] {
+            assert_eq!(ask(port, &line, &token, Value::Null).await.0, 404, "{line}");
+        }
+        assert_eq!(ask(port, "GET /api/boot", &token, Value::Null).await.1["name"], "Sales");
+        let (code, b) = ask(port, "GET /api/board", &token, Value::Null).await;
+        assert_eq!((code, b["tiles"].as_array().unwrap().len()), (200, 4));
+        let told = b.to_string();
+        for secret in ["SELECT", "nowhere", "sale", "jump", "\"db\"", "\"source\"", "via"] {
+            assert!(!told.contains(secret), "{secret} in {told}");
+        }
+        assert_eq!((&b["tiles"][0]["opts"]["maps"], &b["tiles"][2]["opts"]["maps"], &b["params"][1]["field"]["id"]), (&json!({ "city": true }), &Value::Null, &json!(1)));
+
+        let get = async |i: usize, picked: Value| ask(port, "POST /api/card", &token, json!({ "rev": b["rev"], "tile": b["tiles"][i]["id"], "picked": picked })).await;
+        let solo = json!({ "city": { "op": "=", "args": ["Solo"] } });
+        assert_eq!(get(0, json!({})).await.1["rows"].as_array().unwrap().len(), 2);
+        let (_, r) = get(0, solo.clone()).await;
+        assert_eq!((&r["rows"], &r["cols"][0]["r"], &r["cols"][0]["field_id"]), (&json!([["Solo", 5]]), &Value::Null, &Value::Null));
+        // Kolom yang disembunyikan di tabelnya tidak ikut terkirim.
+        let (_, r) = get(1, solo).await;
+        assert_eq!((&r["rows"], &r["cols"][0]["label"]), (&json!([[null, 5]]), &json!("")));
+        // Yang bukan isi sebuah filter dibuang: rumus, kolom, dan filter yang tidak ada di dashboard ini.
+        let (_, r) = get(0, json!({ "city": { "op": "=", "args": ["Solo"], "expr": "1 = 1", "col": { "field": f("sale.buyer") } }, "x": { "op": "=", "args": [1] } })).await;
+        assert_eq!(r["rows"], json!([["Solo", 5]]));
+        assert_eq!(get(0, json!({ "city": { "op": "1 = 1 OR", "args": ["Solo"] } })).await.0, 400);
+        // Pesan galatnya tidak menyebut isi databasenya. Yang perlu diisi tetap diberitahukan.
+        let (code, e) = get(2, json!({})).await;
+        assert!(code == 400 && e["detail"].is_null() && !e.to_string().contains("nowhere"), "{e}");
+        assert_eq!(get(3, json!({})).await.1["error"], "Enter a value for \"Size\" first.");
+        assert_eq!(ask(port, "POST /api/card", &token, json!({ "rev": b["rev"], "tile": 999 })).await.0, 404);
+
+        let pick = async |more: Value| {
+            let mut v = json!({ "rev": b["rev"], "param": 0 });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            ask(port, "POST /api/choices", &token, v).await
+        };
+        assert_eq!(pick(json!({})).await.1, json!({ "more": false, "values": ["Bandung", "Solo"] }));
+        assert_eq!(pick(json!({ "q": "ban" })).await.1["values"], json!(["Bandung"]));
+        assert_eq!(pick(json!({ "only": ["Solo", "Gone"] })).await.1["values"], json!(["Solo"]));
+        // Disempitkan filter lain, dan tidak dengan filter yang tidak dipilih pemiliknya.
+        assert_eq!(pick(json!({ "picked": { "area": { "op": "=", "args": ["Middle"] } } })).await.1["values"], json!(["Solo"]));
+        assert_eq!(pick(json!({ "param": 1, "picked": { "city": { "op": "=", "args": ["Solo"] } } })).await.1["values"], json!(["Middle", "West"]));
+        assert_eq!((pick(json!({ "param": 2 })).await.0, pick(json!({ "param": 9 })).await.0), (404, 404));
+
+        // Setelah dashboardnya diubah, halaman yang lama harus dimuat ulang.
+        let mut now = app.store.board(id).unwrap();
+        now.tiles.truncate(1);
+        app.store.save_board(&now).unwrap();
+        assert_eq!(get(0, json!({})).await.0, 409);
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+
+    #[tokio::test]
+    async fn turning_a_link_off_works_at_once() {
+        let (app, _, _) = shop("off").await;
+        let (a, b) = (make(&app, json!([]), vec![]), make(&app, json!([]), vec![]));
+        let ((port, one), (_, two)) = (link(&app, a).await, link(&app, b).await);
+        let code = async |t: &str| ask(port, "GET /api/board", t, Value::Null).await.0;
+        assert_eq!((code(&one).await, code(&two).await), (200, 200));
+        // Dibagikan lagi: tautannya tetap sama.
+        assert_eq!(link(&app, a).await.1, one);
+        app.share_off(a).await.unwrap();
+        assert_eq!((code(&one).await, code(&two).await), (401, 200));
+        assert_ne!(link(&app, a).await.1, one);
+        app.share_off(a).await.unwrap();
+
+        // Di tempat sampah tautannya tidak berlaku, dan pintunya tertutup karena tidak ada lagi yang dibagikan.
+        app.store.trash("board", b, true).unwrap();
+        assert_eq!(code(&two).await, 401);
+        app.share_check().await;
+        for _ in 0..50 {
+            if code(&two).await == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!((code(&two).await, app.share.door.lock().await.is_none()), (0, true));
+        app.store.trash("board", b, false).unwrap();
+        app.share_check().await;
+        // Portnya diingat, jadi tautan yang sudah dikirim berlaku lagi.
+        assert_eq!(code(&two).await, 200);
+        app.share_off(b).await.unwrap();
+        let (again, two) = link(&app, b).await;
+        assert_eq!((again, code(&two).await), (port, 200));
+        let folder = app.store.save_folder(0, "Old", None).unwrap();
+        app.store.move_item("board", b, Some(folder)).unwrap();
+        app.store.trash("folder", folder, true).unwrap();
+        assert_eq!(code(&two).await, 401);
+
+        // Nomor yang dipakai lagi tidak mewarisi tautannya.
+        app.store.trash("board", b, true).unwrap();
+        app.store.purge("board", b).unwrap();
+        assert_eq!(make(&app, json!([]), vec![]), b);
+        assert!(app.links().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+
+    #[tokio::test]
+    async fn another_computer_does_not_open_the_door() {
+        let (app, _, _) = shop("two").await;
+        let id = make(&app, json!([]), vec![]);
+        link(&app, id).await;
+        std::fs::remove_file(app.place.home.join(FILE)).unwrap();
+        app.share_check().await;
+        assert!(app.links().unwrap().is_empty() && app.share.door.lock().await.is_none());
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+
+    #[tokio::test]
+    async fn people_who_look_at_the_same_card_share_one_query() {
+        let (hub, n) = (&Hub::default(), &std::sync::atomic::AtomicUsize::new(0));
+        let one = |bad: bool| hub.once(bad.to_string(), async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if bad { Err(Fail::new("no")) } else { Ok(json!(1)) }
+        });
+        let (a, b) = tokio::join!(one(false), one(false));
+        assert_eq!((a.unwrap(), b.unwrap(), one(false).await.unwrap()), ("1".into(), "1".into(), "1".into()));
+        assert_eq!(n.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(one(true).await.is_err());
+        // Yang ditinggalkan sebelum selesai tidak tertahan, dan dihitung lagi untuk yang berikutnya.
+        assert!(tokio::time::timeout(Duration::from_millis(1), hub.once("x".into(), async { std::future::pending().await })).await.is_err());
+        assert_eq!(hub.once("x".into(), async { Ok(json!(2)) }).await.unwrap(), "2");
+    }
+}

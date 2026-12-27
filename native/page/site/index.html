@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Tilik</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="modulepreload" href="/nsh.js">
+<link rel="preload" href="/tilik.wasm" as="fetch" type="application/wasm" crossorigin>
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<div id="app"></div>
+<div id="old" hidden>
+<h1>This web engine is too old</h1>
+<p>Tilik can't be drawn here. Update your browser, or install the latest system updates, then open Tilik again.</p>
+<p><button type="button" hidden>Open in browser</button></p>
+</div>
+<div id="shut" hidden>
+<h1>Open Tilik to see your data</h1>
+<p>Only pages that Tilik opens itself can show your data. Open Tilik as you usually do. If it opens in this browser, this page continues by itself.</p>
+<p>Do you want to use Tilik in the browser instead of its own window? Start it with <code>tilik --browser</code>.</p>
+</div>
+<div id="off" hidden>
+<h1>This link doesn't work</h1>
+<p>It was turned off, or part of the address is missing. Ask the person who shared this dashboard for a new link.</p>
+</div>
+<noscript>Tilik needs JavaScript to show your data.</noscript>
+<script type="module" src="/start.js"></script>
+</body>
+</html>

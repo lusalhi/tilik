@@ -1,0 +1,435 @@
+//! Kanvas slide: menggambar, memilih, menggeser, mengubah ukuran, dan mengetik langsung di tempatnya.
+use crate::data::dropped;
+use crate::deck::{El, GRIPS, Grip, H, Rect, Run, T, W, slide_to, stretch, told};
+use crate::hue::solid;
+use crate::look::*;
+use crate::over::{Row, choice, item, risky};
+use crate::picks;
+use crate::slides::{Show, stroke};
+use crate::soft::*;
+use crate::stage::{Lines, lay, sized};
+use crate::ui::*;
+use nsh_core::element::input;
+use nsh_core::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+const BACK: AdaptiveColor = AdaptiveColor::rgb(0xeceff1, 0x101214);
+const GUIDE: AdaptiveColor = AdaptiveColor::rgb(0xcb4621, 0xcb4621);
+const PICK: AdaptiveColor = AdaptiveColor::rgb(0x4355c9, 0x4355c9);
+const HALO: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xffffff);
+/// Ruang kosong di sekeliling slide.
+const AIR: (f64, f64) = (40.0, 28.0);
+const ZOOMS: [f64; 7] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// Perbesaran yang sedang berlaku.
+pub fn scale(s: Show) -> f64 {
+    let (z, (w, h)) = (s.zoom.get(), s.area.get());
+    if z > 0.0 { z } else { ((w - AIR.0 * 2.0) / W).min((h - AIR.1 * 2.0) / H).clamp(0.1, 3.0) }
+}
+pub fn zooms(s: Show) -> View {
+    let k = move || format!("{}%", (scale(s) * 100.0).round());
+    let me = element_ref();
+    row().element_ref(&me).h(p(32.0)).px(p(8.0)).gap(p(5.0)).rounded(p(8.0)).text_color(INK2).cursor_pointer().soft().hover(|s| s.bg(WASH).text_color(INK)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Zoom").tooltip(hint("Zoom"))
+        .child(icon("zoom", 15.0)).child(say(move || SharedString::from(k()), 500, 13.0, 19.5).min_w(p(34.0)))
+        .on_press(move || {
+            let now = s.zoom.get_untracked();
+            let mut rows = vec![choice("Fit", now == 0.0, move || s.zoom.set(0.0)), Row::Line];
+            rows.extend(ZOOMS.map(|z| choice(format!("{}%", z * 100.0), now == z, move || s.zoom.set(z))));
+            s.sh.menu_by(&me, rows);
+        })
+}
+
+/// Yang sedang dilakukan tetikus di atas kanvas.
+#[derive(Clone)]
+enum Hold {
+    /// Menggeser yang dipilih: kotak semula, letak semula tiap elemen, dan elemen lain untuk disejajarkan.
+    Move { tag: String, frame: Rect, from: Vec<(String, f64, f64)>, others: Vec<Rect>, moved: bool, again: bool },
+    Size { tag: String, id: String, grip: Grip, was: Rect, others: Vec<Rect>, keep: bool },
+    /// Menandai banyak elemen sekaligus dengan menarik kotak di tempat kosong.
+    Net { x: f64, y: f64 },
+}
+fn rect(e: &El) -> Rect {
+    (e.x, e.y, e.w, e.h)
+}
+fn others(s: Show, but: &[String]) -> Vec<Rect> {
+    let (dress, here, every) = (s.dress.get_untracked(), s.here.get_untracked(), s.every.get_untracked());
+    here.els.iter().chain(every.iter()).filter(|e| !but.contains(&e.id)).chain(dress.fixed(&here)).map(rect).collect()
+}
+/// Letak kursor di sebuah tulisan yang ditunjuk, dalam satuan UTF-16.
+fn caret_at(l: &Lines, text: &str, x: f64, y: f64) -> u32 {
+    let line = l.face.size * l.face.line;
+    let i = ((y / line).floor().max(0.0) as usize).min(l.rows.len().saturating_sub(1));
+    let mut from = 0;
+    for r in &l.rows[..i] {
+        from = text[from..].find(&r.s).map_or(from, |k| from + k + r.s.len());
+    }
+    let Some(r) = l.rows.get(i) else { return 0 };
+    from = text[from..].find(&r.s).map_or(from, |k| from + k);
+    let wide = |s: &str| crate::stage::span_of(&l.face, s);
+    let mut best = (f64::MAX, 0);
+    for k in r.s.char_indices().map(|c| c.0).chain([r.s.len()]) {
+        let d = (r.x + wide(&r.s[..k]) - x).abs();
+        if d < best.0 {
+            best = (d, k);
+        }
+    }
+    text[..from + best.1].encode_utf16().count() as u32
+}
+
+pub fn easel(s: Show) -> View {
+    let net: Signal<Option<Rect>> = signal(None);
+    let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
+    let over: Signal<Option<String>> = signal(None);
+    let drop = signal(false);
+    let k = computed(move || scale(s));
+    // Besar bidang yang digulir, dan letak slidenya di situ.
+    let room = computed(move || {
+        let ((w, h), k) = (s.area.get(), k.get());
+        ((W * k + AIR.0 * 2.0).max(w), (H * k + AIR.1 * 2.0).max(h))
+    });
+    let spot = computed(move || {
+        let ((w, h), k) = (room.get(), k.get());
+        (((w - W * k) / 2.0).round(), ((h - H * k) / 2.0).round())
+    });
+    // Letak di layar menjadi letak di slide.
+    let to = move |x: f64, y: f64| {
+        let ((ox, oy), k) = (spot.get_untracked(), k.get_untracked());
+        ((x - ox) / k, (y - oy) / k)
+    };
+
+    let marks = computed(move || s.marks(&s.here.get()));
+    let paper = canvas(move || {
+        marks.with(|_| ());
+        let (_keep, here, hide) = ((s.dress.get(), s.every.get()), s.here.get(), s.typing.with(|t| t.as_ref().map(|t| t.id.clone())));
+        sized(untracked(|| s.draw(&here, true, hide.as_deref())), k.get()).painter(false)
+    }).w(move || p(W * k.get())).h(move || p(H * k.get())).pointer_events(PointerEvents::None);
+    let sheet = view().absolute().left(move || p(spot.get().0)).top(move || p(spot.get().1)).pointer_events(PointerEvents::None)
+        .shadow(vec![shadow(1.0, 3.0, 0.0, 0x17191c1f), shadow(12.0, 32.0, 0.0, 0x17191c1a)]).child(paper);
+
+    let (h1, h2, h3, h4) = (hold.clone(), hold.clone(), hold.clone(), hold.clone());
+    let last: Cell<Option<(String, f64)>> = Cell::new(None);
+    let field = element_ref();
+    let press = view().element_ref(&field).absolute().inset(p(0.0)).claim_touches(TouchClaim::on_start()).keep_touches(true)
+        .cursor(move || match over.get() {
+            Some(id) if s.sel.with(|l| **l == [id.clone()]) && s.find(&id).is_some_and(|x| x.1.t == T::Text) => Cursor::Text,
+            Some(_) => Cursor::Move,
+            None => Cursor::Default,
+        })
+        .on_mouse_move(move |e: &MouseEvent| {
+            let (x, y) = to(e.position.x.0 as f64, e.position.y.0 as f64);
+            let now = s.hit(x, y).map(|h| h.1.id);
+            if over.with_untracked(|o| *o != now) {
+                over.set(now);
+            }
+        })
+        .on_mouse_leave(move |_: &MouseEvent| over.set(None))
+        .on_responder_grant(move |e: &ResponderEvent| {
+            let (x, y) = to(e.location.x.0 as f64, e.location.y.0 as f64);
+            s.sh.shut();
+            s.finish();
+            let Some((_, el)) = s.hit(x, y) else {
+                if !e.modifiers.shift {
+                    s.pick(Vec::new());
+                }
+                *h1.borrow_mut() = Some(Hold::Net { x, y });
+                return;
+            };
+            let was = s.sel.get_untracked();
+            let on = was.contains(&el.id);
+            if e.modifiers.shift {
+                s.pick(if on { was.iter().filter(|i| **i != el.id).cloned().collect() } else { was.iter().cloned().chain([el.id.clone()]).collect() });
+            } else if !on {
+                s.pick(vec![el.id.clone()]);
+            }
+            let ids = s.sel.get_untracked();
+            let Some(frame) = untracked(|| s.frame()) else { return };
+            let from = ids.iter().filter_map(|id| s.find(id).map(|(_, e)| (id.clone(), e.x, e.y))).collect();
+            // Klik kedua di tulisan yang sudah dipilih berarti ingin mengetik.
+            *h1.borrow_mut() = Some(Hold::Move { tag: stroke(), frame, from, others: others(s, &ids), moved: false, again: on && was.len() == 1 && !e.modifiers.shift });
+        })
+        .on_responder_move(move |e: &ResponderEvent| {
+            let k = k.get_untracked();
+            let mut by = (e.gesture.delta.x.0 as f64 / k, e.gesture.delta.y.0 as f64 / k);
+            let free = e.modifiers.alt || e.modifiers.ctrl;
+            match h2.borrow_mut().as_mut() {
+                Some(Hold::Move { tag, frame, from, others, moved, .. }) => {
+                    if !*moved && (by.0 * k).abs() < 3.0 && (by.1 * k).abs() < 3.0 {
+                        return;
+                    }
+                    *moved = true;
+                    if e.modifiers.shift {
+                        // Shift: hanya mendatar atau tegak.
+                        if by.0.abs() > by.1.abs() { by.1 = 0.0 } else { by.0 = 0.0 }
+                    }
+                    let (to, guides) = slide_to(*frame, by, others, free);
+                    let (dx, dy) = (to.0 - frame.0, to.1 - frame.1);
+                    s.guides.set(Rc::new(guides));
+                    let ids: Vec<String> = from.iter().map(|f| f.0.clone()).collect();
+                    s.change(tag, &ids, |e| if let Some(f) = from.iter().find(|f| f.0 == e.id) {
+                        (e.x, e.y) = (f.1 + dx, f.2 + dy);
+                    });
+                }
+                Some(Hold::Net { x, y }) => {
+                    let (x2, y2) = (*x + by.0, *y + by.1);
+                    net.set(Some((x.min(x2), y.min(y2), by.0.abs(), by.1.abs())));
+                }
+                _ => {}
+            }
+        })
+        .on_responder_release(move |e: &ResponderEvent| {
+            s.guides.set(Rc::default());
+            let done = h3.borrow_mut().take();
+            match done {
+                Some(Hold::Net { .. }) => {
+                    let Some(r) = net.get_untracked() else { return };
+                    net.set(None);
+                    if r.2 > 3.0 || r.3 > 3.0 {
+                        // Yang tampil di semua slide tidak ikut, supaya menghapus atau menggesernya tidak mengubah slide lain. Itu dipilih dengan klik.
+                        let hit = |e: &&El| e.x < r.0 + r.2 && e.x + e.w > r.0 && e.y < r.1 + r.3 && e.y + e.h > r.1;
+                        let ids = s.here.with_untracked(|h| h.els.iter().filter(hit).map(|e| e.id.clone()).collect::<Vec<_>>());
+                        s.pick(ids);
+                    }
+                }
+                Some(Hold::Move { moved: false, again, from, .. }) if !e.modifiers.shift => {
+                    let (x, y) = to(e.location.x.0 as f64, e.location.y.0 as f64);
+                    let Some((_, el)) = s.hit(x, y).filter(|h| from.iter().any(|f| f.0 == h.1.id)) else { return };
+                    let twice = last.replace(Some((el.id.clone(), e.timestamp))).is_some_and(|l| l.0 == el.id && e.timestamp - l.1 < 450.0);
+                    let page = (e.page.x.0 as f64, e.page.y.0 as f64);
+                    if el.t == T::Hole || el.num && el.ph {
+                        if from.len() > 1 {
+                            s.pick(vec![el.id.clone()]);
+                        }
+                        return if s.tpl { } else { picks::fill(s, &el, page) };
+                    }
+                    if el.t == T::Text && (again || twice || el.ph) {
+                        return write(s, &el, x - el.x, y - el.y, page);
+                    }
+                    if from.len() > 1 {
+                        s.pick(vec![el.id]);
+                    }
+                }
+                _ => {}
+            }
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            h4.borrow_mut().take();
+            net.set(None);
+            s.guides.set(Rc::default());
+        })
+        .on_context_menu(move |e: &ContextMenuEvent| {
+            let (x, y) = to(e.position.x.0 as f64, e.position.y.0 as f64);
+            s.finish();
+            match s.hit(x, y) {
+                Some((_, el)) if !s.sel.with_untracked(|l| l.contains(&el.id)) => s.pick(vec![el.id]),
+                Some(_) => {}
+                None => s.pick(Vec::new()),
+            }
+            s.sh.pop(e.page_position.x.0 as f64, e.page_position.y.0 as f64, false, menu(s));
+        });
+
+    // Kotak sebuah elemen di layar.
+    let place = move |r: Rect| {
+        let ((ox, oy), k) = (spot.get(), k.get());
+        (ox + r.0 * k, oy + r.1 * k, r.2 * k, r.3 * k)
+    };
+    let boxed = move |r: Rect, wide: f64| {
+        let r = place(r);
+        view().absolute().left(p(r.0)).top(p(r.1)).w(p(r.2)).h(p(r.3)).pointer_events(PointerEvents::None)
+            .child(view().absolute().inset(p(-1.5)).border(p(1.5)).border_color(HALO))
+            .child(view().absolute().inset(p(0.0)).border(p(wide)).border_color(PICK))
+            .when(wide > 1.6, |v| v.child(view().absolute().inset(p(wide)).border(p(1.0)).border_color(HALO)))
+    };
+    let picked = dynamic(move || {
+        let (ids, here, every) = (s.sel.get(), s.here.get(), s.every.get());
+        let typing = s.typing.with(|t| t.as_ref().map(|t| t.id.clone()));
+        let hover = over.get().filter(|o| !ids.contains(o) && typing.is_none());
+        let all: Vec<&El> = here.els.iter().chain(every.iter()).collect();
+        let mut out: Vec<View> = all.iter().filter(|e| ids.contains(&e.id) && typing.as_ref() != Some(&e.id)).map(|e| boxed(rect(e), 2.0)).collect();
+        out.extend(all.iter().find(|e| Some(&e.id) == hover.as_ref()).map(|e| boxed(rect(e), 1.0).opacity(0.75)));
+        out.extend(s.guides.get().iter().map(|(tall, at)| {
+            let r = place(if *tall { (*at, 0.0, 0.0, H) } else { (0.0, *at, W, 0.0) });
+            let line = view().absolute().bg(GUIDE).pointer_events(PointerEvents::None);
+            if *tall { line.left(p(r.0 - 0.5)).top(p(r.1)).w(p(1.0)).h(p(r.3)) } else { line.left(p(r.0)).top(p(r.1 - 0.5)).w(p(r.2)).h(p(1.0)) }
+        }));
+        out.extend(net.get().map(|r| {
+            let r = place(r);
+            view().absolute().left(p(r.0)).top(p(r.1)).w(p(r.2)).h(p(r.3)).border(p(1.0)).border_color(PICK).bg(fade(PICK, 0.1, 0.1)).pointer_events(PointerEvents::None)
+        }));
+        out
+    });
+    let grips = when(move || s.typing.with(Option::is_none) && s.one().is_some(), {
+        let hold = hold.clone();
+        move || view().absolute().inset(p(0.0)).pointer_events(PointerEvents::BoxNone).children(GRIPS.map(|g| grip(s, g, hold.clone(), k, spot)))
+    });
+    let write = dynamic(move || {
+        let id = s.typing.with(|t| t.as_ref().map(|t| t.id.clone()))?;
+        Some(untracked(|| writer(s, id, k, spot)))
+    });
+    view().flex_1().min_h(p(0.0)).bg(BACK).on_layout(move |b: &Bounds<Points>| {
+        let now = (b.size.width.0 as f64, b.size.height.0 as f64);
+        if s.area.get_untracked() != now {
+            s.area.set(now);
+        }
+    })
+        .on_file_drag_enter(move || drop.set(true)).on_file_drag_leave(move || drop.set(false))
+        .on_file_drop(move |e: &FileDropEvent| {
+            drop.set(false);
+            let Some(f) = dropped(e) else { return };
+            let (field, at) = (field.clone(), e.page_position);
+            s.home.run(|| spawn(async move {
+                // Gambarnya ditaruh di titik jatuhnya, atau di tengah kalau titiknya tidak diketahui.
+                let at = match at {
+                    Some(at) => field.measure().await.map(|m| to((at.x.0 - m.page.x.0) as f64, (at.y.0 - m.page.y.0) as f64)),
+                    None => None,
+                };
+                picks::take(s, f, at);
+            }));
+        })
+        .child(scroll().flex_1().child(scroll().horizontal().child(view().w(move || p(room.get().0)).h(move || p(room.get().1)).overflow_hidden()
+            .child(sheet).child(press).child(picked).child(grips).child(write))))
+        .child(when(move || drop.get(), || view().absolute().inset(p(12.0)).items_center().justify_center().gap(p(10.0)).rounded(p(16.0)).border(p(2.0)).border_dashed().border_color(FOCUS).bg(fade(PAGE, 0.9, 0.9)).text_color(LINK).pointer_events(PointerEvents::None)
+            .child(icon("image", 28.0)).child(say("Drop the picture here", 650, 17.0, 25.5))))
+}
+
+/// Mulai mengetik di titik yang diklik, atau atur angkanya kalau yang diklik angka yang mengikuti data.
+fn write(s: Show, el: &El, x: f64, y: f64, page: (f64, f64)) {
+    let (dress, picked) = (s.dress.get_untracked(), s.here.get_untracked().picked.clone());
+    let (text, spans) = untracked(|| told(&el.runs, |l| s.tell(l, &picked)));
+    let lines = lay(el, &text, &spans, &dress.theme);
+    let line = lines.face.size * lines.face.line;
+    if !el.ph && let Some(n) = number_at(el, &lines, line, x, y) {
+        return picks::number(s, &el.id, n, page);
+    }
+    let caret = if el.ph { 0 } else { caret_at(&lines, &text, x, y) };
+    s.caret.set(Some((el.id.clone(), caret)));
+    s.start(&el.id);
+}
+/// Urutan bagian tulisan yang berupa angka di titik ini.
+fn number_at(el: &El, l: &Lines, line: f64, x: f64, y: f64) -> Option<usize> {
+    let i = (y / line).floor().max(0.0) as usize;
+    let nth = l.rows.get(i)?.marks.iter().find(|m| x >= m.0 - 2.0 && x <= m.1 + 2.0)?.2;
+    el.runs.iter().enumerate().filter(|(_, r)| matches!(r, Run::Live { .. })).nth(nth).map(|(i, _)| i)
+}
+
+fn menu(s: Show) -> Vec<Row> {
+    let mut out = Vec::new();
+    let one = s.sel.with_untracked(|l| if let [id] = &l[..] { s.find(id) } else { None });
+    if s.sel.with_untracked(|l| l.is_empty()) {
+        if Show::can_paste() {
+            out.push(item("clipboard", "Paste", move || s.paste()));
+        }
+        out.push(item("text", "Add text", move || picks::add_text(s)));
+        if !s.tpl {
+            out.push(item("copy", "Duplicate slide", move || s.copy_slide(&s.at.get_untracked())));
+        }
+        return out;
+    }
+    if let Some((_, e)) = one.filter(|x| x.1.t == T::Text) {
+        out.extend([item("pencil", "Edit text", move || s.start(&e.id)), Row::Line]);
+    }
+    out.extend([
+        item("copy", "Copy", move || s.copy()),
+        item("scissors", "Cut", move || {
+            s.copy();
+            s.remove();
+        }),
+    ]);
+    if Show::can_paste() {
+        out.push(item("clipboard", "Paste", move || s.paste()));
+    }
+    out.extend([
+        item("copyPlus", "Duplicate", move || s.twin()),
+        Row::Line,
+        item("front", "Bring to front", move || s.stack(true)),
+        item("back", "Send to back", move || s.stack(false)),
+        Row::Line,
+        risky("trash", "Delete", move || s.remove()),
+    ]);
+    out
+}
+
+/// Pegangan untuk mengubah ukuran elemen yang dipilih.
+fn grip(s: Show, g: Grip, hold: Rc<RefCell<Option<Hold>>>, k: Memo<f64>, spot: Memo<(f64, f64)>) -> View {
+    let el = computed(move || s.one().and_then(|id| s.find_now(&id)));
+    // Tinggi tulisan mengikuti isinya, dan garis hanya punya panjang.
+    let on = move || el.with(|e| e.as_ref().is_some_and(|(_, e)| {
+        let flat = e.t == T::Text && e.hint.is_empty() || e.t == T::Box && e.form == "line";
+        let small = |v: f64, axis: i8| axis != 0 || v * k.get() > 34.0;
+        (!flat || g.1 == 0) && (small(e.w, g.0) && small(e.h, g.1) || g.0 != 0 && g.1 != 0 || flat)
+    }));
+    let at = move || el.with(|e| e.as_ref().map(|(_, e)| {
+        let (o, k) = (spot.get(), k.get());
+        (o.0 + (e.x + e.w * (g.0 as f64 + 1.0) / 2.0) * k, o.1 + (e.y + e.h * (g.1 as f64 + 1.0) / 2.0) * k)
+    })).unwrap_or_default();
+    let (h1, h2, h3) = (hold.clone(), hold.clone(), hold);
+    // Bidang tangkapnya lebih besar daripada kotak kecilnya.
+    view().absolute().w(p(19.0)).h(p(19.0)).left(move || p(at().0 - 9.5)).top(move || p(at().1 - 9.5)).items_center().justify_center()
+        .opacity(move || if on() { 1.0f32 } else { 0.0 }).pointer_events(move || if on() { PointerEvents::Auto } else { PointerEvents::None })
+        .cursor(match g {
+            (-1, -1) | (1, 1) => Cursor::NwseResize,
+            (1, -1) | (-1, 1) => Cursor::NeswResize,
+            (_, 0) => Cursor::EwResize,
+            _ => Cursor::NsResize,
+        })
+        .claim_touches(TouchClaim::on_start()).keep_touches(true)
+        .on_responder_grant(move |_: &ResponderEvent| if let Some((_, e)) = el.get_untracked() {
+            s.sh.shut();
+            *h1.borrow_mut() = Some(Hold::Size { tag: stroke(), others: others(s, std::slice::from_ref(&e.id)), grip: g, was: rect(&e), keep: matches!(e.t, T::Pic | T::Art), id: e.id });
+        })
+        .on_responder_move(move |e: &ResponderEvent| if let Some(Hold::Size { tag, id, grip, was, others, keep }) = &*h2.borrow() {
+            let k = k.get_untracked();
+            let by = (e.gesture.delta.x.0 as f64 / k, e.gesture.delta.y.0 as f64 / k);
+            // Shift membalik: gambar jadi bebas, yang lain jadi terjaga perbandingannya.
+            let (r, guides) = stretch(*was, *grip, by, *keep != e.modifiers.shift, others, e.modifiers.alt || e.modifiers.ctrl);
+            s.guides.set(Rc::new(guides));
+            s.change(tag, std::slice::from_ref(id), |e| (e.x, e.y, e.w, e.h) = r);
+        })
+        .on_responder_release(move |_: &ResponderEvent| {
+            h3.borrow_mut().take();
+            s.guides.set(Rc::default());
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| s.guides.set(Rc::default()))
+        .child(view().w(p(14.0)).h(p(14.0)).rounded(p(4.5)).bg(HALO).items_center().justify_center().child(view().w(p(11.0)).h(p(11.0)).rounded(p(3.0)).border(p(2.0)).border_color(PICK).bg(HALO)))
+}
+
+/// Kotak ketik tepat di atas tulisannya, dengan huruf dan warna yang sama.
+fn writer(s: Show, id: String, k: Memo<f64>, spot: Memo<(f64, f64)>) -> View {
+    let el = computed(move || s.find_now(&id).map(|x| x.1));
+    let lines = computed(move || el.with(|e| e.as_ref().map(|e| s.typed.with(|t| lay(e, t, &[], &s.dress.get().theme)))));
+    let get = move |f: fn(&Lines) -> f64| lines.with(|l| l.as_ref().map_or(0.0, f));
+    let at = move || el.with(|e| e.as_ref().map(rect)).unwrap_or_default();
+    let ink = computed(move || {
+        let (here, every, dress) = (s.here.get(), s.every.get(), s.dress.get());
+        el.with(|e| e.as_ref().map(|e| {
+            let all = crate::deck::layers(&dress, &every, &here);
+            let below = all.iter().find(|l| l.el.id == e.id).map_or("bg", |l| l.below);
+            dress.theme.over(below).text(&e.c)
+        })).unwrap_or_default()
+    });
+    let mine = el.with_untracked(|e| e.as_ref().map(|e| e.id.clone())).unwrap_or_default();
+    let own = mine.clone();
+    let start = move || s.caret.get_untracked().filter(|c| c.0 == own).map_or(s.typed.with_untracked(|t| t.encode_utf16().count() as u32), |c| c.1);
+    let tall = move || get(|l| l.tall).max(get(|l| l.face.size * l.face.line));
+    let me = mine.clone();
+    let face = computed(move || (lines.with(|l| l.as_ref().map_or(500, |l| l.face.weight)), el.with(|e| e.as_ref().map_or(String::new(), |e| e.a.clone()))));
+    view().absolute().left(move || p(spot.get().0 + at().0 * k.get())).top(move || p(spot.get().1 + at().1 * k.get())).w(move || p(at().2 * k.get())).h(move || p(tall() * k.get()))
+        .child(view().absolute().inset(p(-5.0)).rounded(p(3.0)).border(p(1.5)).border_color(PICK).pointer_events(PointerEvents::None))
+        .child(dynamic(move || {
+            let (weight, align) = face.get();
+            let me = me.clone();
+            input().multiline(true).w_full().h_full().p(p(0.0)).auto_focus(true).label("Text on the slide")
+            .font_family(move || SharedString::from(lines.with(|l| l.as_ref().map_or(SANS.into(), |l| l.face.family.clone()))))
+            .font_weight(FontWeight(weight)).when(align == "mid", |v| v.text_center()).when(align == "end", |v| v.text_right())
+            .text_size(move || p(get(|l| l.face.size) * k.get())).line_height(move || p(get(|l| l.face.size * l.face.line) * k.get()))
+            .text_color(move || solid(ink.get()))
+            .placeholder(el.with_untracked(|e| e.as_ref().map(|e| e.hint.clone())).filter(|h| !h.is_empty()).unwrap_or("Write here".into()))
+            .placeholder_color(move || fade(solid(ink.get()), 0.6, 0.6).light)
+            .default_value(s.typed.get_untracked()).selected_range((start(), start()))
+            .on_change(move |t: &str| s.typed.set(t.into()))
+            .on_selection_change(move |x: &Selection| s.caret.set(Some((me.clone(), x.start))))
+            .on_key_down(move |e: &KeyEvent| if &*e.key == "Escape" {
+                s.finish();
+            })
+        }))
+}
