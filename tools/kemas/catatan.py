@@ -7,7 +7,7 @@ Pakai: catatan.py --version   cetak versinya, dan gagal kalau CHANGES.md belum p
 import hashlib, os, re, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-SISTEM = [("Windows 10 or 11, 64-bit", "Windows-Setup.exe"), ("macOS, Apple silicon and Intel", "Mac.zip"), ("Linux, 64-bit x86", "Linux.tar.gz")]
+SISTEM = [("Windows 10 or 11, 64-bit", "Windows-Setup.exe"), ("macOS 14 or newer, Apple silicon and Intel", "Mac.zip"), ("Linux, 64-bit x86", "Linux.tar.gz")]
 UNDUH = "https://github.com/lusalhi/tilik/releases/download"
 
 

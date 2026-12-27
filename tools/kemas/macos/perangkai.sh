@@ -13,7 +13,7 @@ for a in "$@"; do
   fi
 done
 case " $* " in
-  *" arm64 "*) sasaran=aarch64-macos.11.0-none ;;
-  *) sasaran=x86_64-macos.11.0-none ;;
+  *" arm64 "*) sasaran=aarch64-macos.14.0-none ;;
+  *) sasaran=x86_64-macos.14.0-none ;;
 esac
 exec cargo-zigbuild zig cc -- -g -fno-sanitize=all -target "$sasaran" "${pilih[@]}"

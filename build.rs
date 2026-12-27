@@ -2,7 +2,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/tilik.ico");
-    // Halaman untuk browser dan jendela macOS serta Linux dirangkai lebih dulu oleh tools/kemas/halaman.sh.
+    // Halaman untuk browser dan jendela Linux dirangkai lebih dulu oleh tools/kemas/halaman.sh.
     let page = std::path::Path::new("native/page/dist");
     println!("cargo:rerun-if-changed={}", page.display());
     std::fs::create_dir_all(page).expect("could not create the folder for the page");
@@ -11,10 +11,12 @@ fn main() {
     }
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     println!("cargo:rustc-check-cfg=cfg(web_window)");
-    if target != "windows" && std::env::var_os("CARGO_FEATURE_NSH").is_none() {
+    if target == "linux" && std::env::var_os("CARGO_FEATURE_NSH").is_none() {
         println!("cargo:rustc-cfg=web_window");
     }
+    println!("cargo:rustc-check-cfg=cfg(mac_from_afar)");
     if target == "macos" && !cfg!(target_os = "macos") {
+        println!("cargo:rustc-cfg=mac_from_afar");
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/tools/kemas/macos/kerangka";
         println!("cargo:rerun-if-changed={dir}");
         println!("cargo:rustc-link-search=framework={dir}");

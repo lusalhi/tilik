@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rangkai halaman Tilik untuk browser serta jendela macOS dan Linux ke native/page/dist. Harus ada sebelum Tilik dikompilasi.
+# Rangkai halaman Tilik untuk browser serta jendela Linux ke native/page/dist. Harus ada sebelum Tilik dikompilasi.
 # Pakai: halaman.sh [quick]   (quick: jauh lebih cepat dirangkai, tapi berkasnya lebih besar)
 # Butuh: rustup target add wasm32-unknown-unknown
 set -euo pipefail

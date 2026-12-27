@@ -10,10 +10,8 @@ The first time, macOS will refuse to open it
   2. Open System Settings > Privacy & Security and scroll down.
   3. Click "Open Anyway" next to Tilik.
 
-If Tilik says the web engine is too old
-  The window uses the web engine that comes with macOS. Install the latest
-  macOS and Safari updates, or click "Open in browser" and use Tilik in
-  Chrome, Firefox, or Edge.
+What it needs
+  macOS 14 or newer.
 
 Stop
   Close the window, or press Cmd+Q.

@@ -1,4 +1,4 @@
-//! Jendela Tilik sendiri. Di Windows digambar langsung lewat nsh, di macOS dan Linux oleh mesin web bawaan sistem.
+//! Jendela Tilik sendiri. Di Windows dan macOS digambar langsung lewat nsh, di Linux oleh mesin web bawaan sistem.
 //! build.rs yang menentukan: `web_window` berarti memakai mesin web.
 use crate::door::Door;
 use serde::Deserialize;
@@ -26,9 +26,6 @@ pub enum Cmd {
     /// Halaman sudah tergambar, jadi jendelanya boleh muncul.
     #[cfg_attr(not(web_window), allow(dead_code))]
     Show,
-    /// Minta ditutup dari menu, sama seperti menekan tombol tutup.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    Ask,
     Exit,
 }
 

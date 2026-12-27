@@ -10,7 +10,7 @@ build = "build.rs"
 name = "tilik"
 path = "src/main.rs"
 
-# Jendela tanpa mesin web. Di Windows selalu dipakai. Pilihan ini untuk mencobanya di Linux, dan butuh GTK 4.14.
+# Jendela tanpa mesin web. Di Windows dan macOS selalu dipakai. Pilihan ini untuk mencobanya di Linux, dan butuh GTK 4.14.
 [features]
 nsh = ["dep:tilik-native"]
 
@@ -71,9 +71,7 @@ tar = { version = "0.4", default-features = false }
 tilik-native = { path = "native", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.22", default-features = false }
-tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
-wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+tilik-native = { path = "native" }
 
 [target.'cfg(windows)'.dependencies]
 tilik-native = { path = "native" }

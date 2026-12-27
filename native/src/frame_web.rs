@@ -57,6 +57,8 @@ pub fn shut() {
 pub fn quit() {
     mark(Gone::Quit);
 }
+/// Halamannya sendiri yang memberi tahu browser kalau ada yang belum disimpan.
+pub fn hold(_: bool) {}
 pub fn updating(run: Option<i64>) {
     mark(Gone::Updating(run));
 }

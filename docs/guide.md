@@ -140,14 +140,15 @@ Tilik can't replace itself in a folder it may not write to, such as `Program Fil
 
 Tilik looks the same everywhere, because its interface is written once with [nsh](https://github.com/longbridge/nsh).
 
-On Windows, it needs nothing: Tilik draws its own window, which keeps it light. On macOS and Linux, the same interface runs as WebAssembly in the web engine your system already has.
+On Windows and macOS, Tilik draws its own window, which keeps it light. On Linux, the same interface runs as WebAssembly in the web engine your system already has.
 
-| System | Engine |
+| System | Needs |
 | --- | --- |
-| macOS | The system web engine, which is updated together with macOS |
+| Windows | Nothing else |
+| macOS | macOS 14 or newer |
 | Linux | WebKitGTK 4.1, for example `libwebkit2gtk-4.1-0` on Ubuntu and Debian |
 
-If the engine is missing, Tilik opens in your browser instead, and everything works there too. You can also choose the browser yourself, on any system, with `--browser`. Let Tilik open the page: an address that you type yourself doesn't show your data.
+If the engine on Linux is missing, Tilik opens in your browser instead, and everything works there too. You can also choose the browser yourself, on any system, with `--browser`. Let Tilik open the page: an address that you type yourself doesn't show your data.
 
 ## Command line
 

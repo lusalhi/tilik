@@ -18,14 +18,14 @@ bash tools/kemas/halaman.sh
 cargo run --release
 ```
 
-`halaman.sh` builds the interface for browsers and for the macOS and Linux windows. On Windows, run it from Git Bash.
+`halaman.sh` builds the interface for browsers and for the Linux window. On Windows, run it from Git Bash.
 
 ## Work on the interface
 
 The interface is in `native/`, and the same code runs everywhere. While you work on it:
 
-- **In the browser, or in the macOS or Linux window:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
-- **As the Windows window, from Linux:** add `--features nsh`. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
+- **In the browser, or in the Linux window:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
+- **As the Windows and macOS window, from Linux:** add `--features nsh`. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
 
 ## Run the tests
 
@@ -44,7 +44,7 @@ cargo test --manifest-path native/Cargo.toml
 | `src/slides/` | Writes slides to PowerPoint and PDF, and reads PowerPoint templates |
 | `src/window/` | Opens the app window on Windows, macOS and Linux |
 | `native/` | The interface, in Rust with nsh |
-| `native/page/` | Turns the interface into a web page, for browsers and for the macOS and Linux windows |
+| `native/page/` | Turns the interface into a web page, for browsers and for the Linux window |
 | `vendor/` | The Oracle driver with support for 11g added |
 | `tools/` | Packaging, and checks that Tilik starts, installs and updates |
 | `docs/` | The guide, and the images in the README |

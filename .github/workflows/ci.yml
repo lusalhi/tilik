@@ -24,7 +24,7 @@ env:
   PYTHONUTF8: 1
 
 jobs:
-  # Halaman untuk browser dan jendela macOS serta Linux. Dirangkai sekali, lalu dipakai semua pekerjaan di bawah.
+  # Halaman untuk browser dan jendela Linux. Dirangkai sekali, lalu dipakai semua pekerjaan di bawah.
   page:
     name: Page
     runs-on: ubuntu-latest
@@ -99,9 +99,9 @@ jobs:
         timeout-minutes: 15
         run: cargo test --locked
 
-      # Antarmuka di jendela Windows.
-      - name: Run the tests of the Windows window
-        if: runner.os == 'Windows'
+      # Antarmuka di jendela Windows dan macOS.
+      - name: Run the tests of the window
+        if: runner.os != 'Linux'
         run: cargo test --locked --lib --manifest-path native/Cargo.toml --target-dir target
 
       - name: Build Tilik

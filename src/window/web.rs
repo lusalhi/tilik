@@ -1,4 +1,4 @@
-//! Jendela yang isinya digambar mesin web bawaan sistem: WKWebView di macOS, WebKitGTK di Linux.
+//! Jendela yang isinya digambar mesin web bawaan sistem: WebKitGTK.
 //! Kalau mesinnya tidak ada, pemanggil jatuh ke browser.
 use super::{Cmd, Plan, Remote, Step};
 use serde::{Deserialize, Serialize};
@@ -7,11 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-#[cfg(target_os = "linux")]
 #[path = "gtk.rs"]
-mod host;
-#[cfg(target_os = "macos")]
-#[path = "mac.rs"]
 mod host;
 
 pub fn run(plan: Plan) -> Result<(), String> {
