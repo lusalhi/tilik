@@ -49,13 +49,22 @@ Download the file for your system from the [Releases page](https://github.com/lu
 | macOS, Apple silicon or Intel | `Mac.zip` | Move `Tilik.app` to Applications, then open it |
 | Linux, 64-bit x86 | `Linux.tar.gz` | Run `./tilik`, or `./install.sh` to add it to your applications menu |
 
-**Your system will warn you the first time,** because the programs are not signed yet. On Windows, choose **More info**, then **Run anyway**. On macOS, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+**Your system will warn you the first time,** because the programs are not signed yet. On Windows, choose **More info**, then **Run anyway**. On macOS, try to open Tilik once and close the warning. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 On Windows, Tilik is installed for your account only, so you don't need to be an administrator. To remove it, go to **Settings > Apps** in Windows. Your data stays unless you choose to delete it too.
 
 Tilik updates itself on Windows and Linux, and tells you about new versions on macOS. You can change that in Tilik, in **Settings > Updates**.
 
 Tilik opens with sample data of a made-up coffee shop, so you can try everything right away.
+
+### Your first dashboard
+
+1. On **Home**, choose **Upload file** and pick a CSV or Excel file. Check the columns, then choose **Save as table**.
+2. Under **Summarize**, add a calculation, such as the sum of a column.
+3. Under **Group**, pick a column, such as a city. Tilik draws the chart.
+4. Choose **Save**, then **Add to dashboard**.
+
+In a hurry? Choose **Automatic summary** after step 1, and Tilik makes a dashboard for you. To use a database instead of a file, go to **Data** and choose **Connect database**.
 
 ## What it does
 
@@ -145,7 +154,8 @@ The [guide](docs/guide.md) explains each of these.
 | PostgreSQL | Tested with version 16 |
 | MySQL and MariaDB | Tested with MariaDB 10.11 |
 | Oracle Database | 11.2 or newer, without installing Oracle Client |
-| SQLite and DuckDB | Any database file on your computer |
+| SQLite | Any database file on your computer |
+| DuckDB | Database files up to DuckDB 2.0 |
 | CSV, TSV and text files | Any size |
 | Excel and OpenDocument | Up to 300 MB per file |
 | Folders of these files | Up to 2,000 files at a time |
@@ -167,7 +177,7 @@ Tilik is built for one person on one computer. It has no user accounts, schedule
 
 ## Help and contributing
 
-Questions, bug reports and ideas are welcome in [Issues](https://github.com/lusalhi/tilik/issues). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build Tilik from source, how the code is organized, and how to send a change.
+Questions, bug reports and ideas are welcome in [Issues](https://github.com/lusalhi/tilik/issues). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build Tilik from source, how the code is organized, and how to send a change. [CHANGES.md](CHANGES.md) lists what is new in each version.
 
 ## License
 

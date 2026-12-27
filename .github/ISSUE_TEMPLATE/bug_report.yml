@@ -1,0 +1,50 @@
+name: Report a bug
+description: Something in Tilik doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping. Everyone can read this report, so leave out passwords and private data, also in screenshots.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: Also say what you expected. You can drag a screenshot in here.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: The steps that lead to it, if possible with the sample data that comes with Tilik.
+      placeholder: |
+        1. Open the Coffee shop overview dashboard
+        2. Choose ...
+        3. See ...
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows
+        - macOS, Apple silicon
+        - macOS, Intel
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tilik version
+      description: Shown in Settings > Updates, or by `tilik --version`.
+      placeholder: "0.8.0"
+    validations:
+      required: true
+  - type: input
+    id: data
+    attributes:
+      label: Where does the data come from?
+      description: Only if it matters for this bug, such as PostgreSQL 16, an Excel file or a large CSV file.

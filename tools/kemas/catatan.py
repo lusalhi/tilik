@@ -40,7 +40,7 @@ def main():
 | --- | --- |
 {chr(10).join(f"| {s} | [{n}]({UNDUH}/v{versi}/{n}) |" for s, n in paket)}
 
-The programs are not signed by Microsoft or Apple, so Windows and macOS show a warning the first time. On Windows, choose **More info**, then **Run anyway**. On macOS, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+The programs are not signed by Microsoft or Apple, so Windows and macOS show a warning the first time. On Windows, choose **More info**, then **Run anyway**. On macOS, try to open Tilik once and close the warning. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.
 
 Database passwords are saved in the data folder without encryption.
 
