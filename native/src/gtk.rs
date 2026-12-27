@@ -2,7 +2,7 @@
 //! dan yang tidak punya GTK 4.14 tetap bisa memakainya di browser. Merangkainya juga tidak butuh GTK: lihat build.rs.
 //!
 //! nsh memanggil fungsi GTK dengan namanya. Di sini setiap nama itu menjadi sebuah lompatan ke alamat yang diisi `load`.
-//! Daftarnya diperbarui dengan tools/kemas/gtk.py kalau perangkaiannya mengeluh ada fungsi yang tidak ditemukan.
+//! Daftarnya diperbarui dengan tools/package/gtk.py kalau perangkaiannya mengeluh ada fungsi yang tidak ditemukan.
 use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
 use std::ffi::c_void;
 

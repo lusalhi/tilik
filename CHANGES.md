@@ -1,6 +1,6 @@
 # Changes
 
-The notes of each release. `tools/kemas/catatan.py` adds the download table and the checksums.
+The notes of each release. `tools/package/notes.py` adds the download table and the checksums.
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 

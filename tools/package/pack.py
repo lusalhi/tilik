@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Bungkus hasil kompilasi jadi berkas siap unduh di folder dist/: installer untuk Windows (juga di dalam zip), arsip untuk Linux dan macOS.
 
-Pakai: kemas.py [--windows tilik.exe] [--linux tilik] [--macos Tilik.app]
+Pakai: pack.py [--windows tilik.exe] [--linux tilik] [--macos Tilik.app]
 
 Installer Windows butuh makensis dari NSIS.
 """
 import argparse, os, re, shutil, stat, subprocess, tarfile, tempfile, zipfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
-SINI = os.path.join(ROOT, "tools/kemas")
+SINI = os.path.join(ROOT, "tools/package")
 DIST = os.path.join(ROOT, "dist")
 VERSI = re.search(r'^version = "(.+)"', open(os.path.join(ROOT, "Cargo.toml")).read(), re.M).group(1)
 
@@ -36,7 +36,7 @@ def bungkus_zip(folder, hasil):
 def pemasang(program, versi, hasil, cepat=False):
     """Installer Windows. cepat: tidak dipadatkan, untuk tes."""
     nilai = {"VERSI": versi, "PROGRAM": os.path.abspath(program), "HASIL": os.path.abspath(hasil), "AKAR": ROOT, "SINI": os.path.join(SINI, "windows"), **({"CEPAT": "1"} if cepat else {})}
-    subprocess.run(["makensis", "-V2", "-WX", "-INPUTCHARSET", "UTF8", *(f"-D{k}={v}" for k, v in nilai.items()), os.path.join(SINI, "windows/pasang.nsi")], check=True)
+    subprocess.run(["makensis", "-V2", "-WX", "-INPUTCHARSET", "UTF8", *(f"-D{k}={v}" for k, v in nilai.items()), os.path.join(SINI, "windows/setup.nsi")], check=True)
 
 
 def main():

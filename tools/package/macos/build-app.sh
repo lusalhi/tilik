@@ -1,12 +1,12 @@
 #!/bin/bash
-# Bangun Tilik.app untuk Apple Silicon dan Intel dari Linux. Pakai: bangun-app.sh <folder hasil>
+# Bangun Tilik.app untuk Apple Silicon dan Intel dari Linux. Pakai: build-app.sh <folder hasil>
 # Butuh cargo-zigbuild, zig, dan rcodesign (cargo install apple-codesign).
 set -euo pipefail
 hasil=$(mkdir -p "$1" && cd "$1" && pwd)
 cd "$(dirname "$0")/../../.."
-sini="$PWD/tools/kemas/macos"
+sini="$PWD/tools/package/macos"
 export MACOSX_DEPLOYMENT_TARGET=14.0
-export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$sini/perangkai.sh" CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$sini/perangkai.sh"
+export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$sini/linker.sh" CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$sini/linker.sh"
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo zigbuild --release --locked --target "$t" --target-dir "$hasil"
 done

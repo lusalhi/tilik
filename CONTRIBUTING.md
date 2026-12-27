@@ -14,18 +14,18 @@ You need a recent stable [Rust](https://rustup.rs), a C++ compiler and Python 3.
 git clone https://github.com/lusalhi/tilik.git
 cd tilik
 rustup target add wasm32-unknown-unknown
-bash tools/kemas/halaman.sh
+bash tools/package/page.sh
 cargo run --release
 ```
 
-`halaman.sh` builds the interface for browsers. On Windows, run it from Git Bash.
+`page.sh` builds the interface for browsers. On Windows, run it from Git Bash.
 
 ## Work on the interface
 
 The interface is in `native/`, and the same code runs everywhere. While you work on it:
 
-- **In the browser:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
-- **In the window:** run Tilik again. On Linux the window needs GTK 4.14 or newer, for example `libgtk-4-1` on Ubuntu 24.04. Building it needs no GTK. If the linker reports an undefined GTK function, run `python3 tools/kemas/gtk.py`.
+- **In the browser:** run `bash tools/package/page.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
+- **In the window:** run Tilik again. On Linux the window needs GTK 4.14 or newer, for example `libgtk-4-1` on Ubuntu 24.04. Building it needs no GTK. If the linker reports an undefined GTK function, run `python3 tools/package/gtk.py`.
 
 ## Run the tests
 
@@ -60,7 +60,7 @@ All three packages can be built on Linux.
 | macOS | `cargo-zigbuild` and `rcodesign` |
 
 ```bash
-bash tools/kemas/bangun.sh
+bash tools/package/build.sh
 ```
 
 The results go to `dist/`. To build only one, add `windows`, `linux` or `macos` to the command.

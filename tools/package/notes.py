@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Susun catatan rilis dari CHANGES.md, ditambah tabel unduhan dan sidik jari paketnya.
 
-Pakai: catatan.py --version   cetak versinya, dan gagal kalau CHANGES.md belum punya catatannya
-       catatan.py <folder>    cetak catatan untuk paket di folder itu
+Pakai: notes.py --version   cetak versinya, dan gagal kalau CHANGES.md belum punya catatannya
+       notes.py <folder>    cetak catatan untuk paket di folder itu
 """
 import hashlib, os, re, sys
 

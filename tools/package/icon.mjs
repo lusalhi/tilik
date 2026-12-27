@@ -1,5 +1,5 @@
 // Buat ikon Windows (.ico), macOS (.icns), dan Linux (.png) dari native/page/site/favicon.svg, dan gambar di sisi installer Windows.
-// Pakai: node tools/kemas/ikon.mjs   (butuh Playwright)
+// Pakai: node tools/package/icon.mjs   (butuh Playwright)
 import { createRequire } from "module";
 import { readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
@@ -8,7 +8,7 @@ const { chromium } = createRequire("/")("playwright");
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const svg = readFileSync(join(root, "native/page/site/favicon.svg"), "utf8");
 /** Sampai 24 piksel dipakai gambar yang pas dengan kisi piksel, supaya batangnya tidak kabur. */
-const kecil = readFileSync(join(root, "tools/kemas/ikon-kecil.svg"), "utf8");
+const kecil = readFileSync(join(root, "tools/package/icon-small.svg"), "utf8");
 const b = await chromium.launch();
 /** pad: jarak tepi tambahan. Kotak ikon macOS selebar 824 dari 1024, sedangkan gambarnya sudah memberi tempat untuk bayangan. */
 async function png(size, pad = 0) {
@@ -91,9 +91,9 @@ async function sisi(nama, kali) {
   kepala.write("BM", 0, "ascii"); kepala.writeUInt32LE(54 + 1024 + px.length, 2); kepala.writeUInt32LE(54 + 1024, 10);
   kepala.writeUInt32LE(40, 14); kepala.writeInt32LE(W, 18); kepala.writeInt32LE(H, 22); kepala.writeUInt16LE(1, 26); kepala.writeUInt16LE(8, 28);
   kepala.writeUInt32LE(px.length, 34); kepala.writeUInt32LE(256, 46);
-  writeFileSync(join(root, "tools/kemas/windows", nama), Buffer.concat([kepala, palet, px]));
+  writeFileSync(join(root, "tools/package/windows", nama), Buffer.concat([kepala, palet, px]));
 }
-await sisi("samping.bmp", 1);
-await sisi("samping-besar.bmp", 2);
+await sisi("side.bmp", 1);
+await sisi("side-large.bmp", 2);
 await b.close();
 console.log("ikon siap");

@@ -119,7 +119,7 @@ pub async fn asset(headers: HeaderMap, req: Request) -> Response {
     let (file, packed) = match (Page::get(name), Page::get(&format!("{name}.gz"))) {
         (Some(f), _) => (f, false),
         (None, Some(f)) => (f, true),
-        _ if name == "index.html" => return (StatusCode::NOT_FOUND, "Tilik's page is not built yet. Run tools/kemas/halaman.sh first.").into_response(),
+        _ if name == "index.html" => return (StatusCode::NOT_FOUND, "Tilik's page is not built yet. Run tools/package/page.sh first.").into_response(),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let tag = format!("\"{}\"", file.metadata.sha256_hash().iter().take(12).map(|b| format!("{b:02x}")).collect::<String>());

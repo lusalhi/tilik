@@ -1,4 +1,4 @@
-; Installer Tilik untuk Windows. Dirangkai oleh tools/kemas/kemas.py dengan NSIS.
+; Installer Tilik untuk Windows. Dirangkai oleh tools/package/pack.py dengan NSIS.
 ;
 ; Pilihan saat dijalankan:
 ;   /S            tanpa jendela
@@ -49,7 +49,7 @@ Var Kotak
 
 !define MUI_ICON "${AKAR}/assets/tilik.ico"
 !define MUI_UNICON "${AKAR}/assets/tilik.ico"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "${SINI}/samping.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${SINI}/side.bmp"
 !define MUI_CUSTOMFUNCTION_GUIINIT Gambar
 
 !define MUI_WELCOMEPAGE_TITLE "Install Tilik ${VERSI}"
@@ -119,7 +119,7 @@ Function Gambar
   System::Call "user32::ReleaseDC(p 0, p r0)"
   ${If} $1 > 96
     InitPluginsDir
-    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${SINI}/samping-besar.bmp"
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${SINI}/side-large.bmp"
   ${EndIf}
 FunctionEnd
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pastikan folder data bisa dipindah dari Settings, dan satu folder tidak pernah dibuka dua komputer sekaligus. Hanya untuk Linux.
 
-Pakai: pindah.py <berkas tilik>
+Pakai: move.py <berkas tilik>
 
 Jendela pilih folder diganti program zenity tiruan, yang menjawab dengan isi berkas `jawab`.
 Komputer kedua ditiru dengan folder rumah yang lain dan nama komputer yang lain di tilik.computer.

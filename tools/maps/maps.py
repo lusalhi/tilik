@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rangkai peta yang dibawa Tilik: negara di dunia, provinsi Indonesia, dan negara bagian Amerika Serikat.
 
-Pakai: peta.py [folder unduhan]   (bawaannya target/peta)
+Pakai: maps.py [folder unduhan]   (bawaannya target/maps)
 
 Hasilnya sudah ada di native/assets/maps, jadi ini hanya dijalankan kalau batas atau nama wilayahnya berubah.
 Butuh Node, karena bentuknya disederhanakan dengan mapshaper. Unduhannya sekitar 400 MB.
@@ -212,7 +212,7 @@ def garis(f, kecil):
 
 
 def main():
-    di = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/peta").resolve()
+    di = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "target/maps").resolve()
     di.mkdir(parents=True, exist_ok=True)
 
     def buka(alamat):

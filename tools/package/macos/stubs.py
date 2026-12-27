@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Tulis ulang isi kerangka/ dari daftar simbol yang belum ketemu saat merangkai versi macOS.
+"""Tulis ulang isi stubs/ dari daftar simbol yang belum ketemu saat merangkai versi macOS.
 
-Pakai: kerangka.py <berkas berisi nama simbol, satu per baris>
+Pakai: stubs.py <berkas berisi nama simbol, satu per baris>
 
 Isinya hanya nama fungsi dan alamat pustaka yang sudah ada di setiap Mac. Tidak ada berkas Apple yang disalin.
 Simbol yang letaknya tidak pasti sengaja tidak didaftarkan: dirangkai dengan `-undefined dynamic_lookup`,
@@ -9,7 +9,7 @@ jadi macOS mencarinya sendiri di semua pustaka yang dimuat.
 """
 import os, re, sys
 
-SINI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kerangka")
+SINI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stubs")
 KERANGKA = ["AppKit", "ApplicationServices", "Carbon", "CoreFoundation", "CoreGraphics", "CoreText", "CoreVideo", "Foundation", "IOKit", "IOSurface", "ImageIO", "Network", "QuartzCore", "SystemConfiguration"]
 OBJC = r"_(objc_|class_|object_|sel_|protocol_|method_|ivar_|imp_|OBJC_EHTYPE_id$|__objc_personality_v0$)"
 # CGImageSource dan CGImageDestination ada di ImageIO, walaupun awalannya sama dengan CoreGraphics.

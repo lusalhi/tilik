@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Coba installer Tilik di Windows: pasang, buka, pasang ulang, lalu hapus.
 
-Pakai: pasang.py <installer> [--foto <berkas png>]   pasang lewat jendelanya, dan biarkan terpasang untuk uji berikutnya
-       pasang.py <installer> --hapus [--foto <png>]  hapus lagi, dulu tanpa datanya, lalu bersama datanya
+Pakai: install.py <installer> [--foto <berkas png>]   pasang lewat jendelanya, dan biarkan terpasang untuk uji berikutnya
+       install.py <installer> --hapus [--foto <png>]  hapus lagi, dulu tanpa datanya, lalu bersama datanya
 
 Yang dipakai folder dan daftar aplikasi yang sebenarnya, jadi hanya boleh dijalankan di mesin uji.
 """
 import argparse, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
-from nyala import keadaan, minta, potret, powershell
+from start import keadaan, minta, potret, powershell
 
 BATAS = 90  # detik
 KUNCI = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik"

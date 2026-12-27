@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Nyalakan Tilik dengan folder data sementara, pastikan isinya bekerja, lalu tutup lagi.
 
-Pakai: nyala.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan [--salin <berkas png>]]]
+Pakai: start.py <berkas tilik> [--jendela [--foto <berkas png>] [--papan [--salin <berkas png>]]]
 
 Dengan --jendela, Tilik harus bisa membuka jendelanya sendiri. Tanpa itu hanya mesinnya yang diuji.
 Yang diuji hanya bingkai jendelanya, kecuali kalau ada --foto atau --papan.

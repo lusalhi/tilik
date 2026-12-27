@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Pastikan Tilik bisa memperbarui dirinya sendiri dari sebuah folder, dan kembali ke versi lama kalau yang baru gagal menyala.
 
-Pakai: perbarui.py <berkas tilik> [<folder>]
-       perbarui.py --siapkan <berkas tilik> <folder>
+Pakai: update.py <berkas tilik> [<folder>]
+       update.py --siapkan <berkas tilik> <folder>
 
 Versi barunya dibuat dari berkas yang sama dengan mengganti nomornya, jadi tidak perlu dikompilasi dua kali.
 Untuk Windows, paketnya sebuah installer. Itu dibuat lebih dulu di Linux dengan --siapkan, lalu foldernya disebut saat menguji.
@@ -55,14 +55,14 @@ def bungkus(berkas, program):
 
 
 def siapkan(berkas, folder):
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "kemas"))
-    import kemas
-    baru, folder = naik(kemas.VERSI), Path(folder)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "package"))
+    import pack
+    baru, folder = naik(pack.VERSI), Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="tilik-siapkan-") as t:
         program = Path(t) / "Tilik.exe"
-        program.write_bytes(ganti(Path(berkas).read_bytes(), kemas.VERSI.encode(), baru.encode()))
-        kemas.pemasang(program, baru, folder / f"Tilik-{baru}-Windows-Setup.exe", cepat=True)
+        program.write_bytes(ganti(Path(berkas).read_bytes(), pack.VERSI.encode(), baru.encode()))
+        pack.pemasang(program, baru, folder / f"Tilik-{baru}-Windows-Setup.exe", cepat=True)
 
 
 # Di luar jangkauan yang dibagikan sistem ke sambungan lain, supaya tidak direbut selagi Tilik dinyalakan ulang.

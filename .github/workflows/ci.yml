@@ -45,7 +45,7 @@ jobs:
           cache-on-failure: true
 
       - name: Build the page
-        run: bash tools/kemas/halaman.sh
+        run: bash tools/package/page.sh
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -107,20 +107,20 @@ jobs:
         run: cargo build --locked
 
       - name: Start Tilik and use it
-        run: python3 tools/uji/nyala.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: python3 tools/test/start.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }}
 
       # Di Windows yang dicoba paketnya, di pekerjaan terakhir di bawah.
       - name: Update Tilik to a newer version, and back when it is broken
         if: runner.os == 'Linux'
-        run: python3 tools/uji/perbarui.py target/debug/tilik
+        run: python3 tools/test/update.py target/debug/tilik
 
       - name: Move the data folder, and share it between two computers
         if: runner.os == 'Linux'
-        run: python3 tools/uji/pindah.py target/debug/tilik
+        run: python3 tools/test/move.py target/debug/tilik
 
       - name: Open in the browser when the window can't be opened
         if: runner.os == 'Linux'
-        run: python3 tools/uji/tanpa_gtk.py target/debug/tilik
+        run: python3 tools/test/without_gtk.py target/debug/tilik
 
       - name: Install GTK
         if: runner.os == 'Linux'
@@ -129,7 +129,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth imagemagick
 
       - name: Open Tilik's window
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1400x1000x24"' || '' }} python3 tools/uji/nyala.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }} --jendela --papan ${{ runner.os != 'Windows' && '--foto jendela.png' || '' }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1400x1000x24"' || '' }} python3 tools/test/start.py target/debug/tilik${{ runner.os == 'Windows' && '.exe' || '' }} --jendela --papan ${{ runner.os != 'Windows' && '--foto jendela.png' || '' }}
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && runner.os != 'Windows' }}
@@ -168,10 +168,10 @@ jobs:
           cache-on-failure: true
 
       - name: Build the package
-        run: HALAMAN=siap bash tools/kemas/bangun.sh windows
+        run: PAGE=ready bash tools/package/build.sh windows
 
       - name: Make a newer version for the update test
-        run: python3 tools/uji/perbarui.py --siapkan target/kemas-windows/x86_64-pc-windows-gnu/release/tilik.exe uji
+        run: python3 tools/test/update.py --siapkan target/package-windows/x86_64-pc-windows-gnu/release/tilik.exe newer
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -183,7 +183,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: Update test for Windows
-          path: uji
+          path: newer
           if-no-files-found: error
           retention-days: 1
 
@@ -207,29 +207,29 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: Update test for Windows
-          path: uji
+          path: newer
 
       - name: Install it
-        run: python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe --foto pasang.png
+        run: python3 tools/test/install.py Tilik-*-Windows-Setup.exe --foto pasang.png
 
       - name: Start Tilik and use it
-        run: python3 tools/uji/nyala.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
+        run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
 
       - name: Open Tilik's window
-        run: python3 tools/uji/nyala.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --foto jendela.png
+        run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --foto jendela.png
 
       - name: Update it to a newer version, and back when it is broken
         if: ${{ !cancelled() }}
-        run: python3 tools/uji/perbarui.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" uji
+        run: python3 tools/test/update.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" newer
 
       # Memorinya juga dicatat saat grafiknya tampil, bukan hanya di halaman depan.
       - name: Open a dashboard, copy it as an image and zoom in
         if: ${{ !cancelled() }}
-        run: python3 tools/uji/nyala.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --papan --foto dashboard.png --salin salinan.png
+        run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --papan --foto dashboard.png --salin salinan.png
 
       - name: Remove it
         if: ${{ !cancelled() }}
-        run: python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe --hapus --foto hapus.png
+        run: python3 tools/test/install.py Tilik-*-Windows-Setup.exe --hapus --foto hapus.png
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}

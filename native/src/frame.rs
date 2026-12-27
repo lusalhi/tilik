@@ -380,7 +380,7 @@ mod lin {
             // SAFETY: dipanggil sebelum GTK dinyalakan. Utas lain tidak membaca variabel ini.
             unsafe { std::env::set_var("GSK_RENDERER", "ngl") };
         }
-        // Harus sama dengan nama di tools/kemas/linux/install.sh, supaya jendelanya dikenali sebagai Tilik di menu dan di bilah tugas.
+        // Harus sama dengan nama di tools/package/linux/install.sh, supaya jendelanya dikenali sebagai Tilik di menu dan di bilah tugas.
         glib::set_prgname(Some("tilik"));
         glib::set_application_name("Tilik");
         gtk::init().map_err(|_| "there is no display")?;

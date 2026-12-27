@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 pub const NOW: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "lusalhi/tilik";
-/// Ujung nama paket untuk sistem ini, sama dengan yang dibuat tools/kemas/kemas.py.
+/// Ujung nama paket untuk sistem ini, sama dengan yang dibuat tools/package/pack.py.
 const PACK: &str = if cfg!(windows) { "-Windows-Setup.exe" } else if cfg!(target_os = "macos") { "-Mac.zip" } else { "-Linux.tar.gz" };
 /// Di macOS, dan di jenis komputer yang tidak punya paket, Tilik hanya memberi tahu.
 const ABLE: bool = cfg!(all(any(windows, target_os = "linux"), target_arch = "x86_64"));
@@ -179,7 +179,7 @@ fn copy(from: &mut dyn Read, to: &Path, size: u64, tell: &dyn Fn(u64)) -> Res<St
 }
 
 /// Ambil programnya saja dari dalam paket. Paketnya installer, dan dengan /STAGE ia hanya mengeluarkan programnya ke folder
-/// yang disebut, tanpa memasang apa pun. Lihat tools/kemas/windows/pasang.nsi.
+/// yang disebut, tanpa memasang apa pun. Lihat tools/package/windows/setup.nsi.
 #[cfg(windows)]
 fn unpack(pack: &Path, to: &Path) -> anyhow::Result<()> {
     use std::os::windows::process::CommandExt;

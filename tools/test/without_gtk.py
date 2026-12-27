@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pastikan Tilik tetap menyala dan membuka browser di Linux yang tidak punya GTK 4.14.
 
-Pakai: tanpa_gtk.py <berkas tilik>
+Pakai: without_gtk.py <berkas tilik>
 
 GTK yang ada disembunyikan dengan pustaka kosong bernama sama, jadi hasilnya sama di komputer yang punya GTK maupun tidak.
 Browsernya diganti skrip yang hanya mencatat alamatnya.
@@ -9,7 +9,7 @@ Browsernya diganti skrip yang hanya mencatat alamatnya.
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
 
-from nyala import NYALA, TUTUP, minta, tunggu
+from start import NYALA, TUTUP, minta, tunggu
 
 
 def main():

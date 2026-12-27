@@ -1,6 +1,6 @@
 #!/bin/bash
 # Rangkai halaman Tilik untuk browser ke native/page/dist. Harus ada sebelum Tilik dikompilasi.
-# Pakai: halaman.sh [quick]   (quick: jauh lebih cepat dirangkai, tapi berkasnya lebih besar)
+# Pakai: page.sh [quick]   (quick: jauh lebih cepat dirangkai, tapi berkasnya lebih besar)
 # Butuh: rustup target add wasm32-unknown-unknown
 set -euo pipefail
 cd "$(dirname "$0")/../../native/page"
