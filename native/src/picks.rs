@@ -496,7 +496,10 @@ pub fn thumb(x: &Picture, w: f64, h: f64) -> View {
 /// Gambar dari komputer ini, atau yang pernah dipakai.
 fn album(s: Show, on: Rc<dyn Fn(Picture)>) -> View {
     let all: Signal<Rc<Vec<Value>>> = signal(Rc::default());
-    spawn(async move { all.set(Rc::new(get("/api/pictures").await.unwrap_or_default())) });
+    // Tamu tidak melihat gambar lain milik pemiliknya.
+    if !guest() {
+        spawn(async move { all.set(Rc::new(get("/api/pictures").await.unwrap_or_default())) });
+    }
     let pick = on.clone();
     view().p(p(6.0)).child(tap("upload", "From your computer", None, move || {
         s.sh.shut();

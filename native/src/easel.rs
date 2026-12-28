@@ -2,7 +2,6 @@
 use crate::clip;
 use crate::data::dropped;
 use crate::deck::{Dress, El, Flair, GRIPS, Grip, H, Rect, Run, T, W, slide_to, stretch, told};
-use crate::frame::guest;
 use crate::hue::solid;
 use crate::look::*;
 use crate::over::{Row, choice, item, risky};
@@ -292,10 +291,10 @@ pub fn easel(s: Show) -> View {
             s.area.set(now);
         }
     })
-        .on_file_drag_enter(move || drop.set(!guest())).on_file_drag_leave(move || drop.set(false))
+        .on_file_drag_enter(move || drop.set(true)).on_file_drag_leave(move || drop.set(false))
         .on_file_drop(move |e: &FileDropEvent| {
             drop.set(false);
-            let Some(f) = dropped(e).filter(|_| !guest()) else { return };
+            let Some(f) = dropped(e) else { return };
             let (field, at) = (field.clone(), e.page_position);
             s.home.run(|| spawn(async move {
                 // Gambarnya ditaruh di titik jatuhnya, atau di tengah kalau titiknya tidak diketahui.

@@ -95,12 +95,14 @@ pub struct Line {
     told: Option<Here>,
     /// Tamu boleh memasang peek pemiliknya, saat halaman ini dibuka.
     pub peeks: bool,
+    /// Filter yang boleh diganti tamu.
+    pub filters: Vec<Value>,
 }
 impl Line {
     /// Dari jawaban mesin saat presentasinya dibuka.
     pub fn read(v: &Value) -> Line {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Line { run: text("run"), rev: v["rev"].as_u64().unwrap_or(0), page: text("page"), base: doc_in(v), peeks: v["peeks"] == true, ..Line::default() }
+        Line { run: text("run"), rev: v["rev"].as_u64().unwrap_or(0), page: text("page"), base: doc_in(v), peeks: v["peeks"] == true, filters: v["filters"].as_array().cloned().unwrap_or_default(), ..Line::default() }
     }
     pub fn page(&self) -> &str {
         &self.page
@@ -430,6 +432,9 @@ impl Show {
         }
         if let Some(on) = v["peeks"].as_bool() {
             self.peeks.set(on);
+        }
+        if let Some(all) = v["filters"].as_array() && self.filters.with_untracked(|had| **had != *all) {
+            self.filters.set(Rc::new(all.clone()));
         }
         let again: Vec<i64> = serde_json::from_value(v["again"].clone()).unwrap_or_default();
         self.reread(&again);

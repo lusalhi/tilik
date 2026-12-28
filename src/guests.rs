@@ -1,6 +1,7 @@
 //! Orang yang ikut menyunting presentasi lewat tautan. Pintunya ada di share.rs. Tautannya saja belum cukup: tiap orang menyebut namanya dan
 //! menunggu disetujui pemiliknya, lalu mendapat kunci sendiri. Yang bisa mereka ubah hanya tulisan, tata letak, catatan, dan slidenya. Peek
-//! yang belum ada di presentasi itu hanya bisa mereka pasang kalau pemiliknya mengizinkan. Database serta kuerinya tidak pernah dikirim ke mereka.
+//! yang belum ada di presentasi itu hanya bisa mereka pasang, dan filternya hanya bisa mereka ganti, kalau pemiliknya mengizinkan. Gambar yang bisa mereka tambahkan hanya
+//! dari komputer mereka sendiri. Database serta kuerinya tidak pernah dikirim ke mereka.
 use crate::app::App;
 use crate::decks::named;
 use crate::ops::{Doc, Op, id_of, list};
@@ -17,6 +18,8 @@ const PATIENT: Duration = Duration::from_secs(75);
 /// Paling banyak orang yang menunggu, dan yang diingat, sekaligus.
 const QUEUE: usize = 12;
 const MOST: usize = 60;
+/// Paling banyak gambar yang bisa dikirim satu orang.
+const PICTURES: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -31,6 +34,8 @@ pub struct Visitor {
     pub deck: i64,
     pub name: String,
     pub state: State,
+    /// Gambar yang dikirimnya.
+    pub pics: HashSet<i64>,
     key: String,
     last: Instant,
 }
@@ -65,7 +70,7 @@ impl App {
         }
         b.last += 1;
         let id = b.last;
-        b.all.push(Visitor { id, deck, name, state: State::Asking, key: key.clone(), last: Instant::now() });
+        b.all.push(Visitor { id, deck, name, state: State::Asking, pics: HashSet::new(), key: key.clone(), last: Instant::now() });
         Ok(key)
     }
     /// Pemegang kunci ini, kalau kuncinya untuk presentasi itu.
@@ -88,6 +93,19 @@ impl App {
         }
         Ok(())
     }
+    /// Simpan gambar dari komputer seorang tamu.
+    pub async fn guest_picture(&self, who: &Visitor, name: String, data: axum::body::Bytes) -> Res<Value> {
+        let full = |n: usize| if n < PICTURES { Ok(()) } else { Err(Fail::new("You added too many pictures. Ask the person who shared these slides to add the rest.")) };
+        // Membuka gambar butuh banyak memori, jadi satu per satu.
+        let _turn = self.share.drawing.lock().await;
+        full(book(self).all.iter().find(|v| v.id == who.id).map_or(0, |v| v.pics.len()))?;
+        let p = tokio::task::spawn_blocking(move || crate::decks::picture(&name, &data)).await.map_err(|e| Fail::with("This picture can't be opened.", e))??;
+        let v = self.store.save_picture(&p)?;
+        if let (Some(id), Some(x)) = (v["id"].as_i64(), book(self).all.iter_mut().find(|v| v.id == who.id)) {
+            x.pics.insert(id);
+        }
+        Ok(v)
+    }
     /// Tautannya dimatikan, jadi semua yang masuk lewat situ keluar.
     pub fn guests_drop(&self, deck: i64) {
         book(self).all.retain(|v| v.deck != deck);
@@ -106,6 +124,7 @@ impl App {
         named(&v["body"], "card", &mut ids);
         v["cards"] = ids.into_iter().filter_map(|id| self.store.card(id).ok()).map(|c| card_view(&c)).collect();
         v["peeks"] = json!(self.peeks_shared(id));
+        v["filters"] = json!(self.deck_filters(id)?);
         Ok(v)
     }
     /// Buang yang tidak boleh dilihat tamu dari sebuah presentasi: kolom filternya, dan letaknya di perpustakaan.
@@ -134,15 +153,45 @@ impl App {
         }
         self.store.card(card)
     }
-    /// Peek di suntingan ini yang boleh dipasang tamu. None: tidak ada yang boleh.
-    pub fn deck_open_peeks(&self, id: i64, ops: &[Op]) -> Option<HashSet<i64>> {
+    /// Filter yang boleh diganti tamu, dengan kartu-kartu yang mengikutinya. Yang disebut hanya nama dan jenis kolomnya.
+    pub fn deck_filters(&self, id: i64) -> Res<Vec<Value>> {
         if !self.peeks_shared(id) {
-            return None;
+            return Ok(Vec::new());
         }
-        let mut all = BTreeSet::new();
-        named(&json!(ops), "card", &mut all);
-        Some(all.into_iter().filter(|c| self.peek_open(*c)).collect())
+        let d = self.store.deck(id)?.body;
+        let params = d["params"].as_array().cloned().unwrap_or_default();
+        if params.is_empty() {
+            return Ok(params);
+        }
+        let mut cards = BTreeSet::new();
+        named(&d["slides"], "card", &mut cards);
+        let asks: Vec<(i64, Value)> = cards.into_iter().filter_map(|c| Some((c, json!(self.store.card(c).ok()?.ask)))).collect();
+        let mut out = crate::share::filters(self, &params);
+        for (v, p) in out.iter_mut().zip(&params) {
+            v["on"] = asks.iter().filter(|(c, ask)| crate::bind::reach(ask, &d["maps"][c.to_string()], p).is_some()).map(|(c, _)| json!(c)).collect();
+        }
+        Ok(out)
     }
+    /// Yang boleh ditambahkan tamu ini lewat suntingannya.
+    pub fn deck_offer(&self, id: i64, who: &Visitor, ops: &[Op]) -> Res<Offer> {
+        let mut out = Offer { pics: who.pics.clone(), ..Offer::default() };
+        if self.peeks_shared(id) {
+            let mut all = BTreeSet::new();
+            named(&json!(ops), "card", &mut all);
+            out.peeks = all.into_iter().filter(|c| self.peek_open(*c)).collect();
+            out.filters = filter_ids(&self.store.deck(id)?.body);
+        }
+        Ok(out)
+    }
+}
+pub fn filter_ids(body: &Value) -> HashSet<String> {
+    body["params"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str().map(String::from)).collect()
+}
+/// Isi filter sebuah slide yang bentuknya benar, dan hanya memakai filter yang ada.
+pub fn fair(picked: &Value, ids: &HashSet<String>) -> bool {
+    let plain = |v: &Value| !v.is_array() && v.as_object().is_none_or(|m| m.len() <= 8 && m.values().all(|x| !x.is_array() && !x.is_object()));
+    let one = |v: &Value| v.as_object().is_some_and(|m| m.len() == 2) && v["op"].is_string() && v["args"].as_array().is_some_and(|l| l.len() <= 1000 && l.iter().all(plain));
+    picked.as_object().is_some_and(|m| m.iter().all(|(k, v)| ids.contains(k) && one(v)))
 }
 /// Bagian presentasi yang menyebut kolom di database.
 const HIDDEN: [&str; 2] = ["maps", "params"];
@@ -167,12 +216,27 @@ pub fn rewired(op: &Op) -> Vec<i64> {
     }
 }
 
+/// Suntingan yang bisa mengubah filter mana mengikuti kartu mana.
+pub fn ruling(op: &Op) -> bool {
+    let mut cards = BTreeSet::new();
+    named(&json!(op), "card", &mut cards);
+    !cards.is_empty() || heard(op).as_ref() != Some(op)
+}
+
 // Yang boleh diubah tamu
 
 const ON_SLIDE: [&str; 4] = ["kind", "back", "notes", "bare"];
 const ON_ELEMENT: [&str; 26] = ["x", "y", "w", "h", "c", "o", "shadow", "runs", "li", "s", "f", "b", "a", "ph", "hint", "num", "tag", "alt", "form", "r", "kit", "mine", "g", "cover", "under", "want"];
-/// Yang ikut berganti saat sebuah tempat kosong diisi peek.
-const ON_SPOT: [&str; 3] = ["t", "card", "viz"];
+/// Yang ikut berganti saat sebuah tempat kosong diisi peek atau gambar.
+const ON_SPOT: [&str; 6] = ["t", "card", "viz", "pic", "pw", "tall"];
+
+/// Yang belum ada di presentasinya tapi boleh ditambahkan seorang tamu: peek, gambar yang dikirimnya sendiri, dan isi filter.
+#[derive(Default)]
+pub struct Offer {
+    pub peeks: HashSet<i64>,
+    pub pics: HashSet<i64>,
+    pub filters: HashSet<String>,
+}
 
 /// Data yang sudah ada di presentasi ini: grafik dengan tampilannya, kartu, gambar, dan filter slidenya. Tamu boleh memindahkan dan
 /// menyalinnya, tapi tidak memasang yang lain. Yang baru saja dihapus tetap diingat, supaya penghapusannya bisa diurungkan.
@@ -189,21 +253,26 @@ impl Known {
         parts(v, &mut all);
         self.0.extend(all);
     }
-    fn covers(&self, v: &Value, peeks: Option<&HashSet<i64>>) -> bool {
+    fn covers(&self, v: &Value, offer: &Offer) -> bool {
         let mut all = Vec::new();
         parts(v, &mut all);
-        all.iter().all(|x| self.0.contains(x) || peeks.is_some_and(|p| offered(x, p)))
+        all.iter().all(|x| self.0.contains(x) || offer.has(x))
     }
-    /// Tempat kosong yang diisi peek, atau dikosongkan lagi.
-    fn fills(&self, was: &Value, to: &Doc, peeks: Option<&HashSet<i64>>) -> bool {
+    /// Tempat kosong yang diisi peek atau gambar, atau dikosongkan lagi.
+    fn fills(&self, was: &Value, to: &Doc, offer: &Offer) -> bool {
         let mut now = was.clone();
-        let Some(m) = now.as_object_mut().filter(|_| peeks.is_some()) else { return false };
+        let Some(m) = now.as_object_mut() else { return false };
         m.extend(to.iter().map(|(k, v)| (k.clone(), v.clone())));
-        let spot = |v: &Value| v["t"] == "chart" && v["card"].is_i64() || v["t"] == "hole" && v["card"].is_null();
-        spot(was) && spot(&now) && self.covers(&now, peeks)
+        let spot = |v: &Value| match v["t"].as_str() {
+            Some("chart") => v["card"].is_i64() && v["pic"].is_null(),
+            Some("pic") => v["pic"].is_i64() && v["card"].is_null(),
+            Some("hole") => v["card"].is_null() && v["pic"].is_null(),
+            _ => false,
+        };
+        spot(was) && spot(&now) && self.covers(&now, offer)
     }
-    /// Suntingan ini boleh dikerjakan tamu. peeks: peek lain yang boleh dipasangnya.
-    pub fn allows(&self, d: &Doc, op: &Op, peeks: Option<&HashSet<i64>>) -> bool {
+    /// Suntingan ini boleh dikerjakan tamu. offer: yang belum ada di sini tapi boleh ditambahkannya.
+    pub fn allows(&self, d: &Doc, op: &Op, offer: &Offer) -> bool {
         match op {
             Op::Set { on, id, to } => {
                 let ok: &[&str] = match (on.as_str(), id.as_str()) {
@@ -213,22 +282,32 @@ impl Known {
                 };
                 let Some(was) = list(d, on).iter().find(|x| id_of(x) == id) else { return false };
                 let spot = |k: &str| !on.is_empty() && ON_SPOT.contains(&k);
-                to.iter().all(|(k, v)| spot(k) || ok.contains(&k.as_str()) && self.covers(v, peeks)) && (!to.keys().any(|k| spot(k)) || self.fills(was, to, peeks))
+                let one = |k: &str, v: &Value| match k {
+                    // Isi filternya sendiri tidak menyebut dirinya, jadi diperiksa beserta namanya.
+                    "picked" if on.is_empty() && v.is_null() => !offer.filters.is_empty(),
+                    "picked" if on.is_empty() => self.covers(&json!({ "picked": v }), offer),
+                    k => spot(k) || ok.contains(&k) && self.covers(v, offer),
+                };
+                to.iter().all(|(k, v)| one(k, v)) && (!to.keys().any(|k| spot(k)) || self.fills(was, to, offer))
             }
-            Op::Add { what, .. } => what.is_object() && self.covers(what, peeks),
+            Op::Add { what, .. } => what.is_object() && self.covers(what, offer),
             Op::Drop { .. } | Op::Move { .. } => true,
         }
     }
 }
-/// Bagian ini memasang salah satu peek yang boleh dipasang. Tampilannya tetap milik peeknya, kecuali jenisnya.
-fn offered(part: &str, peeks: &HashSet<i64>) -> bool {
-    let open = |id: &str| id.parse().is_ok_and(|id| peeks.contains(&id));
-    match part.split_once(' ') {
-        Some(("card", id)) => open(id),
-        Some(("viz", rest)) => rest.split_once(' ').is_some_and(|(id, viz)| {
-            open(id) && serde_json::from_str::<Doc>(viz).is_ok_and(|m| m.iter().all(|(k, v)| k == "type" && v.is_string()))
-        }),
-        _ => false,
+impl Offer {
+    /// Bagian ini boleh ditambahkan. Tampilan sebuah peek tetap milik peeknya, kecuali jenisnya.
+    fn has(&self, part: &str) -> bool {
+        let open = |id: &str| id.parse().is_ok_and(|id| self.peeks.contains(&id));
+        match part.split_once(' ') {
+            Some(("card", id)) => open(id),
+            Some(("viz", rest)) => rest.split_once(' ').is_some_and(|(id, viz)| {
+                open(id) && serde_json::from_str::<Doc>(viz).is_ok_and(|m| m.iter().all(|(k, v)| k == "type" && v.is_string()))
+            }),
+            Some(("pic", id)) => id.parse().is_ok_and(|id| self.pics.contains(&id)),
+            Some(("picked", v)) => !self.filters.is_empty() && serde_json::from_str(v).is_ok_and(|v| fair(&v, &self.filters)),
+            _ => false,
+        }
     }
 }
 /// Semua yang menyebut data di dalam sebuah isi.
@@ -285,8 +364,8 @@ mod tests {
         let d = doc();
         let mut k = Known::default();
         k.learn(&d);
-        let set = |on: &str, id: &str, to: Value| k.allows(&d, &serde_json::from_value(json!({ "do": "set", "on": on, "id": id, "to": to })).unwrap(), None);
-        let add = |what: Value| k.allows(&d, &serde_json::from_value(json!({ "do": "add", "on": "e5", "what": what, "after": null })).unwrap(), None);
+        let set = |on: &str, id: &str, to: Value| k.allows(&d, &serde_json::from_value(json!({ "do": "set", "on": on, "id": id, "to": to })).unwrap(), &Offer::default());
+        let add = |what: Value| k.allows(&d, &serde_json::from_value(json!({ "do": "add", "on": "e5", "what": what, "after": null })).unwrap(), &Offer::default());
         for (on, id, to) in [
             ("e1", "e2", json!({ "runs": ["Halo ", { "live": { "card": 8, "what": "n" }, "s": "" }], "x": 4, "ph": null })), ("e1", "e3", json!({ "w": 40, "c": "s", "g": "g1-1", "mine": true })),
             ("e1", "e2", json!({ "runs": [{ "w": "tebal", "b": true, "c": "s" }, { "live": { "card": 8 }, "s": "5", "u": true }], "li": [{ "k": "dot", "lv": 1 }] })),
@@ -311,8 +390,8 @@ mod tests {
         d["slides"][1]["els"] = json!([{ "id": "e6", "t": "hole", "want": "chart", "x": 1.0, "y": 1.0, "w": 9.0, "h": 9.0 }]);
         let mut k = Known::default();
         k.learn(&d);
-        let peeks = HashSet::from([9]);
-        let may = |v: Value| k.allows(&d, &serde_json::from_value(v).unwrap(), Some(&peeks));
+        let offer = Offer { peeks: HashSet::from([9]), ..Offer::default() };
+        let may = |v: Value| k.allows(&d, &serde_json::from_value(v).unwrap(), &offer);
         let set = |on: &str, id: &str, to: Value| may(json!({ "do": "set", "on": on, "id": id, "to": to }));
         let add = |what: Value| may(json!({ "do": "add", "on": "e5", "what": what, "after": null }));
         assert!(add(json!({ "id": "g1", "t": "chart", "card": 9 })) && add(json!({ "id": "g1", "t": "chart", "card": 9, "viz": { "type": "table" } })));
@@ -326,6 +405,31 @@ mod tests {
         ] {
             assert!(!set(on, id, to.clone()), "{to}");
         }
+    }
+
+    #[test]
+    fn guests_add_their_own_pictures_and_change_filters_that_exist() {
+        let mut d = doc();
+        d["slides"][1]["els"] = json!([{ "id": "e6", "t": "hole", "want": "picture", "x": 1.0, "y": 1.0, "w": 9.0, "h": 9.0 }]);
+        let mut k = Known::default();
+        k.learn(&d);
+        let offer = Offer { pics: HashSet::from([5]), filters: HashSet::from(["city".into()]), ..Offer::default() };
+        let may = |v: Value, o: &Offer| k.allows(&d, &serde_json::from_value(v).unwrap(), o);
+        let set = |on: &str, id: &str, to: Value| may(json!({ "do": "set", "on": on, "id": id, "to": to }), &offer);
+        let add = |what: Value| may(json!({ "do": "add", "on": "e5", "what": what, "after": null }), &offer);
+        assert!(add(json!({ "id": "g1", "t": "pic", "pic": 5 })) && !add(json!({ "id": "g1", "t": "pic", "pic": 6 })) && !add(json!({ "id": "g1", "t": "chart", "card": 5 })));
+        assert!(set("e5", "e6", json!({ "t": "pic", "pic": 5, "pw": 40, "tall": 20, "alt": "a", "want": null })) && !set("e5", "e6", json!({ "t": "pic", "pic": 6 })));
+        assert!(set("e1", "e4", json!({ "t": "hole", "pic": null, "pw": null, "want": "picture" })) && !set("e1", "e3", json!({ "pic": 5 })) && !set("e1", "e2", json!({ "pic": 5 })));
+
+        let bali = json!({ "city": { "op": "=", "args": ["Bali"] } });
+        assert!(set("", "e1", json!({ "picked": bali })) && set("", "e1", json!({ "picked": null })) && set("", "e5", json!({ "picked": { "city": { "op": "rel", "args": [{ "dir": "last", "n": 3, "unit": "month" }] } } })));
+        for bad in [json!({ "name": { "op": "=", "args": ["x"] } }), json!({ "city": { "op": "=", "args": [["x"]] } }), json!({ "city": { "op": "=", "args": ["x"], "col": { "field": 9 } } }), json!({ "city": "x" }), json!([1])] {
+            assert!(!set("", "e1", json!({ "picked": bad })), "{bad}");
+        }
+        assert!(!set("e1", "e2", json!({ "picked": bali })));
+        // Tanpa izin, filternya tetap seperti yang dipasang pemiliknya.
+        let shut = |to: Value| may(json!({ "do": "set", "on": "", "id": "e1", "to": to }), &Offer::default());
+        assert!(!shut(json!({ "picked": bali })) && !shut(json!({ "picked": null })));
     }
 
     #[test]

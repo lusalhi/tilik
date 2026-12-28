@@ -2,7 +2,6 @@
 //! Yang terakhir disalin yang ditempel. Karena itu, menyalin elemen juga menulis isinya ke papan klip komputer: kalau yang tertulis di sana masih itu, berarti belum ada yang disalin di tempat lain.
 use crate::data::{copied, escape, file_name, send};
 use crate::deck::{El, H, Run, T, W, told};
-use crate::frame::guest;
 use crate::picks::{self, PICTURES, Picture};
 use crate::slides::Show;
 use crate::stage::lay;
@@ -63,7 +62,7 @@ pub fn paste(s: Show) {
         if CLIP.with_borrow(|c| c.latest(&text)) {
             return own(s);
         }
-        let files = if guest() { Vec::new() } else { copied().await };
+        let files = copied().await;
         if !files.is_empty() {
             let known = |f: &str| f.rsplit_once('.').is_some_and(|x| PICTURES.contains(&&*x.1.to_lowercase()));
             return match files.into_iter().find(|f| known(&file_name(f))) {
@@ -134,11 +133,8 @@ fn hang(s: Show, on: &str, x: &Picture) {
     }
 }
 async fn picture(s: Show, on: String, name: String, data: String) {
-    if guest() {
-        return s.sh.toast("Only the person who shared these slides can add pictures.", false, None);
-    }
-    let Some((_, bytes)) = decode_data_uri(&data) else {
-        return s.sh.toast("This picture can't be opened, or it is larger than 50 MB.", true, None);
+    let Some((_, bytes)) = decode_data_uri(&data).filter(|x| x.1.len() <= crate::net::most()) else {
+        return s.sh.toast(crate::net::too_big(), true, None);
     };
     let name = if name.is_empty() { "Pasted picture".into() } else { name };
     match send(format!("/api/pictures?name={}", escape(&name)), bytes).await {

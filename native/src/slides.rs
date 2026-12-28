@@ -2,7 +2,7 @@
 //! Halamannya di reel.rs, kanvasnya di easel.rs, pilihannya di pane.rs, dan kotak pilihnya di picks.rs.
 use crate::app::{Page, Shell};
 use crate::ask::{book_of, db_of};
-use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
+use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, filled, get, last, post, put, run};
 use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Par, Rect, Run, Slide, T, Template, Told, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, tint, told, trim};
 use crate::facts::tell;
 use crate::frame::guest;
@@ -91,6 +91,8 @@ pub struct Show {
     pub people: Signal<Rc<Vec<Person>>>,
     /// Untuk tamu: boleh memasang peek pemiliknya.
     pub peeks: Signal<bool>,
+    /// Untuk tamu: filter yang boleh digantinya, dan kartu-kartu yang mengikutinya. Aturan aslinya menyebut kolom, jadi tidak dikirim.
+    pub filters: Signal<Rc<Vec<Value>>>,
     /// Slide yang terbuka, dan elemen yang dipilih.
     pub at: Signal<String>,
     pub sel: Signal<Rc<Vec<String>>>,
@@ -201,7 +203,7 @@ impl Show {
         }
         let kept = sh.stay().borrow().tab.clone();
         let first = file.deck.slides.iter().find(|s| Some(&s.id) == kept.as_ref()).or(file.deck.slides.first()).map(|s| s.id.clone()).unwrap_or_default();
-        let (file, peeks) = (Rc::new(file), signal(line.peeks));
+        let (file, peeks, filters) = (Rc::new(file), signal(line.peeks), signal(Rc::new(line.filters.clone())));
         let (saved, now) = (signal_with(file.clone(), SignalEquals::Never), signal_with(file.clone(), SignalEquals::Never));
         let (at, own, old) = (signal(first), signal_with(Rc::new(own), SignalEquals::Never), signal_with(None::<Rc<Old>>, SignalEquals::Never));
         let mut all: HashMap<i64, Option<Rc<Card>>> = file.deck.cards().into_iter().map(|c| (c, None)).collect();
@@ -210,7 +212,7 @@ impl Show {
             sh, id, tpl, saved, now, at, own, old,
             past: signal_with(Vec::new(), SignalEquals::Never),
             next: signal_with(Vec::new(), SignalEquals::Never),
-            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()), peeks,
+            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()), peeks, filters,
             sel: signal(Rc::default()),
             typing: signal(None), typed: signal(Rc::default()), mood: signal(Mood::default()), caret: signal(None),
             guides: signal(Rc::default()), area: signal((0.0, 0.0)), zoom: signal(0.0),
@@ -767,15 +769,15 @@ impl Show {
     pub fn card(&self, id: i64) -> Option<Rc<Card>> {
         self.cards.with(|c| c.get(&id).cloned().flatten())
     }
-    /// Baca kartu yang belum pernah dipakai di presentasi ini.
     /// Peek bisa dipasang dari halaman ini.
     pub fn feeds(&self) -> bool {
         !guest() || self.peeks.get()
     }
-    /// Tempat kosong ini bisa diisi dari sini. Gambar hanya bisa dipilih pemiliknya.
+    /// Tempat kosong ini bisa diisi dari sini. Gambar selalu bisa.
     pub fn fills(&self, e: &El) -> bool {
-        !guest() || e.want != "picture" && self.peeks.get()
+        !guest() || e.want == "picture" || self.peeks.get()
     }
+    /// Baca kartu yang belum pernah dipakai di presentasi ini.
     pub async fn learn(self, id: i64) -> Result<Rc<Card>, Fail> {
         if let Some(c) = untracked(|| self.card(id)) {
             return Ok(c);
@@ -796,6 +798,10 @@ impl Show {
     /// Filter slide ini yang tidak berpengaruh ke sebuah kartu.
     pub fn missed(&self, id: i64, picked: &Picked) -> Vec<String> {
         let Some(card) = self.card(id) else { return Vec::new() };
+        if guest() {
+            let on = |x: &&Value| picked.get(crate::bind::text(x, "id")).is_some_and(filled) && !x["on"].as_array().is_some_and(|l| l.contains(&id.into()));
+            return self.filters.with(|all| all.iter().filter(on).map(|x| crate::bind::text(x, "name").to_string()).collect());
+        }
         self.rules.with(|r| asked(&as_tile(&card, id, r), &r.0, picked).1)
     }
     /// Hasil kartu ini dengan filter slidenya.
@@ -871,7 +877,6 @@ impl Show {
     pub fn dressed(self, dress: Memo<Rc<Dress>>) -> Show {
         Show { dress, ..self }
     }
-    /// Baca hasil kartu-kartu ini juga, kalau belum.
     /// Hasil kartu-kartu ini dibaca ulang, karena filternya disambungkan berbeda.
     pub fn reread(&self, cards: &[i64]) {
         if !cards.is_empty() {
@@ -879,6 +884,7 @@ impl Show {
             self.ask(&all.into_iter().filter(|w| cards.contains(&w.0)).collect::<Vec<_>>(), true);
         }
     }
+    /// Baca hasil kartu-kartu ini juga, kalau belum.
     pub fn want(&self, wants: &[(i64, Picked)]) {
         self.ask(wants, false);
     }

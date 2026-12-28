@@ -227,7 +227,7 @@ impl App {
             let keep = w.keep && who.is_none() || r.kept.is_none_or(|t| t.elapsed() >= PACE);
             let mut ops = tidy(std::mem::take(&mut w.ops));
             ops.retain(|o| !r.locked(&w.page, o));
-            let peeks = who.and_then(|_| self.deck_open_peeks(id, &ops));
+            let offer = who.map(|v| self.deck_offer(id, v, &ops)).transpose()?.unwrap_or_default();
             let known = &mut r.known;
             let kept = self.store.edit_deck(id, keep, |d| {
                 if who.is_none() {
@@ -237,7 +237,7 @@ impl App {
                 // Diperiksa satu per satu, karena yang berikutnya bisa mengenai yang baru saja ditambahkan.
                 let mut did = false;
                 ops.retain(|o| {
-                    let ok = known.allows(d, o, peeks.as_ref());
+                    let ok = known.allows(d, o, &offer);
                     did |= ok && o.apply(d);
                     ok
                 });
@@ -272,20 +272,26 @@ impl App {
             return Ok(None);
         }
         let mut out = json!({ "run": self.live.run, "rev": r.rev, "crowd": r.crowd });
+        let mut ruled = !known || r.crowd != w.crowd;
         match r.after(w.since).filter(|_| known) {
             Some(log) if who.is_none() => out["log"] = json!(log),
             Some(log) => {
                 out["log"] = log.iter().map(|s| json!({ "rev": s.rev, "page": s.page, "n": s.n, "ops": s.ops.iter().filter_map(guests::heard).collect::<Vec<_>>() })).collect();
+                ruled |= log.iter().any(|s| s.ops.iter().any(guests::ruling));
                 // Filternya disambungkan ke kartu-kartu ini, jadi hasilnya perlu dibaca lagi. Kolomnya sendiri tidak disebut.
                 out["again"] = json!(log.iter().flat_map(|s| s.ops.iter()).flat_map(guests::rewired).collect::<Vec<_>>());
             }
             None => {
+                ruled = true;
                 let mut v = json!(self.store.deck(id)?);
                 if who.is_some() {
                     self.veil(&mut v);
                 }
                 out["deck"] = v;
             }
+        }
+        if ruled && who.is_some() {
+            out["filters"] = json!(self.deck_filters(id)?);
         }
         if !known || r.crowd != w.crowd {
             let mut all: Vec<_> = r.people.iter().collect();

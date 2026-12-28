@@ -653,7 +653,7 @@ pub fn back(s: Show) -> View {
 }
 
 fn filters(s: Show) -> View {
-    let any = computed(move || !guest() && !s.here.with(|h| crate::deck::cards_of(h).is_empty()));
+    let any = computed(move || (!guest() || s.filters.with(|f| !f.is_empty())) && !s.here.with(|h| crate::deck::cards_of(h).is_empty()));
     let me = element_ref();
     let at = me;
     let lost = move || {
@@ -667,7 +667,7 @@ fn filters(s: Show) -> View {
         }
         out
     };
-    let ids = computed(move || s.rules.with(|r| r.0.clone()));
+    let ids = computed(move || if guest() { s.filters.with(|f| f.to_vec()) } else { s.rules.with(|r| r.0.clone()) });
     let chips = move || dynamic(move || ids.get().into_iter().map(move |x| {
         let id = x["id"].as_str().unwrap_or_default().to_string();
         let (a, b, c) = (id.clone(), id.clone(), id);
@@ -677,7 +677,7 @@ fn filters(s: Show) -> View {
     }).collect::<Vec<_>>());
     // Slide tanpa data tidak punya apa-apa untuk disaring.
     view().child(when(move || any.get(), move || sec("Filter for this slide").child(row().flex_wrap().gap(p(6.0)).child(chips())
-        .child(row().element_ref(&me).h(p(34.0)).px(p(11.0)).gap(p(6.0)).rounded(p(8.0)).border(p(1.0)).border_dashed().border_color(EDGE).text_color(INK2).cursor_pointer().soft().hover(|s| s.border_color(INK3).text_color(INK)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Add a filter").child(icon("plus", 14.0)).child(say("Filter", 600, 14.0, 21.0)).on_press(move || add(s, &at))))
+        .when(!guest(), |v| v.child(row().element_ref(&me).h(p(34.0)).px(p(11.0)).gap(p(6.0)).rounded(p(8.0)).border(p(1.0)).border_dashed().border_color(EDGE).text_color(INK2).cursor_pointer().soft().hover(|s| s.border_color(INK3).text_color(INK)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Add a filter").child(icon("plus", 14.0)).child(say("Filter", 600, 14.0, 21.0)).on_press(move || add(s, &at)))))
         .child(about("Filters every chart and number on this slide."))
         .child(dynamic(move || lost().into_iter().map(|t| note("alert", t, false)).collect::<Vec<_>>()))))
 }
@@ -687,6 +687,9 @@ pub fn set_filter(s: Show, id: &str, v: &Value) {
 /// Kolom asal sebuah filter, untuk menawarkan isinya.
 pub async fn column(s: Show, x: Value) -> Option<Pick> {
     let plain = |ty: &str| Some(Pick { ty: ty.into(), ..Pick::default() });
+    if let Some(f) = crate::guest::field(&x).filter(|_| guest() && x["type"] == "text") {
+        return Some(Pick::of(Value::Null, &f));
+    }
     let field = match (x["type"].as_str(), x["field"].as_i64()) {
         (Some("text"), Some(f)) => f,
         (Some("date"), _) => return plain("datetime"),

@@ -138,7 +138,7 @@ impl Shell {
 /// Pilihan apakah tamu boleh memasang peek pemiliknya.
 fn lend(on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
     let said = on.clone();
-    let why = move || SharedString::from(if said() { "They see the names of all your saved peeks, and can add any of them to these slides." } else { "They can only use the charts and numbers that are already on these slides." });
+    let why = move || SharedString::from(if said() { "They see the names of all your saved peeks, can add any of them to these slides, and can change the filters you set up." } else { "They can only use the charts, numbers and filters that are already on these slides." });
     row().gap(p(16.0)).px(p(14.0)).py(p(10.0)).rounded(p(8.0)).border(p(1.0)).border_color(LINE)
         .child(view().flex_1().child(say("Let them add your peeks", 600, 14.0, 21.0)).child(say(why, 450, 13.0, 19.5).text_color(INK2)))
         .child(toggle("Let them add your peeks", on, set))

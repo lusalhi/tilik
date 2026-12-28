@@ -11,7 +11,7 @@ use crate::query::Ask;
 use crate::store::{Board, Card, Store};
 use crate::types::{Fail, OutCol, Res};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -152,10 +152,12 @@ pub struct Hub {
     warm: Mutex<HashMap<String, Kept>>,
     /// Orang yang ikut menyunting presentasi.
     pub guests: Guests,
+    /// Gambar dari tamu dibuka satu per satu.
+    pub drawing: tokio::sync::Mutex<()>,
 }
 impl Default for Hub {
     fn default() -> Hub {
-        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default(), guests: Guests::default() }
+        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default(), guests: Guests::default(), drawing: Default::default() }
     }
 }
 impl Hub {
@@ -337,6 +339,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/deck/run", post(deck_run))
         .route("/api/library", get(peeks))
         .route("/api/cards/{id}", get(deck_card))
+        .route("/api/deck/choices", post(deck_choices))
+        .route("/api/pictures", post(picture_add).layer(DefaultBodyLimit::max(20 << 20)))
         .route("/api/pictures/{id}", get(picture))
         .route("/api/fonts/{id}", get(font))
         .route_layer(from_fn(editing));
@@ -435,9 +439,24 @@ pub fn gist(ask: &Ask) -> Value {
         Ask::Native(_) => json!({ "native": {} }),
     }
 }
+/// Filter seperti yang dilihat tamu. Kolomnya disebut dengan urutan filternya, bukan nomornya.
+pub fn filters(a: &App, params: &[Value]) -> Vec<Value> {
+    let meta = a.store.meta();
+    params.iter().enumerate().map(|(i, p)| {
+        let mut v = json!({});
+        for k in ["id", "name", "type", "default", "by"] {
+            if !p[k].is_null() {
+                v[k] = p[k].clone();
+            }
+        }
+        if let Some((_, f)) = p["field"].as_i64().and_then(|f| meta.field(f)) {
+            v["field"] = json!({ "id": i, "label": f.label, "ty": f.ty, "semantic": f.semantic, "coerce": f.coerce, "stats": f.stats.as_ref().map(|s| json!({ "distinct": s.distinct })) });
+        }
+        v
+    }).collect()
+}
 fn shown(a: &App, id: i64) -> Res<Shown> {
     let b: Board = a.store.board(id)?;
-    let meta = a.store.meta();
     let params: Vec<Value> = b.params.as_array().cloned().unwrap_or_default();
     let mut cards = HashMap::new();
     let mut tiles = Vec::new();
@@ -464,19 +483,7 @@ fn shown(a: &App, id: i64) -> Res<Shown> {
         v["opts"] = opts;
         tiles.push(v);
     }
-    let filters: Vec<Value> = params.iter().enumerate().map(|(i, p)| {
-        let mut v = json!({});
-        for k in ["id", "name", "type", "default", "by"] {
-            if !p[k].is_null() {
-                v[k] = p[k].clone();
-            }
-        }
-        if let Some((_, f)) = p["field"].as_i64().and_then(|f| meta.field(f)) {
-            v["field"] = json!({ "id": i, "label": f.label, "ty": f.ty, "semantic": f.semantic, "coerce": f.coerce, "stats": f.stats.as_ref().map(|s| json!({ "distinct": s.distinct })) });
-        }
-        v
-    }).collect();
-    let mut view = json!({ "name": b.name, "description": b.description, "params": filters, "tiles": tiles });
+    let mut view = json!({ "name": b.name, "description": b.description, "params": filters(a, &params), "tiles": tiles });
     let sum = ring::digest::digest(&ring::digest::SHA256, view.to_string().as_bytes());
     let rev: String = sum.as_ref()[..8].iter().map(|b| format!("{b:02x}")).collect();
     view["rev"] = json!(rev);
@@ -605,10 +612,13 @@ async fn choices(State(a): Ax, Extension(g): Extension<Guest>, Json(x): Json<Cho
     let mut like = Like::default();
     b.cards.values().for_each(|(c, opts)| like.add(&json!(c.ask), &opts["maps"]));
     let from = bind::narrow(p, &b.params, &b.pure(&x.picked), links, &like).unwrap_or(Value::Null);
-    let only: Vec<Value> = x.only.into_iter().filter(|v| !v.is_array() && !v.is_object()).take(1000).collect();
-    let q: String = x.q.chars().take(200).collect();
+    listed(&a, field, from, x.only, &x.q).await
+}
+async fn listed(a: &App, field: i64, from: Value, only: Vec<Value>, q: &str) -> Result<Response, Fail> {
+    let only: Vec<Value> = only.into_iter().filter(|v| !v.is_array() && !v.is_object()).take(1000).collect();
+    let q: String = q.chars().take(200).collect();
     let key = json!(["choices", field, from, only, q, a.tz().name()]).to_string();
-    let run = async { api::choices(&a, field, from, only, &q).await.map_err(vague) };
+    let run = async { api::choices(a, field, from, only, &q).await.map_err(vague) };
     Ok(api::json_text(a.share.once(key, run).await?))
 }
 
@@ -647,13 +657,27 @@ struct DeckRunIn {
     #[serde(default)]
     picked: Picked,
 }
-/// Hasil satu kartu dengan filter sebuah slide. Filternya harus benar-benar dipakai di presentasi ini.
+#[derive(Deserialize)]
+struct DeckChoicesIn {
+    /// Urutan filternya di presentasi.
+    param: usize,
+    #[serde(default)]
+    q: String,
+}
+/// Pilihan isi sebuah filter presentasi. Yang bisa dibaca hanya kolom yang dipilih pemiliknya untuk filter itu, selama tamunya boleh menggantinya.
+async fn deck_choices(State(a): Ax, Extension(v): Extension<Visitor>, Json(x): Json<DeckChoicesIn>) -> Result<Response, Fail> {
+    let d = a.store.deck(v.deck)?.body;
+    let field = Some(&d["params"][x.param]).filter(|p| a.peeks_shared(v.deck) && p["type"] == "text").and_then(|p| p["field"].as_i64()).ok_or_else(|| Fail::not_found("The filter"))?;
+    listed(&a, field, Value::Null, Vec::new(), &x.q).await
+}
+/// Hasil satu kartu dengan filter sebuah slide. Filternya harus benar-benar dipakai di presentasi ini, kecuali tamunya boleh menggantinya.
 async fn deck_run(State(a): Ax, Extension(v): Extension<Visitor>, Json(x): Json<DeckRunIn>) -> Result<Response, Fail> {
     let c = a.deck_card(v.deck, x.card)?;
     let d = a.store.deck(v.deck)?.body;
     // Yang baru disalin tamu ke slide lain belum tentu sudah sampai ke sini, jadi cukup filternya dipakai di salah satu slide.
     let used = |s: &Value| serde_json::from_value::<Picked>(s["picked"].clone()).unwrap_or_default() == x.picked;
-    if c.trashed_at.is_some() || !x.picked.is_empty() && !d["slides"].as_array().is_some_and(|l| l.iter().any(used)) {
+    let may = || a.peeks_shared(v.deck) && guests::fair(&json!(x.picked), &guests::filter_ids(&d));
+    if c.trashed_at.is_some() || !x.picked.is_empty() && !d["slides"].as_array().is_some_and(|l| l.iter().any(used)) && !may() {
         return Err(Fail::not_found("The card"));
     }
     let params = d["params"].as_array().cloned().unwrap_or_default();
@@ -666,8 +690,18 @@ async fn deck_run(State(a): Ax, Extension(v): Extension<Visitor>, Json(x): Json<
     answer(&a, &c, &body).await
 }
 async fn picture(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Response, Fail> {
-    a.deck_uses(v.deck, "pic", id)?;
+    if !v.pics.contains(&id) {
+        a.deck_uses(v.deck, "pic", id)?;
+    }
     api::picture_of(&a, id)
+}
+#[derive(Deserialize)]
+struct PictureIn {
+    #[serde(default)]
+    name: String,
+}
+async fn picture_add(State(a): Ax, Extension(v): Extension<Visitor>, Query(q): Query<PictureIn>, body: Bytes) -> Result<Json<Value>, Fail> {
+    Ok(Json(a.guest_picture(&v, q.name, body).await?))
 }
 async fn font(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Response, Fail> {
     a.deck_uses(v.deck, "face", id)?;
@@ -923,6 +957,45 @@ mod tests {
         say(&rina, page, 12, json!([add("g3", late)])).await;
         assert!(cards().contains(&other) && !cards().contains(&late));
         assert_eq!((run(json!({ "card": other })).await.0, run(json!({ "card": late })).await.0, read("GET /api/library", &rina).await.0), (200, 404, 404));
+
+        // Filter yang sudah ada bisa diganti selama peeknya dibagikan, dan pilihannya bisa dibaca tanpa menyebut kolomnya.
+        let bandung = json!({ "city": { "op": "=", "args": ["Bandung"] } });
+        let slide = |to: Value| json!([{ "do": "set", "on": "", "id": "e1", "to": to }]);
+        let wish = async || ask(port, "POST /api/deck/choices", &rina, json!({ "param": 0, "q": "" })).await;
+        let picked = || app.store.deck(id).unwrap().body["slides"][0]["picked"].clone();
+        assert_eq!((wish().await.0, say(&rina, page, 20, slide(json!({ "picked": bandung }))).await.0, picked()), (404, 200, solo.clone()));
+        app.share_peeks(id, true).unwrap();
+        let shown = say(&rina, page, 21, json!([])).await.1["filters"].clone();
+        assert_eq!((&shown[0]["name"], &shown[0]["on"], &shown[0]["field"]["id"]), (&json!("City"), &json!([sale]), &json!(0)));
+        assert_eq!(read("GET /api/deck", &rina).await.1["filters"], shown);
+        assert_eq!(wish().await.1["values"], json!(["Bandung", "Solo"]));
+        assert_eq!(ask(port, "POST /api/deck/choices", &rina, json!({ "param": 1, "q": "" })).await.0, 404);
+        assert_eq!(run(json!({ "card": sale, "picked": bandung })).await.1["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(run(json!({ "card": sale, "picked": { "buyer": { "op": "=", "args": ["x"] } } })).await.0, 404);
+        say(&rina, page, 22, slide(json!({ "picked": bandung }))).await;
+        assert_eq!(picked(), bandung);
+        app.share_peeks(id, false).unwrap();
+        assert_eq!(say(&rina, page, 23, json!([])).await.1["filters"], json!([]));
+
+        // Gambar dari komputernya sendiri selalu bisa ditambahkan, tapi gambar lain tidak bisa dibaca atau dipasang.
+        let svg = |w: u32| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="20"><rect width="9" height="9" fill="#f00"/></svg>"##);
+        let mine = app.store.save_picture(&crate::decks::picture("Payroll", svg(30).as_bytes()).unwrap()).unwrap()["id"].clone();
+        let send = async |key: &str, data: String| {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+            s.write_all(format!("POST /api/pictures?name=logo.svg HTTP/1.1\r\nHost: 192.168.1.5:{port}\r\nX-Tilik: {key}\r\nContent-Length: {}\r\n\r\n{data}", data.len()).as_bytes()).await.unwrap();
+            let mut got = String::new();
+            s.read_to_string(&mut got).await.unwrap();
+            let (head, body) = got.split_once("\r\n\r\n").unwrap();
+            (head.split(' ').nth(1).unwrap().parse::<u16>().unwrap(), serde_json::from_str::<Value>(body).unwrap_or_default())
+        };
+        let (code, own) = send(&rina, svg(40)).await;
+        assert_eq!((code, send(&budi, svg(40)).await.0, send(&rina, "hello".into()).await.0), (200, 403, 400));
+        assert_eq!((read("GET /api/pictures", &rina).await.0, read(&format!("GET /api/pictures/{mine}"), &rina).await.0), (405, 404));
+        let hang = |n: &str, pic: &Value| json!([{ "do": "add", "on": "e1", "what": { "id": n, "t": "pic", "x": 1.0, "y": 1.0, "w": 40.0, "h": 20.0, "pic": pic }, "after": null }]);
+        say(&rina, page, 24, hang("p1", &own["id"])).await;
+        say(&rina, page, 25, hang("p2", &mine)).await;
+        let pics: Vec<Value> = app.store.deck(id).unwrap().body["slides"][0]["els"].as_array().unwrap().iter().map(|e| e["pic"].clone()).filter(|p| !p.is_null()).collect();
+        assert_eq!(pics, [own["id"].clone()]);
 
         // Dikeluarkan selagi menunggu kabar: jawabannya langsung datang. Setelah tautannya mati, kuncinya tidak berlaku lagi.
         let rev = say(&rina, page, 13, json!([])).await.1["rev"].clone();

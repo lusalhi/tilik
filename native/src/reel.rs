@@ -230,7 +230,7 @@ fn head(s: Show) -> View {
     let sh = s.sh;
     let name = move || s.now.with(|f| f.name.clone());
     let side = move || row().flex_grow(1.0).flex_shrink(1.0).basis(p(0.0)).min_w(p(0.0)).gap(p(4.0));
-    // Yang tidak bisa dipakai tamu: datanya, gambarnya, templatenya, dan berkasnya.
+    // Yang tidak bisa dipakai tamu: nama, template, dan berkasnya.
     let own = !guest();
     let title = side().gap(p(8.0)).child(if own { rename(name, "Untitled", (700, 17.0, 24.0), move |t| s.edit_file("", |f| f.name = t)).ml(p(-9.0)).into_element() } else { say(move || SharedString::from(name()), 700, 17.0, 24.0).truncate().flex_shrink(1.0).role(AccessibilityRole::Header).into_element() })
         .when(!s.tpl, |v| v.child(crate::share::badge(sh, "deck", s.id)))
@@ -250,7 +250,7 @@ fn head(s: Show) -> View {
             picks::data(s, &me);
         }))))
         .child(act("Shape", "group", move |me| picks::shapes(s, &me)))
-        .when(own, |v| v.child(act("Picture", "image", move |me| picks::pictures(s, &me))))
+        .child(act("Picture", "image", move |me| picks::pictures(s, &me)))
         .when(!s.tpl && own, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
     let end = side().justify_end().child(crowd(s)).child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
         (true, _) => vec![
