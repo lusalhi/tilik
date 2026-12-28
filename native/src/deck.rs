@@ -433,6 +433,9 @@ pub struct Deck {
     pub every: Vec<El>,
     /// Nomor terakhir yang dipakai untuk pengenal.
     pub seq: u32,
+    /// Awalan pengenal buatan halaman ini, dari mesinnya. Dua orang yang menambah elemen bersamaan tidak boleh mendapat pengenal yang sama.
+    #[serde(skip)]
+    pub mark: String,
 }
 
 /// Template yang siap dipakai.
@@ -526,7 +529,7 @@ pub fn kind_layers<'a>(every: &'a [El], k: &'a Kind) -> Vec<Layer<'a>> {
 impl Deck {
     pub fn next(&mut self) -> String {
         self.seq += 1;
-        format!("e{}", self.seq)
+        format!("{}{}", if self.mark.is_empty() { "e" } else { &self.mark }, self.seq)
     }
     /// Slide baru dari satu jenis, dengan tempat kosong yang tinggal diisi.
     pub fn slide(&mut self, k: &Kind) -> Slide {

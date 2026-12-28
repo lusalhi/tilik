@@ -37,6 +37,7 @@ mod hunt;
 mod kinds;
 mod kpi;
 mod letters;
+mod live;
 mod look;
 mod maker;
 mod maps;
@@ -44,6 +45,7 @@ mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
 mod notes;
+mod ops;
 mod over;
 mod pack;
 mod pane;

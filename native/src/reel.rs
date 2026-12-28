@@ -6,6 +6,7 @@ use crate::data::{Card, Fail, get, post};
 use crate::deck::{Dress, El, Sign, Slide, T, Template, W, H};
 use crate::easel::easel;
 use crate::format::{ago, count};
+use crate::live::{Line, Save};
 use crate::look::*;
 use crate::over::{Row, groups, item, risky};
 use crate::pane::pane;
@@ -31,7 +32,7 @@ const SMALL: f64 = 146.0;
 const EDGES: f64 = 50.0;
 
 /// Isi halaman yang dibaca dari mesin: berkasnya, kartunya, dan semua template buatan sendiri.
-type Read = (File, Vec<Card>, Vec<Template>);
+type Read = (File, Vec<Card>, Vec<Template>, Value);
 pub async fn own_templates() -> Vec<Template> {
     // Satu template yang tidak terbaca tidak boleh menghilangkan yang lain.
     let all: Vec<Value> = get("/api/templates").await.unwrap_or_default();
@@ -52,14 +53,14 @@ fn load(sh: Shell, what: (&'static str, &'static str), read: impl Fn() -> std::p
             let load = load.clone();
             view().p(p(24.0)).child(problem(e, Some(Box::new(move || load()))))
         }
-        Some(Ok((file, cards, own))) => untracked(|| show(sh, file.clone(), id, tpl, cards.clone(), own.clone())),
+        Some(Ok((file, cards, own, v))) => untracked(|| show(sh, file.clone(), id, tpl, cards.clone(), own.clone(), Line::read(v))),
     }))
 }
 pub fn slides(sh: Shell, id: i64) -> View {
     load(sh, ("layers", "Slides not found"), move || Box::pin(async move {
         let v: Value = get(format!("/api/decks/{id}")).await?;
         let cards = serde_json::from_value(v["cards"].clone()).unwrap_or_default();
-        Ok((File::read(&v), cards, own_templates().await))
+        Ok((File::read(&v), cards, own_templates().await, v))
     }), Some(id), false)
 }
 pub fn template(sh: Shell, id: Option<i64>) -> View {
@@ -69,14 +70,15 @@ pub fn template(sh: Shell, id: Option<i64>) -> View {
             Some(id) => own.iter().find(|t| t.id == id).map(crate::maker::opened).ok_or(Fail { message: "Template not found.".into(), detail: None, code: 404 })?,
             None => crate::maker::fresh(),
         };
-        Ok((file, Vec::new(), own))
+        Ok((file, Vec::new(), own, Value::Null))
     }), id, true)
 }
 
-pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>) -> View {
-    let s = Show::new(sh, file, id, tpl, cards, own);
+pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>, line: Line) -> View {
+    let s = Show::new(sh, file, id, tpl, cards, own, line);
     s.watch();
-    sh.guard.set(Some(Rc::new(move || s.changed.get() && !s.looking())));
+    s.connect();
+    sh.guard.set(Some(Rc::new(move || s.unsaved())));
     cleanup(move || sh.full.set(false));
     keys(s);
     let tight = computed(crate::app::slim);
@@ -245,11 +247,22 @@ fn head(s: Show) -> View {
         (_, true) => vec![wait(button(Kind::Main, "save", "Restore"), move || !s.busy.get()).on_press(move || s.save())],
         _ => vec![
             tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, more(s))),
-            wait(button(Kind::Soft, "save", "Save"), move || (s.id.is_none() || s.changed.get()) && !s.busy.get()).mx(p(4.0)).on_press(move || s.save()),
+            if s.id.is_none() { wait(button(Kind::Soft, "save", "Save"), move || !s.busy.get()).mx(p(4.0)).on_press(move || s.save()) } else { kept(s) },
             button(Kind::Main, "download", "Export").on_press(move || crate::export::dialog(s)),
         ],
     }));
     row().h(p(54.0)).flex_none().pl(p(18.0)).pr(p(16.0)).gap(p(4.0)).border_b(p(1.0)).border_b_color(LINE).child(title).child(tools).child(end)
+}
+/// Apakah semua perubahannya sudah tersimpan.
+fn kept(s: Show) -> View {
+    view().mx(p(6.0)).child(dynamic(move || {
+        let (sign, t, ink, why) = match s.saving.get() {
+            Save::Done => ("check", "Saved", INK2, "Tilik saves every change right away".to_string()),
+            Save::Busy => ("refresh", "Saving", INK2, "Tilik saves every change right away".to_string()),
+            Save::Bad(e) => ("alert", "Not saved", WARN, format!("{} Tilik keeps trying.", e.message)),
+        };
+        row().gap(p(5.0)).text_color(ink).label(t).tooltip(hint(&why)).child(icon(sign, 14.0)).when(window().width.0 >= 1240.0 || ink == WARN, |v| v.child(say(t, 500, 13.0, 19.5)))
+    }))
 }
 fn more(s: Show) -> Vec<Row> {
     let sh = s.sh;
@@ -259,10 +272,11 @@ fn more(s: Show) -> Vec<Row> {
         item("pencil", "Name and description", move || {
             let f = s.now.get_untracked();
             let folder = s.item().map_or(f.folder, |x| x.folder_id);
-            save_form(sh, "Name and description", Meta { what: "presentation", name: f.name.clone(), about: f.about.clone(), folder: Some(folder), keep: None }, move |m, _| s.send_file(m));
+            save_form(sh, "Name and description", Meta { what: "presentation", name: f.name.clone(), about: f.about.clone(), folder: Some(folder), keep: None }, move |m, _| s.describe(&m));
         }),
         item("copy", "Duplicate", move || {
-            let f = s.saved.get_untracked();
+            s.finish();
+            let f = s.now.get_untracked();
             let mut copy = s.packed(&f);
             copy["name"] = format!("{} (copy)", f.name).into();
             copy["folder_id"] = s.item().map_or(copy["folder_id"].clone(), |x| x.folder_id.into());
@@ -378,10 +392,10 @@ fn rail(s: Show, small: f64) -> View {
 fn drop_open(s: Show) {
     let all = s.now.with_untracked(|f| f.deck.slides.len());
     s.drop_slide(&s.at.get_untracked());
-    let now = s.now.get_untracked();
-    if now.deck.slides.len() < all {
+    if s.now.with_untracked(|f| f.deck.slides.len()) < all {
+        let did = s.latest();
         // Yang diurungkan hanya penghapusan ini, bukan suntingan sesudahnya.
-        s.sh.toast(if s.tpl { "Kind of slide deleted." } else { "Slide deleted." }, false, Some(("Undo", Rc::new(move || if s.home.is_live() && s.now.with_untracked(|n| Rc::ptr_eq(n, &now)) {
+        s.sh.toast(if s.tpl { "Kind of slide deleted." } else { "Slide deleted." }, false, Some(("Undo", Rc::new(move || if s.home.is_live() && s.latest() == did {
             s.undo();
         }))));
     }

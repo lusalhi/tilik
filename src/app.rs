@@ -86,6 +86,8 @@ pub struct App {
     pub saved: Mutex<Vec<PathBuf>>,
     /// Dashboard yang dibagikan lewat tautan.
     pub share: crate::share::Hub,
+    /// Presentasi yang sedang disunting.
+    pub live: crate::live::Rooms,
 }
 
 /// Isian sementara dari dashboard atau panel variabel.
@@ -151,7 +153,7 @@ impl App {
         App::over(store, last, Place::fixed(dir), Door::new().unwrap())
     }
     pub fn over(store: Store, last: Last, place: Place, door: Door) -> App {
-        App { door: Arc::new(door), store, last, dir: place.dir.clone(), place, picked: Mutex::default(), engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), studies: Mutex::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default(), share: Default::default() }
+        App { door: Arc::new(door), store, last, dir: place.dir.clone(), place, picked: Mutex::default(), engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), studies: Mutex::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default(), share: Default::default(), live: Default::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {

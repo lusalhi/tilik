@@ -4,6 +4,7 @@ use crate::copies::{Copy, Part, free_label};
 use crate::decks::{self, Deck, Template};
 use crate::drivers::{ConnSpec, Engine, Msg, stream};
 use crate::import::{self, ColPick, Mode};
+use crate::live::Word;
 use crate::long::{Look, is_long};
 use crate::origin::{self, Asked, Done, Folder, Found, Mark, Origin};
 use crate::pick::What;
@@ -181,7 +182,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/pick", post(pick_new))
         .route("/api/pick/{token}", post(pick_deep))
         .route("/api/decks", post(deck_save))
-        .route("/api/decks/{id}", get(deck_one).put(deck_save_as))
+        .route("/api/decks/{id}", get(deck_one).post(deck_edit))
         .route("/api/templates", get(templates).post(template_save))
         .route("/api/templates/{id}", put(template_save_as).delete(template_drop))
         .route("/api/slides/save", post(slides_save).layer(DefaultBodyLimit::max(200 << 20)))
@@ -1527,23 +1528,19 @@ fn cards_of(a: &App, body: &Value) -> Value {
 }
 
 async fn deck_one(State(a): Ax, Path(id): Path<i64>) -> Out {
-    let d = a.store.deck(id)?;
+    let mut v = a.deck_open(id)?;
     a.store.touch("deck", id);
-    let mut v = json!(d);
-    v["cards"] = cards_of(&a, &d.body);
+    v["cards"] = cards_of(&a, &v["body"]);
     Ok(Json(v))
 }
-fn put_deck(a: &App, id: i64, mut d: Deck) -> Out {
-    d.id = id;
-    let id = a.store.save_deck(&d)?;
+async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
+    let id = a.store.add_deck(&d)?;
     a.store.touch("deck", id);
     Ok(Json(json!({ "id": id })))
 }
-async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
-    put_deck(&a, 0, d)
-}
-async fn deck_save_as(State(a): Ax, Path(id): Path<i64>, Json(d): Json<Deck>) -> Out {
-    put_deck(&a, id, d)
+/// Suntingan dari sebuah halaman, dan semua yang belum diketahui halaman itu.
+async fn deck_edit(State(a): Ax, Path(id): Path<i64>, Json(w): Json<Word>) -> Out {
+    Ok(Json(a.deck_say(id, w)?))
 }
 
 async fn templates(State(a): Ax) -> Out {
