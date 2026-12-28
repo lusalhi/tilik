@@ -741,10 +741,23 @@ impl Db {
         .await
     }
 
+    /// Skema yang bisa dibaca akun ini, beserta banyaknya tabel.
+    pub async fn schemas(&self) -> Res<Vec<(String, i64)>> {
+        self.apart(|p| {
+            let l = p.take()?;
+            let out = ours(&l.conn).and_then(|ours| {
+                all(&l.conn, &format!("SELECT o.owner, COUNT(DISTINCT o.object_name) FROM all_objects o WHERE {ours} GROUP BY o.owner ORDER BY o.owner"), |r| Ok((r.take(0)?, r.take(1)?)))
+            });
+            p.give(l);
+            out
+        })
+        .await
+    }
+
     pub async fn describe(&self) -> Res<Vec<RawTable>> {
         self.apart(|p| {
             let l = p.take()?;
-            let out = catalog(&l.conn);
+            let out = catalog(&l.conn, &p.spec.schemas);
             p.give(l);
             out
         })
@@ -775,23 +788,36 @@ fn not_built_in(major: usize) -> &'static str {
            AND NOT (o.owner = 'SYSTEM' AND REGEXP_LIKE(o.object_name, '^(AQ\\$|DEF\\$_|LOGMNR|LOGSTDBY\\$|MVIEW\\$_|REPCAT\\$_)|^(HELP|OL\\$(HINTS|NODES)?|PRODUCT_PRIVS|SQLPLUS_PRODUCT_PROFILE|MVIEW_(EVALUATIONS|EXCEPTIONS|FILTER|FILTERINSTANCE|LOG|RECOMMENDATIONS|WORKLOAD))$', 'c'))"
 }
 
-fn catalog(c: &Connection) -> Res<Vec<RawTable>> {
+/// Syarat untuk objek `o` yang ditampilkan. Tabel bawaan Oracle, isi keranjang sampah, dan tabel pembantu tidak ikut.
+fn ours(c: &Connection) -> Res<String> {
+    let own = not_built_in(c.version().map_err(|e| explain(e, SHORT))?.0);
+    Ok(format!(
+        "o.object_type IN ('TABLE', 'VIEW') AND {own} AND o.secondary = 'N' AND o.temporary = 'N'
+           AND o.object_name NOT LIKE 'BIN$%' AND o.object_name NOT LIKE 'MLOG$\\_%' ESCAPE '\\' AND o.object_name NOT LIKE 'RUPD$\\_%' ESCAPE '\\'
+           AND (o.owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') OR (o.owner NOT LIKE 'APEX\\_%' ESCAPE '\\' AND o.owner NOT IN ('FLOWS_FILES', 'ORDS_METADATA', 'ORDS_PUBLIC_USER')))"
+    ))
+}
+
+/// Syarat untuk skema yang dipilih, atau kosong kalau semuanya dibaca. Satu daftar IN paling banyak berisi 1000 nama.
+fn chosen(schemas: &[String]) -> String {
+    let lists: Vec<String> = schemas.chunks(500).map(|some| format!("o.owner IN ({})", some.iter().map(|s| format!("'{}'", s.replace('\'', "''"))).collect::<Vec<_>>().join(", "))).collect();
+    if lists.is_empty() { String::new() } else { format!(" AND ({})", lists.join(" OR ")) }
+}
+
+fn catalog(c: &Connection, schemas: &[String]) -> Res<Vec<RawTable>> {
     type Text = Option<String>;
     let need = |r: &mut Row, i: usize| Ok::<String, Error>(r.take::<Text>(i)?.unwrap_or_default());
     let me = all(c, "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual", |r| need(r, 0))?.pop().unwrap_or_default();
 
-    // Tabel bawaan Oracle, isi keranjang sampah, dan tabel pembantu tidak ditampilkan.
-    let ours = not_built_in(c.version().map_err(|e| explain(e, SHORT))?.0);
+    let (ours, chosen) = (ours(c)?, chosen(schemas));
     let found = all(
         c,
         &format!("SELECT o.owner, o.object_name, o.object_type, t.num_rows, m.comments
          FROM all_objects o
          LEFT JOIN all_tables t ON t.owner = o.owner AND t.table_name = o.object_name
          LEFT JOIN all_tab_comments m ON m.owner = o.owner AND m.table_name = o.object_name
-         WHERE o.object_type IN ('TABLE', 'VIEW') AND {ours} AND o.secondary = 'N' AND o.temporary = 'N'
+         WHERE {ours}{chosen}
            AND (t.table_name IS NULL OR (t.nested = 'NO' AND (t.iot_type IS NULL OR t.iot_type = 'IOT')))
-           AND o.object_name NOT LIKE 'BIN$%' AND o.object_name NOT LIKE 'MLOG$\\_%' ESCAPE '\\' AND o.object_name NOT LIKE 'RUPD$\\_%' ESCAPE '\\'
-           AND (o.owner = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') OR (o.owner NOT LIKE 'APEX\\_%' ESCAPE '\\' AND o.owner NOT IN ('FLOWS_FILES', 'ORDS_METADATA', 'ORDS_PUBLIC_USER')))
          ORDER BY o.owner, o.object_name"),
         |r| Ok((need(r, 0)?, need(r, 1)?, need(r, 2)?, r.take::<Option<OracleNumber>>(3)?, r.take::<Text>(4)?)),
     )?;
@@ -875,6 +901,14 @@ fn catalog(c: &Connection) -> Res<Vec<RawTable>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn chosen_schemas_fit_in_lists_oracle_accepts() {
+        assert_eq!(chosen(&[]), "");
+        assert_eq!(chosen(&["HR".into(), "O'X".into()]), " AND (o.owner IN ('HR', 'O''X'))");
+        let many: Vec<String> = (0..501).map(|i| format!("S{i}")).collect();
+        assert!(chosen(&many).ends_with("'S499') OR o.owner IN ('S500'))"));
+    }
 
     #[test]
     fn password_ends_are_cleaned_like_other_programs_do() {

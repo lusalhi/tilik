@@ -317,17 +317,35 @@ impl Db {
         Ok(format!("PostgreSQL {v}"))
     }
 
+    /// Skema yang bisa dibaca akun ini, beserta banyaknya tabel.
+    pub async fn schemas(&self) -> Res<Vec<(String, i64)>> {
+        let c = self.take().await?;
+        let rows = c
+            .query(
+                "SELECT n.nspname::text, COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE c.relkind IN ('r', 'v', 'm', 'p', 'f') AND NOT c.relispartition \
+                 AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' \
+                 AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') GROUP BY 1 ORDER BY 1",
+                &[],
+            )
+            .await
+            .map_err(|e| explain(e, Duration::ZERO))?;
+        self.give(c);
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
     pub async fn describe(&self) -> Res<Vec<RawTable>> {
         let c = self.take().await?;
         let bad = |e| explain(e, Duration::ZERO);
+        let only = Some(&self.spec.schemas).filter(|s| !s.is_empty());
         let rows = c
             .query(
                 "SELECT c.oid, n.nspname::text, c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class'), c.reltuples::float8 \
                  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
                  WHERE c.relkind IN ('r', 'v', 'm', 'p', 'f') AND NOT c.relispartition \
                  AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' \
-                 AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') ORDER BY 2, 3",
-                &[],
+                 AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT') AND ($1::text[] IS NULL OR n.nspname::text = ANY($1)) ORDER BY 2, 3",
+                &[&only],
             )
             .await
             .map_err(bad)?;
@@ -351,8 +369,8 @@ impl Db {
                     EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = a.attrelid AND k.contype = 'p' AND k.conkey = ARRAY[a.attnum]) \
                     FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
                     WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'v', 'm', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' \
-                    ORDER BY a.attrelid, a.attnum";
-        for r in c.query(stmt, &[]).await.map_err(bad)? {
+                    AND ($1::text[] IS NULL OR n.nspname::text = ANY($1)) ORDER BY a.attrelid, a.attnum";
+        for r in c.query(stmt, &[&only]).await.map_err(bad)? {
             let Some(i) = at.get(&r.get::<_, u32>(0)) else { continue };
             let (oid, class): (u32, String) = (r.get(4), r.get(5));
             let ty = if class == "e" { Ty::Text } else { Type::from_oid(oid).map(|t| kind_of(&t).0).unwrap_or(Ty::Other) };

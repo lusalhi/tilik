@@ -123,6 +123,17 @@ pub async fn book_of(had: Option<Rc<Book>>, ask: &Value) -> Result<Rc<Book>, Fai
     }
     Ok(Rc::new(b))
 }
+/// Kedua pertanyaan memakai tabel yang sama.
+fn from_same(a: &Value, b: &Value) -> bool {
+    db_of(a) == db_of(b) && ["source", "joins"].iter().all(|k| a["query"][*k] == b["query"][*k])
+}
+/// Isi tabel di server baru dikenali Tilik saat tabelnya dipakai. Benar kalau ada yang baru dikenali, jadi kolomnya perlu
+/// dibaca lagi. Kegagalannya diabaikan, karena tabelnya tetap bisa dipakai.
+async fn study(ask: &Value) -> bool {
+    let q = &ask["query"];
+    let ids: Vec<i64> = std::iter::once(&q["source"]).chain(list(q, "joins").iter().map(|j| &j["source"])).filter_map(|s| s["table"].as_i64()).collect();
+    !ids.is_empty() && post::<Value>("/api/tables/study", json!({ "tables": ids })).await.is_ok_and(|v| v["new"] == true)
+}
 /// Jenis isi tiap kolom rumus.
 pub async fn types_of(ask: &Value) -> Types {
     let q = &ask["query"];
@@ -176,7 +187,15 @@ impl Desk {
                 match book_of(had.clone(), &a).await {
                     Ok(b) if had.is_none_or(|h| !Rc::ptr_eq(&h, &b)) && ask.with_untracked(|n| db_of(n) == db_of(&a)) => book.set(Some(b)),
                     Ok(_) => {}
-                    Err(e) => d.fail.set(Some(e)),
+                    Err(e) => return d.fail.set(Some(e)),
+                }
+                if study(&a).await
+                    && let Ok(b) = book_of(None, &a).await
+                    && ask.with_untracked(|n| from_same(n, &a))
+                {
+                    book.set(Some(b));
+                    // Hasil yang sudah tampil dibaca sebelum jenis kolomnya pasti. Di Oracle, tanggalnya masih ditulis dengan jam.
+                    d.run();
                 }
             });
         });

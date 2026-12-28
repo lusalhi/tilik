@@ -103,6 +103,8 @@ On a Mac, use `Command` instead of `Ctrl`, except for `Ctrl` `M`.
 | Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file. Save larger ones as CSV |
 | Folders of these files | Up to 2,000 files at a time, with or without subfolders |
 
+**What Tilik reads from your server.** When you connect PostgreSQL, MySQL or Oracle, Tilik reads only the names and types of tables and columns. The first time you use a table, it reads up to 10,000 rows to recognize what each column holds, and may count the rows and look up the lowest and highest values. It keeps only that summary. On PostgreSQL and Oracle, leave out schemas that you don't need under **Schemas** in the connection.
+
 Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Tilik's data folder. To remember a file's location, choose it with the **Choose file** button. A file that you drag in doesn't say where it is, so Tilik asks once, the first time you update it. On Linux, the window for choosing files needs `zenity` or `kdialog`. Copies of peeks are kept there too, up to 5 million rows each.
 
 ## Privacy and security

@@ -203,7 +203,8 @@ pub fn source(sh: Shell, id: i64) -> View {
             }
             sh.menu_under(e, 34.0, 34.0, true, groups([rows, vec![risky("trash", "Remove", move || remove(b.clone()))]]));
         }));
-        let about = told([Some(kind(&s).to_string()), s.version.clone().filter(|v| !v.is_empty()), place(&s), s.synced_at.as_deref().map(|t| format!("read {}", ago(t)))]);
+        let some = s.spec["schemas"].as_array().map(|l| if let [one] = &l[..] { format!("only schema {}", one.as_str().unwrap_or_default()) } else { format!("only {}", count(l.len() as i64, "schema")) });
+        let about = told([Some(kind(&s).to_string()), s.version.clone().filter(|v| !v.is_empty()), place(&s), some, s.synced_at.as_deref().map(|t| format!("read {}", ago(t)))]);
         Some(view().child(title(&s.name, about, tools)).when(s.status == "error", |v| v.child(problem(&Fail { message: "This database can't be read yet.".into(), detail: s.error.clone(), code: 0 }, Some(Box::new(sync))))))
     });
     let tight = computed(move || broad() < 600.0);
@@ -236,7 +237,7 @@ pub fn source(sh: Shell, id: i64) -> View {
         let all = match tables.get() {
             Some(Ok(t)) => t,
             Some(Err(e)) => return problem(&e, Some(Box::new(read))),
-            None if busy => return row().justify_center().gap(p(10.0)).p(p(30.0)).text_color(INK2).child(spinner(16.0)).child(say("Reading tables and their contents\u{2026}", 450, 14.0, 21.0)),
+            None if busy => return row().justify_center().gap(p(10.0)).p(p(30.0)).text_color(INK2).child(spinner(16.0)).child(say("Reading tables\u{2026}", 450, 14.0, 21.0)),
             None => return loading(),
         };
         let shown: Vec<View> = all.iter().filter(|t| (hid.get() || !t.hidden) && q.with(|q| t.has(q))).map(one).collect();
@@ -305,6 +306,8 @@ pub fn table(sh: Shell, id: i64) -> View {
     let around = signal(Rc::new(Vec::<Table>::new()));
     let read = move || {
         spawn(async move {
+            // Isinya baru dikenali saat tabelnya dibuka. Kalau lama, halamannya tidak ikut menunggu sampai selesai.
+            let _ = post::<Value>("/api/tables/study", json!({ "tables": [id], "wait": 3 })).await;
             let d = get::<Detail>(format!("/api/tables/{id}")).await;
             if let Ok(d) = &d {
                 let db = d.table.db_id;

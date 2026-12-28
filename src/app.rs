@@ -23,7 +23,7 @@ use crate::window::Remote;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 
 pub const RAW_ROWS: usize = 2_000;
 pub const GROUP_ROWS: usize = 10_000;
@@ -68,6 +68,8 @@ pub struct App {
     pending: Mutex<HashMap<String, Pending>>,
     /// Dipegang selama berkas unggahan diubah, supaya perubahannya bergiliran.
     pub uploads: tokio::sync::Mutex<()>,
+    /// Tabel yang isinya sedang atau sudah dikenali. Lihat `study`.
+    studies: Mutex<HashMap<i64, Arc<OnceCell<bool>>>>,
     /// Pertanyaan yang salinannya sedang dibuat atau diperbarui.
     pub copying: Busy,
     /// Tabel yang asalnya sedang dibaca ulang.
@@ -149,7 +151,7 @@ impl App {
         App::over(store, last, Place::fixed(dir), Door::new().unwrap())
     }
     pub fn over(store: Store, last: Last, place: Place, door: Door) -> App {
-        App { door: Arc::new(door), store, last, dir: place.dir.clone(), place, picked: Mutex::default(), engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default(), share: Default::default() }
+        App { door: Arc::new(door), store, last, dir: place.dir.clone(), place, picked: Mutex::default(), engines: Mutex::default(), pending: Mutex::default(), uploads: Default::default(), studies: Mutex::default(), copying: Busy::default(), watch: Watch::default(), quit: Notify::new(), update: Default::default(), preparing: AtomicBool::new(false), window: Arc::default(), saved: Mutex::default(), share: Default::default() }
     }
 
     pub fn uploads_path(&self) -> PathBuf {
@@ -231,6 +233,7 @@ impl App {
 
     pub async fn run(&self, ask: &Ask, extra: &Extra) -> Res<Answer> {
         let t = Instant::now();
+        self.study_bins(ask).await;
         let r = self.prepare(ask, extra, None)?;
         let job = self.job(&r);
         let copies = self.copies_read(ask, &job.sql).await;
@@ -295,17 +298,57 @@ impl App {
     }
 
     pub async fn sync(self: &Arc<App>, id: i64) -> Res<()> {
-        let (_, e) = self.engine(id)?;
-        crate::sync::run(&self.store, e, id, self.tz()).await
+        let (d, e) = self.engine(id)?;
+        let done = crate::sync::run(&self.store, e, id, self.tz()).await;
+        if done.is_ok() && crate::sync::on_demand(d) {
+            // Isinya mungkin sudah berubah, jadi tiap tabel dikenali sekali lagi saat berikutnya dipakai.
+            let meta = self.store.meta();
+            let mut all = self.studies.lock().unwrap_or_else(|e| e.into_inner());
+            all.extend(meta.tables.values().filter(|t| t.db_id == id).map(|t| (t.id, Arc::default())));
+        }
+        done
     }
 
-    /// Pastikan isi tabel ini sudah dikenali sebelum diringkas.
-    pub async fn study(&self, table: i64) {
+    /// Pastikan isi tabel ini sudah dikenali. Benar kalau baru saja dikenali, jadi yang sudah dibaca dari tabel ini perlu
+    /// dibaca lagi. Yang gagal tidak dicoba lagi sampai databasenya dibaca ulang, supaya servernya tidak terus dibebani.
+    pub async fn study(&self, table: i64) -> bool {
         let meta = self.store.meta();
-        let Some(t) = meta.table(table) else { return };
-        let Ok((_, e)) = self.engine(t.db_id) else { return };
-        if let Err(x) = crate::sync::study(&self.store, &e, self.tz(), t).await {
-            eprintln!("  Table {} could not be analyzed yet: {x}", t.name);
+        let Some(t) = meta.table(table) else { return false };
+        let turn = {
+            let mut all = self.studies.lock().unwrap_or_else(|e| e.into_inner());
+            match all.get(&table) {
+                Some(c) => c.clone(),
+                None if t.fields.iter().any(|f| f.stats.is_some()) => return false,
+                None => all.entry(table).or_default().clone(),
+            }
+        };
+        if turn.initialized() {
+            return false;
+        }
+        *turn
+            .get_or_init(async || {
+                let Ok((_, e)) = self.engine(t.db_id) else { return false };
+                match crate::sync::study(&self.store, &e, self.tz(), t).await {
+                    Ok(()) => true,
+                    Err(x) => {
+                        eprintln!("  Table {} could not be analyzed yet: {x}", t.name);
+                        false
+                    }
+                }
+            })
+            .await
+    }
+
+    /// Kenali dulu tabel yang angkanya dibagi otomatis ke dalam rentang, karena lebarnya dihitung dari isinya.
+    async fn study_bins(&self, ask: &Ask) {
+        let Ask::Query(q) = ask else { return };
+        for f in q.groups.iter().filter(|g| g.bin.as_ref().is_some_and(|b| b.width.is_none())).filter_map(|g| g.col.field) {
+            let meta = self.store.meta();
+            if let Some((t, f)) = meta.field(f)
+                && f.stats.is_none()
+            {
+                self.study(t.id).await;
+            }
         }
     }
 
@@ -471,6 +514,36 @@ mod tests {
             assert_eq!((t.value, t.error.as_deref()), (None, Some(why)));
         }
         let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[tokio::test]
+    async fn a_table_is_studied_once_when_it_is_used() {
+        let at = std::env::temp_dir().join(format!("tilik-study-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let path = at.join("data.duckdb");
+        duckdb::Connection::open(&path).unwrap().execute_batch("CREATE TABLE t AS SELECT range AS n FROM range(1000)").unwrap();
+        let app = Arc::new(App::new(Store::memory().unwrap(), Last::none(), at.clone()));
+        let spec = ConnSpec { path: Some(path.to_string_lossy().into_owned()), ..Default::default() };
+        let db = app.store.add_source("Uji", Dialect::Duckdb, &spec, "user").unwrap();
+        app.sync(db).await.unwrap();
+        let id = *app.store.meta().tables.keys().next().unwrap();
+        // Berkas di komputer ini sudah dikenali waktu disinkronkan.
+        assert!(!app.study(id).await);
+        app.store.conn().execute("UPDATE field SET stats = NULL", []).unwrap();
+        app.store.reload_meta().unwrap();
+        let known = || app.store.meta().table(id).unwrap().fields[0].stats.is_some();
+        assert!(!known());
+        // Dua yang meminta bersamaan menunggu pemeriksaan yang sama.
+        assert_eq!(tokio::join!(app.study(id), app.study(id)), (true, true));
+        assert!(known() && !app.study(id).await && !app.study(-1).await);
+        // Pembagian otomatis menunggu isinya dikenali, supaya lebar rentangnya pas.
+        app.studies.lock().unwrap().clear();
+        app.store.conn().execute("UPDATE field SET stats = NULL", []).unwrap();
+        app.store.reload_meta().unwrap();
+        let f = app.store.meta().table(id).unwrap().fields[0].id;
+        let ask: Ask = serde_json::from_value(json!({ "query": { "db": db, "source": { "table": id }, "groups": [{ "col": { "field": f }, "bin": { "count": 10 } }], "aggs": [{ "fn": "count" }] } })).unwrap();
+        assert_eq!(app.run(&ask, &Extra::default()).await.unwrap().rows.rows.len(), 10);
+        let _ = std::fs::remove_dir_all(at);
     }
 
     #[tokio::test]

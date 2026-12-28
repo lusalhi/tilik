@@ -4,6 +4,13 @@ The notes of each release. `tools/package/notes.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
+## Next
+
+**Connected databases**
+- Connecting PostgreSQL, MySQL or Oracle is much faster. Tilik used to read rows from every table and view first. Now it only reads the names of tables and columns, and looks at what is inside a table when you first use it.
+- Counting rows and finding the lowest and highest values no longer runs on views in those databases, because that can put a heavy load on the server.
+- Choose which schemas to read on PostgreSQL and Oracle, under **Schemas** when you connect or in **Edit connection**.
+
 ## 0.9.0
 
 **The same light window everywhere.** Tilik now draws its own window on macOS and Linux too, as it already did on Windows, instead of showing a web page inside one. On Windows, the download is now a zip file.

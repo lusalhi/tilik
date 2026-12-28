@@ -246,6 +246,12 @@ fn merge(store: &Store, source: i64, d: Dialect, raw: &[RawTable]) -> Res<()> {
 fn guess_links(store: &Store, source: i64) -> Res<()> {
     let meta = store.meta();
     let tables: Vec<&Arc<Table>> = meta.tables.values().filter(|t| t.db_id == source).collect();
+    let mut named: HashMap<(Option<&str>, String), Vec<&Arc<Table>>> = HashMap::new();
+    for t in &tables {
+        named.entry((t.schema.as_deref(), t.name.to_lowercase())).or_default().push(t);
+    }
+    // Di Oracle, jenis pasti sebuah angka baru diketahui setelah isinya dilihat, jadi angka bulat dan desimal dianggap sama.
+    let alike = |a: Ty, b: Ty| a == b || (a.is_number() && b.is_number());
     let mut found = vec![];
     for t in &tables {
         for f in &t.fields {
@@ -258,14 +264,18 @@ fn guess_links(store: &Store, source: i64) -> Res<()> {
             if stem.len() < 2 {
                 continue;
             }
-            let hit = tables.iter().find(|x| {
-                let m = x.name.to_lowercase();
-                x.id != t.id && x.schema == t.schema && (m == stem || m == format!("{stem}s") || m == format!("{stem}es") || (stem.ends_with('y') && m == format!("{}ies", &stem[..stem.len() - 1])))
-            });
-            if let Some(pk) = hit.and_then(|x| x.pk()).filter(|p| p.ty == f.ty) {
+            let mut names = vec![stem.to_string(), format!("{stem}s"), format!("{stem}es")];
+            if let Some(s) = stem.strip_suffix('y') {
+                names.push(format!("{s}ies"));
+            }
+            let hit = names.into_iter().filter_map(|n| named.get(&(t.schema.as_deref(), n))).flatten().find(|x| x.id != t.id);
+            if let Some(pk) = hit.and_then(|x| x.pk()).filter(|p| alike(p.ty, f.ty)) {
                 found.push((f.id, pk.id));
             }
         }
+    }
+    if found.is_empty() {
+        return Ok(());
     }
     {
         let c = store.conn();
@@ -286,13 +296,17 @@ fn quoted(d: Dialect, t: &Table) -> String {
     }
 }
 
-/// Kenali isi satu tabel sekarang juga kalau gilirannya belum sampai, misalnya karena databasenya besar.
+/// Database di server bisa berisi ribuan tabel, dan memeriksa semuanya membebani server. Jadi isinya baru dikenali saat
+/// tabelnya dipakai. Berkas di komputer ini cepat dibaca, dan jenis kolom SQLite memang harus dilihat dari isinya.
+pub fn on_demand(d: Dialect) -> bool {
+    !matches!(d, Dialect::Sqlite | Dialect::Duckdb)
+}
+
+/// Kenali isi satu tabel sekarang juga.
 pub async fn study(store: &Store, e: &Arc<Engine>, tz: chrono_tz::Tz, t: &Table) -> Res<()> {
-    if t.fields.iter().any(|f| f.stats.is_some()) {
-        return Ok(());
-    }
     profile(store, e, store.source(t.db_id)?.engine, tz, t).await?;
-    store.reload_meta()
+    store.reload_meta()?;
+    guess_links(store, t.db_id)
 }
 
 async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, t: &Table) -> Res<()> {
@@ -311,7 +325,9 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
 
     let whole = got.rows.len() < SAMPLE;
     let mut count = whole.then_some(got.rows.len() as i64);
-    if count.is_none() && (t.row_count.is_none() || matches!(d, Dialect::Sqlite | Dialect::Duckdb)) {
+    // Menghitung seluruh isi view berarti menjalankan semua kuerinya, dan itu bisa sangat berat di server.
+    let heavy = t.kind == "view" && on_demand(d);
+    if count.is_none() && !heavy && (t.row_count.is_none() || matches!(d, Dialect::Sqlite | Dialect::Duckdb)) {
         count = collect(e.clone(), job(format!("SELECT COUNT(*) FROM {from}"), 1, 15)).await.ok().and_then(|r| r.rows.first()?.first()?.as_i64());
     }
 
@@ -359,7 +375,7 @@ async fn profile(store: &Store, e: &Arc<Engine>, d: Dialect, tz: chrono_tz::Tz, 
     }
 
     // Rentang pasti dari seluruh tabel, kalau sampelnya belum mencakup semuanya.
-    if !whole {
+    if !whole && !heavy {
         let span: Vec<usize> = plan.iter().enumerate().filter(|(_, p)| p.ty.is_number() || p.ty.is_temporal()).map(|(i, _)| i).collect();
         if !span.is_empty() {
             let cols: Vec<String> = span
@@ -415,9 +431,12 @@ pub async fn run(store: &Store, e: Arc<Engine>, source: i64, tz: chrono_tz::Tz) 
         let raw = e.describe().await?;
         if raw.is_empty() && src.kind == "user" {
             merge(store, source, src.engine, &raw)?;
-            return Err(Fail::new("Connected, but this account can't read any tables."));
+            return Err(Fail::new(if src.spec.schemas.is_empty() { "Connected, but this account can't read any tables." } else { "Connected, but there are no tables to read in the chosen schemas." }));
         }
         merge(store, source, src.engine, &raw)?;
+        if on_demand(src.engine) {
+            return guess_links(store, source);
+        }
         let meta = store.meta();
         let mut tables: Vec<Arc<Table>> = meta.tables.values().filter(|t| t.db_id == source).cloned().collect();
         tables.sort_by_key(|t| t.id);

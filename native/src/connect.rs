@@ -1,6 +1,7 @@
 //! Dialog untuk menyambungkan database, atau mengubah sambungan yang ada.
 use crate::app::{Page, Shell};
 use crate::data::{Fail, Source, post, put};
+use crate::format::count;
 use crate::look::*;
 use crate::over::{Go, away, select};
 use crate::ui::*;
@@ -29,6 +30,30 @@ fn usual(k: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// Database yang tabelnya bisa tersebar di banyak skema.
+fn split(k: &str) -> bool {
+    matches!(k, "postgres" | "oracle")
+}
+/// Satu skema yang bisa dibaca akunnya, dan banyaknya tabel di dalamnya.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+struct Part {
+    name: String,
+    tables: i64,
+}
+/// Skema yang dibaca. None berarti semuanya, termasuk yang baru dibuat nanti.
+type Only = Option<Vec<String>>;
+/// Pilihan setelah satu skema dicentang atau tidak. Kalau semuanya tercentang, hasilnya kembali None.
+fn ticked(all: &[Part], now: &Only, name: &str, on: bool) -> Only {
+    let had = |n: &str| now.as_ref().is_none_or(|l| l.iter().any(|x| x == n));
+    let list: Vec<String> = all.iter().map(|p| &p.name).filter(|n| if *n == name { on } else { had(n) }).cloned().collect();
+    (list.len() < all.len()).then_some(list)
+}
+/// Skema yang sudah tidak ada dibuang dari pilihan.
+fn still(all: &[Part], now: Only) -> Only {
+    now.map(|l| l.into_iter().filter(|n| all.iter().any(|p| p.name == *n)).collect())
+}
+
 /// Yang diketik di dialognya.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Form {
@@ -42,6 +67,7 @@ struct Form {
     password: String,
     ssl: String,
     ca: String,
+    only: Only,
 }
 impl Form {
     fn of(s: Option<&Source>) -> Form {
@@ -51,7 +77,7 @@ impl Form {
             Value::Null => String::new(),
             v => v.to_string(),
         };
-        Form { engine: s.engine.clone(), name: s.name.clone(), path: t("path"), host: t("host"), port: t("port"), base: t("database"), user: t("user"), password: String::new(), ssl: t("ssl"), ca: t("ca_path") }
+        Form { engine: s.engine.clone(), name: s.name.clone(), path: t("path"), host: t("host"), port: t("port"), base: t("database"), user: t("user"), password: String::new(), ssl: t("ssl"), ca: t("ca_path"), only: s.spec["schemas"].as_array().map(|l| l.iter().filter_map(|n| n.as_str().map(String::from)).collect()) }
     }
     fn full(&self) -> bool {
         self.engine == "oracle" && is_full(&self.host)
@@ -67,7 +93,7 @@ impl Form {
     }
     fn ready(&self) -> bool {
         let has = |t: &str| !t.trim().is_empty();
-        if lite(&self.engine) { has(&self.path) } else { has(&self.host) && (self.full() || has(&self.base)) }
+        if lite(&self.engine) { has(&self.path) } else { has(&self.host) && (self.full() || has(&self.base)) && !(split(&self.engine) && self.only.as_ref().is_some_and(Vec::is_empty)) }
     }
     /// kept: kata sandi yang lama tetap dipakai kalau kolomnya dibiarkan kosong.
     fn body(&self, id: Option<i64>, kept: bool) -> Value {
@@ -89,6 +115,9 @@ impl Form {
             x.insert("ssl".into(), self.tls().into());
             if !self.ca.is_empty() {
                 x.insert("ca_path".into(), self.ca.clone().into());
+            }
+            if let Some(l) = self.only.as_ref().filter(|l| split(&self.engine) && !l.is_empty()) {
+                x.insert("schemas".into(), l.clone().into());
             }
         }
         let base = if lite(&self.engine) {
@@ -115,8 +144,11 @@ pub fn connect(sh: Shell, old: Option<Source>) {
         let f = Form::of(old.as_ref());
         let (id, kept) = (old.as_ref().map(|s| s.id), old.as_ref().is_some_and(|s| s.has_password));
         let kind = signal(f.engine);
+        let only = signal(f.only);
+        // Daftarnya baru ada setelah diminta, karena harus menyambung dulu ke servernya.
+        let (parts, part_q) = (signal(None::<Rc<Vec<Part>>>), signal(String::new()));
         let [name, path, host, port, base, user, password, ssl, ca] = [f.name, f.path, f.host, f.port, f.base, f.user, f.password, f.ssl, f.ca].map(signal);
-        let form = move || Form { engine: kind.get(), name: name.get(), path: path.get(), host: host.get(), port: port.get(), base: base.get(), user: user.get(), password: password.get(), ssl: ssl.get(), ca: ca.get() };
+        let form = move || Form { engine: kind.get(), name: name.get(), path: path.get(), host: host.get(), port: port.get(), base: base.get(), user: user.get(), password: password.get(), ssl: ssl.get(), ca: ca.get(), only: only.get() };
         let (busy, told) = (signal(None::<&'static str>), signal(None::<Result<String, Fail>>));
         // Hasil uji yang lama tidak berlaku lagi begitu isiannya berubah.
         effect(move || {
@@ -131,6 +163,22 @@ pub fn connect(sh: Shell, old: Option<Source>) {
             spawn(async move {
                 let got = post::<Value>("/api/sources/test", body).await;
                 told.set(Some(got.map(|v| v["version"].as_str().unwrap_or_default().to_string())));
+                busy.set(None);
+            });
+        };
+        // Daftar skema tetap bisa diminta walaupun belum ada yang dicentang.
+        let look = move || if untracked(|| Form { only: None, ..form() }.ready() && busy.get().is_none()) {
+            busy.set(Some("schemas"));
+            let body = untracked(form).body(id, kept);
+            spawn(async move {
+                match post::<Vec<Part>>("/api/sources/schemas", body).await {
+                    Ok(all) => {
+                        only.update(|o| *o = still(&all, o.take()));
+                        part_q.set(String::new());
+                        parts.set(Some(Rc::new(all)));
+                    }
+                    Err(e) => told.set(Some(Err(e))),
+                }
                 busy.set(None);
             });
         };
@@ -204,11 +252,18 @@ pub fn connect(sh: Shell, old: Option<Source>) {
             } else if !ora && checked {
                 out.push(hinted(field("CA certificate file", one(ca, "/path/to/ca.pem", false)), "Leave empty if the server has a publicly trusted certificate."));
             }
+            if split(&k) {
+                out.push(hinted(field("Schemas", schemas(only, parts, part_q, busy, look)), if first { "Leave out the schemas you don't need, so the list of tables stays short." } else { "If you leave out a schema, peeks that use its tables stop working until you add it back." }));
+            }
             out.push(note("lock", "The password stays on this computer. It's safest to use a database account that can only read.", false));
             out
         });
         let body = view().gap(p(13.0))
-            .when(first, |v| v.child(seg("Database type", move || kind.get().to_string(), ENGINE.iter().map(|(k, t)| (k.to_string(), *t, "")).collect(), move |k| kind.set(k))))
+            .when(first, |v| v.child(seg("Database type", move || kind.get().to_string(), ENGINE.iter().map(|(k, t)| (k.to_string(), *t, "")).collect(), move |k| {
+                kind.set(k);
+                only.set(None);
+                parts.set(None);
+            })))
             .child(hinted(field("Name", two_in(name, "e.g. Production", false)), "How it appears in Tilik. Optional."))
             .child(view().gap(p(13.0)).child(ask))
             .child(dynamic(move || Some(match told.get()? {
@@ -225,6 +280,40 @@ pub fn connect(sh: Shell, old: Option<Source>) {
         ])
     });
 }
+/// Skema yang dibaca: ringkasannya, lalu daftar centangnya setelah "Choose" ditekan.
+fn schemas(only: Signal<Only>, parts: Signal<Option<Rc<Vec<Part>>>>, q: Signal<String>, busy: Signal<Option<&'static str>>, look: impl Fn() + Copy + 'static) -> View {
+    view().child(dynamic(move || {
+        let Some(all) = parts.get() else {
+            let now = only.with(|o| o.as_ref().map_or("All schemas".to_string(), |l| l.join(", ")));
+            return row().gap(p(8.0)).child(say(now, 450, 14.0, 21.0).truncate().flex_1())
+                .child(when(move || busy.get() == Some("schemas"), || spinner(14.0)))
+                .child(button(Kind::Soft, "", "Choose").on_press(look));
+        };
+        if all.is_empty() {
+            return row().child(say("This account can't read any tables.", 450, 14.0, 21.0).text_color(INK2));
+        }
+        let (rows, every) = (all.clone(), all.len());
+        let state = move || SharedString::from(match only.with(|o| o.as_ref().map(Vec::len)) {
+            None => "All schemas, also new ones".to_string(),
+            Some(0) => "Choose at least one schema.".to_string(),
+            Some(n) => format!("{n} of {}", count(every as i64, "schema")),
+        });
+        let text = move |t: &'static str, go: fn(Signal<Only>)| row().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(t).on_press(move || go(only)).child(say(t, 600, 13.0, 19.5).text_color(LINK));
+        view().rounded(p(8.0)).border(p(1.0)).border_color(EDGE).overflow_hidden()
+            .when(every > 8, |v| v.child(row().px(p(11.0)).gap(p(8.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 15.0)).child(line(q, "Search schemas", false))))
+            .child(scroll().max_h(p(190.0)).child(view().p(p(4.0)).child(dynamic(move || {
+                let find = q.with(|q| q.trim().to_lowercase());
+                let shown: Vec<View> = rows.iter().filter(|x| x.name.to_lowercase().contains(&find)).map(|x| {
+                    let (all, mine, name) = (rows.clone(), x.name.clone(), x.name.clone());
+                    check(format!("{} \u{b7} {}", x.name, count(x.tables, "table")), move || only.with(|o| o.as_ref().is_none_or(|l| l.contains(&mine))), move |on| only.update(|o| *o = ticked(&all, o, &name, on)))
+                }).collect();
+                if shown.is_empty() { view().p(p(9.0)).child(say("No matching schemas", 450, 13.0, 19.5).text_color(INK2)) } else { view().children(shown) }
+            }))))
+            .child(row().px(p(13.0)).py(p(7.0)).gap(p(14.0)).border_t(p(1.0)).border_t_color(LINE2).child(say(state, 450, 12.5, 18.75).text_color(INK2).flex_1())
+                .child(text("Select all", |o| o.set(None))).child(text("Clear", |o| o.set(Some(Vec::new())))))
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +335,26 @@ mod tests {
         let b = f.body(None, false);
         assert_eq!((b["name"].as_str(), b["spec"]["ssl"].as_str()), (Some("Oracle"), Some("off")));
         assert!(b["spec"].get("port").is_none() && b["spec"].get("database").is_none());
+    }
+
+    #[test]
+    fn only_the_chosen_schemas_are_sent() {
+        let all: Vec<Part> = ["HR", "SALES", "TEMP"].map(|n| Part { name: n.into(), tables: 1 }).into();
+        let names = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let some = ticked(&all, &None, "TEMP", false);
+        assert_eq!(some, names(&["HR", "SALES"]));
+        assert_eq!(ticked(&all, &some, "HR", false), names(&["SALES"]));
+        // Semuanya tercentang lagi berarti skema baru juga ikut dibaca.
+        assert_eq!(ticked(&all, &some, "TEMP", true), None);
+        assert_eq!(ticked(&all, &names(&[]), "HR", true), names(&["HR"]));
+        assert_eq!(still(&all, names(&["HR", "GONE"])), names(&["HR"]));
+
+        let f = Form { engine: "oracle".into(), host: "db".into(), base: "X".into(), only: some, ..Form::default() };
+        assert_eq!(f.body(None, false)["spec"]["schemas"], json!(["HR", "SALES"]));
+        assert!(Form { only: None, ..f.clone() }.body(None, false)["spec"].get("schemas").is_none());
+        assert!(Form { engine: "mysql".into(), ..f.clone() }.body(None, false)["spec"].get("schemas").is_none());
+        // Tanpa satu pun skema tidak ada yang bisa dibaca.
+        assert!(f.ready() && !Form { only: names(&[]), ..f }.ready());
     }
 
     #[test]
