@@ -9,6 +9,8 @@
 
 **Local data analytics, built in Rust.**
 
+**ti·lik** &nbsp;*Indonesian* &nbsp;a close, careful look
+
 Connect a database or drop in a spreadsheet, take a peek without writing SQL, and put what you find on a dashboard. Tilik is open source and runs on your own computer.
 
 [![License: MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-4355c9)](#license)
@@ -34,10 +36,8 @@ Most analytics tools are servers: someone has to host them, create accounts and 
 - **Share it** as a link on your own network, or as PowerPoint, PDF, Excel or CSV.
 - **Keep it yours:** everything stays on your computer, and your databases are only ever read.
 
-*Tilik* is Indonesian for taking a close look.
-
 > [!NOTE]
-> Tilik is at version 0.9 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. Nobody has tried the macOS package by hand on a real Mac yet, so reports from Mac users are very welcome.
+> Tilik is at version 0.9 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package opens in automated tests on Apple silicon, but nobody has tried it by hand yet, and Macs with an Intel processor are untested. Reports from Mac users are very welcome.
 
 ## Install
 
@@ -53,7 +53,9 @@ Download the file for your system from the [Releases page](https://github.com/lu
 
 On Windows, Tilik is installed for your account only, so you don't need to be an administrator. To remove it, go to **Settings > Apps** in Windows. Your data stays unless you choose to delete it too.
 
-Tilik updates itself on Windows and Linux, and tells you about new versions on macOS. You can change that in Tilik, in **Settings > Updates**.
+On Linux, the window needs GTK 4.14 or newer, for example on Ubuntu 24.04 or Debian 13. Without it, Tilik opens in your browser instead, and everything works there too.
+
+Tilik updates itself on Windows and Linux, and tells you about new versions on macOS. You can change that in Tilik, in **Settings > Updates**. If you still have version 0.8.0 on Windows, download and install the new version yourself once. Your data stays.
 
 Tilik opens with sample data of a made-up coffee shop, so you can try everything right away.
 
@@ -157,7 +159,7 @@ The [guide](docs/guide.md) explains each of these.
 | SQLite | Any database file on your computer |
 | DuckDB | Database files up to DuckDB 2.0 |
 | CSV, TSV and text files | Any size |
-| Excel and OpenDocument | Up to 300 MB per file |
+| Excel and OpenDocument | Up to 300 MB per file. Large files need a lot of memory, so CSV is a better choice for them |
 | Folders of these files | Up to 2,000 files at a time |
 
 The [guide](docs/guide.md#supported-data) lists the details and limits.
