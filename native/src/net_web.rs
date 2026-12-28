@@ -32,6 +32,11 @@ pub fn from(letter: u32) {
 pub fn key() -> String {
     KEY.with_borrow(String::clone)
 }
+/// Pakai kunci tamu yang baru didapat, bersama kunci tautannya. Halamannya mengingatnya untuk pembukaan berikutnya.
+pub fn admit(pass: &str) {
+    KEY.with_borrow_mut(|k| *k = format!("{}.{pass}", k.split('.').next().unwrap_or_default()));
+    nsh_core::prelude::host_post("pass", pass.into());
+}
 /// Mesinnya menjawab. 401 berarti ia sudah berganti, dan tidak mengenal kunci di halaman ini.
 fn heard(status: u16) {
     if status == 401 { shut() } else { lost(false) }

@@ -1,0 +1,283 @@
+//! Orang yang ikut menyunting presentasi lewat tautan. Pintunya ada di share.rs. Tautannya saja belum cukup: tiap orang menyebut namanya dan
+//! menunggu disetujui pemiliknya, lalu mendapat kunci sendiri. Yang bisa mereka ubah hanya tulisan, tata letak, catatan, dan slidenya. Data
+//! yang belum ada di presentasi itu tidak bisa mereka pasang, dan database serta kuerinya tidak pernah dikirim ke mereka.
+use crate::app::App;
+use crate::decks::named;
+use crate::ops::{Doc, Op, id_of, list};
+use crate::store::Card;
+use crate::types::{Fail, Res};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Yang masih menunggu dianggap batal kalau halamannya tidak bertanya lagi selama ini. Browser
+/// hanya membangunkan halaman yang tidak sedang dilihat sekali semenit.
+const PATIENT: Duration = Duration::from_secs(75);
+/// Paling banyak orang yang menunggu, dan yang diingat, sekaligus.
+const QUEUE: usize = 12;
+const MOST: usize = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum State {
+    Asking,
+    In,
+    Out,
+}
+/// Satu orang. Kuncinya hanya berlaku untuk satu presentasi dan selama Tilik menyala.
+#[derive(Clone, Debug)]
+pub struct Visitor {
+    pub id: u64,
+    pub deck: i64,
+    pub name: String,
+    pub state: State,
+    key: String,
+    last: Instant,
+}
+#[derive(Default)]
+pub struct Book {
+    last: u64,
+    all: Vec<Visitor>,
+}
+pub type Guests = Mutex<Book>;
+
+fn book(a: &App) -> std::sync::MutexGuard<'_, Book> {
+    let mut b = a.share.guests.lock().unwrap_or_else(|e| e.into_inner());
+    b.all.retain(|v| v.state != State::Asking || v.last.elapsed() < PATIENT);
+    b
+}
+impl App {
+    /// Minta ikut menyunting. Jawabannya kunci untuk orang itu, yang baru berlaku setelah disetujui.
+    pub fn guest_ask(&self, deck: i64, name: &str) -> Res<String> {
+        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(40).collect();
+        if name.is_empty() {
+            return Err(Fail::new("Enter your name first."));
+        }
+        let key = crate::door::random()?;
+        let mut b = book(self);
+        if b.all.iter().filter(|v| v.state == State::Asking).count() >= QUEUE {
+            return Err(Fail::new("Too many people are waiting to join. Try again in a moment."));
+        }
+        if b.all.len() >= MOST {
+            // Yang ditolak dilupakan lebih dulu, lalu yang paling lama tidak terdengar.
+            let i = b.all.iter().position(|v| v.state == State::Out).or_else(|| (0..b.all.len()).min_by_key(|i| b.all[*i].last));
+            i.map(|i| b.all.remove(i));
+        }
+        b.last += 1;
+        let id = b.last;
+        b.all.push(Visitor { id, deck, name, state: State::Asking, key: key.clone(), last: Instant::now() });
+        Ok(key)
+    }
+    /// Pemegang kunci ini, kalau kuncinya untuk presentasi itu.
+    pub fn guest(&self, deck: i64, key: &str) -> Option<Visitor> {
+        let mut b = book(self);
+        let v = b.all.iter_mut().find(|v| v.deck == deck && v.key == key)?;
+        v.last = Instant::now();
+        Some(v.clone())
+    }
+    /// Jawaban pemiliknya. Yang dikeluarkan langsung kehilangan sambungannya.
+    pub fn guest_let(&self, id: u64, on: bool) -> Res<()> {
+        let deck = {
+            let mut b = book(self);
+            let v = b.all.iter_mut().find(|v| v.id == id).ok_or_else(|| Fail::new("This person is no longer waiting."))?;
+            v.state = if on { State::In } else { State::Out };
+            v.deck
+        };
+        if !on {
+            self.deck_part(deck, Some(id));
+        }
+        Ok(())
+    }
+    /// Tautannya dimatikan, jadi semua yang masuk lewat situ keluar.
+    pub fn guests_drop(&self, deck: i64) {
+        book(self).all.retain(|v| v.deck != deck);
+        self.deck_part(deck, None);
+    }
+    /// Yang menunggu dan yang sudah masuk, untuk pemiliknya.
+    pub fn guests(&self) -> Vec<Value> {
+        book(self).all.iter().filter(|v| v.state != State::Out).map(|v| json!({ "id": v.id, "deck": v.deck, "name": v.name, "asking": v.state == State::Asking })).collect()
+    }
+
+    /// Presentasi seperti yang dibaca tamu.
+    pub fn deck_for_guest(&self, id: i64, who: &Visitor) -> Res<Value> {
+        let mut v = self.deck_open(id, Some(who))?;
+        self.veil(&mut v);
+        let mut ids = BTreeSet::new();
+        named(&v["body"], "card", &mut ids);
+        v["cards"] = ids.into_iter().filter_map(|id| self.store.card(id).ok()).map(|c| card_view(&c)).collect();
+        Ok(v)
+    }
+    /// Buang yang tidak boleh dilihat tamu dari sebuah presentasi: kolom filternya, dan letaknya di perpustakaan.
+    pub fn veil(&self, v: &mut Value) {
+        if let Some(m) = v.as_object_mut() {
+            ["folder_id", "created_at", "updated_at", "trashed_at"].iter().for_each(|k| drop(m.shift_remove(*k)));
+        }
+        if let Some(b) = v["body"].as_object_mut() {
+            HIDDEN.iter().for_each(|k| drop(b.shift_remove(*k)));
+            // Tamu tidak bisa membaca daftar template, jadi salinannya harus yang terbaru.
+            if let Some(t) = b.get("template").and_then(Value::as_i64).and_then(|t| self.store.templates().ok()?.into_iter().find(|x| x.id == t)) {
+                b.insert("look".into(), t.body);
+            }
+        }
+    }
+    /// Pastikan nomor ini memang dipakai di presentasinya: "card" untuk kartu, "pic" untuk gambar, dan "face" untuk huruf templatenya.
+    pub fn deck_uses(&self, id: i64, key: &str, n: i64) -> Res<()> {
+        let (mut v, mut ids) = (json!(self.store.deck(id)?), BTreeSet::new());
+        self.veil(&mut v);
+        named(&v["body"], key, &mut ids);
+        if ids.contains(&n) { Ok(()) } else { Err(Fail::not_found("This item")) }
+    }
+    pub fn deck_card(&self, id: i64, card: i64) -> Res<Card> {
+        self.deck_uses(id, "card", card)?;
+        self.store.card(card)
+    }
+}
+/// Bagian presentasi yang menyebut kolom di database.
+const HIDDEN: [&str; 2] = ["maps", "params"];
+/// Kartu tanpa keterangan tentang asal datanya.
+pub fn card_view(c: &Card) -> Value {
+    json!({ "id": c.id, "name": c.name, "description": c.description, "viz": c.viz, "ask": crate::share::gist(&c.ask), "trashed": c.trashed_at.is_some() })
+}
+/// Suntingan yang diteruskan ke tamu, tanpa yang tidak boleh dilihatnya.
+pub fn heard(op: &Op) -> Option<Op> {
+    let Op::Set { on, id, to } = op else { return Some(op.clone()) };
+    if !on.is_empty() || !id.is_empty() {
+        return Some(op.clone());
+    }
+    let to: Doc = to.iter().filter(|(k, _)| !HIDDEN.contains(&k.as_str()) && !k.starts_with(crate::ops::MAPS)).map(|(k, v)| (k.clone(), v.clone())).collect();
+    (!to.is_empty()).then(|| Op::Set { on: String::new(), id: String::new(), to })
+}
+
+// Yang boleh diubah tamu
+
+const ON_SLIDE: [&str; 4] = ["kind", "back", "notes", "bare"];
+const ON_ELEMENT: [&str; 26] = ["x", "y", "w", "h", "c", "o", "shadow", "runs", "li", "s", "f", "b", "a", "ph", "hint", "num", "tag", "alt", "form", "r", "kit", "mine", "g", "cover", "under", "want"];
+
+/// Data yang sudah ada di presentasi ini: grafik dengan tampilannya, kartu, gambar, dan filter slidenya. Tamu boleh memindahkan dan
+/// menyalinnya, tapi tidak memasang yang lain. Yang baru saja dihapus tetap diingat, supaya penghapusannya bisa diurungkan.
+#[derive(Default)]
+pub struct Known(HashSet<String>);
+impl Known {
+    pub fn learn(&mut self, d: &Doc) {
+        for k in ["slides", "every"] {
+            d.get(k).into_iter().for_each(|v| self.walk(v));
+        }
+    }
+    fn walk(&mut self, v: &Value) {
+        let mut all = Vec::new();
+        parts(v, &mut all);
+        self.0.extend(all);
+    }
+    fn covers(&self, v: &Value) -> bool {
+        let mut all = Vec::new();
+        parts(v, &mut all);
+        all.iter().all(|x| self.0.contains(x))
+    }
+    /// Suntingan ini boleh dikerjakan tamu.
+    pub fn allows(&self, d: &Doc, op: &Op) -> bool {
+        match op {
+            Op::Set { on, id, to } => {
+                let ok: &[&str] = match (on.as_str(), id.as_str()) {
+                    ("", "") => return false,
+                    ("", _) => &ON_SLIDE,
+                    _ => &ON_ELEMENT,
+                };
+                list(d, on).iter().any(|x| id_of(x) == id) && to.iter().all(|(k, v)| ok.contains(&k.as_str()) && self.covers(v))
+            }
+            Op::Add { what, .. } => what.is_object() && self.covers(what),
+            Op::Drop { .. } | Op::Move { .. } => true,
+        }
+    }
+}
+/// Semua yang menyebut data di dalam sebuah isi.
+fn parts(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Array(l) => l.iter().for_each(|x| parts(x, out)),
+        Value::Object(m) => {
+            for k in ["card", "pic"] {
+                if let Some(x) = m.get(k).filter(|x| !x.is_null()) {
+                    out.push(format!("{k} {x}"));
+                }
+            }
+            // Tampilannya bisa menyebut kartu lain untuk garis targetnya, jadi hanya berlaku bersama kartunya sendiri.
+            if let Some(x) = m.get("viz").filter(|x| !x.is_null()) {
+                out.push(format!("viz {} {x}", m.get("card").unwrap_or(&Value::Null)));
+            }
+            if let Some(x) = m.get("picked").filter(|x| !x.is_null()) {
+                out.push(format!("picked {x}"));
+            }
+            m.iter().filter(|(k, _)| !["viz", "picked"].contains(&k.as_str())).for_each(|(_, x)| parts(x, out));
+        }
+        _ => {}
+    }
+}
+/// Isinya masih presentasi yang utuh. Kiriman tamu tidak boleh membuat pemiliknya melihat slide yang kosong atau rusak.
+pub fn sound(d: &Doc) -> bool {
+    fn ids<'a>(l: &'a Value, seen: &mut HashSet<&'a str>) -> bool {
+        l.as_array().into_iter().flatten().all(|x| x["id"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 64 && seen.insert(id)) && ids(&x["els"], seen))
+    }
+    let mut seen = HashSet::new();
+    let empty = Value::Null;
+    ids(d.get("slides").unwrap_or(&empty), &mut seen) && ids(d.get("every").unwrap_or(&empty), &mut seen) && tilik_native::fits(d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc() -> Doc {
+        let v = json!({
+            "name": "Rapat", "maps": { "7": { "city": { "col": { "field": 3 } } } }, "params": [{ "id": "city", "field": 3 }],
+            "slides": [
+                { "id": "e1", "kind": "Chart", "back": "bg", "picked": { "city": { "op": "=", "args": ["Solo"] } }, "els": [
+                    { "id": "e2", "t": "text", "x": 1.0, "y": 1.0, "w": 9.0, "h": 9.0, "runs": ["Sold ", { "live": { "card": 8 }, "s": "5" }] },
+                    { "id": "e3", "t": "chart", "x": 1.0, "y": 1.0, "w": 9.0, "h": 9.0, "card": 7, "viz": { "type": "bar" } },
+                    { "id": "e4", "t": "pic", "x": 1.0, "y": 1.0, "w": 9.0, "h": 9.0, "pic": 2 }] },
+                { "id": "e5", "kind": "Empty", "back": "bg", "els": [] }],
+        });
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn guests_change_words_and_places_but_not_data() {
+        let d = doc();
+        let mut k = Known::default();
+        k.learn(&d);
+        let set = |on: &str, id: &str, to: Value| k.allows(&d, &serde_json::from_value(json!({ "do": "set", "on": on, "id": id, "to": to })).unwrap());
+        let add = |what: Value| k.allows(&d, &serde_json::from_value(json!({ "do": "add", "on": "e5", "what": what, "after": null })).unwrap());
+        for (on, id, to) in [
+            ("e1", "e2", json!({ "runs": ["Halo ", { "live": { "card": 8, "what": "n" }, "s": "" }], "x": 4, "ph": null })), ("e1", "e3", json!({ "w": 40, "c": "s", "g": "g1-1", "mine": true })),
+            ("e1", "e2", json!({ "runs": [{ "w": "tebal", "b": true, "c": "s" }, { "live": { "card": 8 }, "s": "5", "u": true }], "li": [{ "k": "dot", "lv": 1 }] })),
+            ("", "e1", json!({ "notes": "Hai", "back": "p", "kind": "Empty" })),
+        ] {
+            assert!(set(on, id, to.clone()), "{to}");
+        }
+        for (on, id, to) in [
+            ("", "", json!({ "name": "x" })), ("", "", json!({ "maps/7": {} })), ("", "", json!({ "template": 3 })), ("", "e1", json!({ "picked": { "city": { "op": "=", "args": ["Bali"] } } })),
+            ("e1", "e3", json!({ "card": 9 })), ("e1", "e3", json!({ "viz": { "type": "bar", "goal": { "card": 9 } } })), ("e1", "e4", json!({ "pic": 3 })), ("e1", "e3", json!({ "t": "text" })),
+            ("e1", "e2", json!({ "runs": [{ "live": { "card": 9 }, "s": "" }] })), ("e1", "e2", json!({ "runs": [{ "live": { "card": 9 }, "s": "", "i": true }] })), ("e1", "zz", json!({ "x": 1 })),
+        ] {
+            assert!(!set(on, id, to.clone()), "{to}");
+        }
+        assert!(add(json!({ "id": "g1", "t": "chart", "card": 7, "viz": { "type": "bar" } })) && add(json!({ "id": "g1", "t": "pic", "pic": 2 })) && add(json!({ "id": "g1", "t": "text", "runs": ["a"] })));
+        assert!(!add(json!({ "id": "g1", "t": "chart", "card": 9 })) && !add(json!({ "id": "g1", "t": "chart", "card": 8, "viz": { "type": "bar" } })) && !add(json!({ "id": "g1", "pic": 9 })) && !add(json!("g1")));
+    }
+
+    #[test]
+    fn a_broken_presentation_is_refused() {
+        assert!(sound(&doc()));
+        for (path, v) in [("/slides/0/els/0/x", json!("far")), ("/slides/0/els/0/x", json!(1e300)), ("/slides/0/els/0/t", json!("video")), ("/slides/1/id", json!("e2")), ("/slides/1/id", json!("")), ("/slides/0/els", json!(5)), ("/slides", json!("none"))] {
+            let mut d = Value::Object(doc());
+            *d.pointer_mut(path).unwrap() = v.clone();
+            assert!(!sound(d.as_object().unwrap()), "{path} {v}");
+        }
+    }
+
+    #[test]
+    fn guests_do_not_hear_about_columns() {
+        let op = |v: Value| heard(&serde_json::from_value(v).unwrap());
+        assert_eq!(op(json!({ "do": "set", "to": { "maps/7": { "city": 1 }, "params": [] } })), None);
+        assert_eq!(json!(op(json!({ "do": "set", "to": { "maps/7": { "city": 1 }, "name": "Baru" } })))["to"], json!({ "name": "Baru" }));
+        assert!(op(json!({ "do": "set", "on": "e1", "id": "e2", "to": { "x": 1 } })).is_some());
+    }
+}

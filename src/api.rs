@@ -10,6 +10,7 @@ use crate::origin::{self, Asked, Done, Folder, Found, Mark, Origin};
 use crate::pick::What;
 use crate::query::sql::Dialect;
 use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
+use crate::share::Kind;
 use crate::store::{Board, Card, Tile};
 use crate::types::{Fail, Res, Table};
 use crate::window::Cmd;
@@ -204,7 +205,8 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/cards/{id}/copy/stop", post(copy_stop))
         .route("/api/copies", get(copies))
         .route("/api/shares", get(shares).post(share_on))
-        .route("/api/shares/{id}", axum::routing::delete(share_off))
+        .route("/api/shares/{kind}/{id}", axum::routing::delete(share_off))
+        .route("/api/guests/{id}", put(guest_let))
         .route("/api/boards", post(board_save))
         .route("/api/boards/{id}", get(board_one).put(board_save_as))
         // Yang di atas ini butuh kunci, termasuk yang ditambahkan nanti.
@@ -1528,7 +1530,7 @@ fn cards_of(a: &App, body: &Value) -> Value {
 }
 
 async fn deck_one(State(a): Ax, Path(id): Path<i64>) -> Out {
-    let mut v = a.deck_open(id)?;
+    let mut v = a.deck_open(id, None)?;
     a.store.touch("deck", id);
     v["cards"] = cards_of(&a, &v["body"]);
     Ok(Json(v))
@@ -1540,7 +1542,7 @@ async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
 }
 /// Suntingan dari sebuah halaman, dan semua yang belum diketahui halaman itu. Bisa juga menunggu sampai ada yang baru.
 async fn deck_edit(State(a): Ax, Path(id): Path<i64>, Json(w): Json<Word>) -> Out {
-    Ok(Json(a.deck_say(id, w).await?))
+    Ok(Json(a.deck_say(id, w, None).await?))
 }
 
 async fn templates(State(a): Ax) -> Out {
@@ -1573,6 +1575,9 @@ async fn picture_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out
 }
 /// Isi sebuah gambar tidak pernah berubah, jadi browser boleh menyimpannya.
 async fn picture_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
+    picture_of(&a, id)
+}
+pub fn picture_of(a: &App, id: i64) -> Result<Response, Fail> {
     let p = a.store.load_picture(id)?;
     Ok(([(header::CONTENT_TYPE, p.mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], p.data).into_response())
 }
@@ -1586,6 +1591,9 @@ async fn font_add(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
 }
 /// Huruf untuk dipasang di layar, dengan namanya di layar.
 async fn font_one(State(a): Ax, Path(id): Path<i64>) -> Result<Response, Fail> {
+    font_of(&a, id)
+}
+pub fn font_of(a: &App, id: i64) -> Result<Response, Fail> {
     let f = a.store.load_font(id)?;
     let data = crate::fonts::renamed(&f.data, &crate::fonts::family(id)).ok_or_else(|| Fail::not_found("The font"))?;
     Ok(([(header::CONTENT_TYPE, "font/ttf"), (header::CACHE_CONTROL, "private, max-age=31536000, immutable")], data).into_response())
@@ -1604,14 +1612,25 @@ async fn shares(State(a): Ax) -> Out {
 }
 #[derive(Deserialize)]
 struct ShareIn {
-    board: i64,
+    kind: Kind,
+    id: i64,
 }
 async fn share_on(State(a): Ax, Json(x): Json<ShareIn>) -> Out {
-    a.share_on(x.board).await?;
+    a.share_on(x.kind, x.id).await?;
     shares(State(a)).await
 }
-async fn share_off(State(a): Ax, Path(id): Path<i64>) -> Out {
-    a.share_off(id).await?;
+async fn share_off(State(a): Ax, Path((kind, id)): Path<(Kind, i64)>) -> Out {
+    a.share_off(kind, id).await?;
+    shares(State(a)).await
+}
+#[derive(Deserialize)]
+struct LetIn {
+    #[serde(rename = "let")]
+    on: bool,
+}
+/// Terima atau keluarkan orang yang membuka tautan sebuah presentasi.
+async fn guest_let(State(a): Ax, Path(id): Path<u64>, Json(x): Json<LetIn>) -> Out {
+    a.guest_let(id, x.on)?;
     shares(State(a)).await
 }
 

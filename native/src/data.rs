@@ -143,8 +143,10 @@ pub struct Place {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Boot {
-    /// Nama dashboard yang dibagikan. Hanya ada di halaman untuk penerimanya.
+    /// Nama isi tautannya. Hanya ada di halaman untuk penerimanya.
     pub name: Option<String>,
+    /// Untuk presentasi: apakah orang ini sudah boleh menyuntingnya. "no", "asking", "in", atau "refused".
+    pub joined: Option<String>,
     pub now: String,
     pub version: String,
     pub data_dir: String,
@@ -453,6 +455,9 @@ pub struct Last {
     pub at: String,
 }
 pub async fn last(items: Vec<Value>) -> Vec<Option<Last>> {
+    if guest() {
+        return Vec::new();
+    }
     post("/api/last", json!({ "items": items })).await.unwrap_or_default()
 }
 

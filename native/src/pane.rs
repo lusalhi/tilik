@@ -6,6 +6,7 @@ use crate::data::Card;
 use crate::deck::{El, From, H, Run, Sign, T, W, align, blend, nine, spread, units};
 use crate::display::SHAPES;
 use crate::edit::{shared_columns, slug};
+use crate::frame::guest;
 use crate::graph::native;
 use crate::hue::{HEADS, NAMED, Rgb, Typeface, ends, face_name, flip_blend, read, solid, with_end};
 use crate::hunt::{columns, link, tap};
@@ -234,7 +235,9 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
             (_, true) => "A number goes here. It follows the data.",
             _ => "People click here and type.",
         })));
-    } else if e.t == T::Hole || e.num && e.ph {
+    } else if guest() && e.t == T::Hole {
+        out.push(sec("").child(about("Nothing here yet. Only the person who shared these slides can fill this in.")));
+    } else if !guest() && (e.t == T::Hole || e.num && e.ph) {
         let name = match e.want.as_str() {
             "table" => "Choose a table",
             "picture" => "Choose a picture",
@@ -245,7 +248,7 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
         let at = me;
         out.push(sec("").child(about("Nothing here yet. It is not shown when you present or export.")).child(button(Kind::Soft, "", name).element_ref(&me).justify_center().on_press(move || picks::fill_by(s, &el.get_untracked(), &at))));
     }
-    if e.t == T::Chart {
+    if e.t == T::Chart && !guest() {
         out.extend(data(s, el, set.clone()));
     }
     if e.t == T::Text {
@@ -273,7 +276,7 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
     if matches!(e.t, T::Pic | T::Box | T::Art) {
         out.push(surface(el, set.clone(), rounds(&e), casts(&e)));
     }
-    if e.t == T::Pic && !s.tpl {
+    if e.t == T::Pic && !s.tpl && !guest() {
         let me = element_ref();
         let at = me;
         out.push(sec("").child(button(Kind::Soft, "palette", "Save to a template").element_ref(&me).justify_center().on_press(move || crate::maker::stash(s, el.get_untracked(), &at))));
@@ -300,7 +303,7 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
                 e.h = v;
             })
         })));
-    if !s.tpl && !matches!(e.t, T::Hole) {
+    if !s.tpl && !guest() && !matches!(e.t, T::Hole) {
         // Tergantung grafik yang sekarang tampil: sebuah tabel, grafik yang dikenal PowerPoint, atau yang lain.
         let kept = move |e: &El| match e.card.map(|c| s.chart(c, &s.here.with(|h| h.picked.clone()), &e.viz)) {
             Some(Got::Chart(c)) if matches!(c.opts.kind.as_str(), "table" | "pivot") => "In PowerPoint this stays a table that can be edited.",
@@ -453,7 +456,7 @@ fn text(s: Show, id: String, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) 
     let me = element_ref();
     let at = me;
     let mut out = Vec::new();
-    if !s.tpl {
+    if !s.tpl && !guest() {
         out.push(sec("").child(button(Kind::Soft, "number", "Insert a number").element_ref(&me).justify_center().on_press(move || picks::insert(s, id.clone(), &at))));
     }
     out.push(letters(s, el, set));
@@ -637,9 +640,9 @@ fn slide(s: Show) -> Vec<View> {
     };
     vec![kinds, back(s), filters(s), view().child(when(move || fixed.get(), move || sec("From the template")
         .child(flag("Template pictures", move || s.here.with(|h| !h.bare), move |on| s.change_slide("", |x| x.bare = !on)))
-        .child(row().child(link("", "Change them in the template", move || if let Some(id) = own() {
+        .when(!guest(), |v| v.child(row().child(link("", "Change them in the template", move || if let Some(id) = own() {
             s.sh.go(Page::Template(Some(id)));
-        })))))]
+        }))))))]
 }
 /// Latar slide: satu warna, atau gradasi.
 pub fn back(s: Show) -> View {
@@ -650,7 +653,7 @@ pub fn back(s: Show) -> View {
 }
 
 fn filters(s: Show) -> View {
-    let any = computed(move || !s.here.with(|h| crate::deck::cards_of(h).is_empty()));
+    let any = computed(move || !guest() && !s.here.with(|h| crate::deck::cards_of(h).is_empty()));
     let me = element_ref();
     let at = me;
     let lost = move || {

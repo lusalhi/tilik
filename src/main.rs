@@ -12,6 +12,7 @@ mod desk;
 mod door;
 mod drivers;
 mod export;
+mod guests;
 mod history;
 mod import;
 mod insight;

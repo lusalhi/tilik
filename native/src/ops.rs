@@ -47,6 +47,14 @@ pub const APART: [&str; 4] = ["slides", "every", "maps", "seq"];
 pub fn id_of(v: &Value) -> &str {
     v["id"].as_str().unwrap_or_default()
 }
+pub fn list<'a>(d: &'a Doc, on: &str) -> &'a [Value] {
+    let of = |k: &str| d.get(k).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    match on {
+        "" => of("slides"),
+        EVERY => of("every"),
+        _ => of("slides").iter().find(|s| id_of(s) == on).and_then(|s| s["els"].as_array()).map_or(&[], Vec::as_slice),
+    }
+}
 fn list_mut<'a>(d: &'a mut Doc, on: &str) -> Option<&'a mut Vec<Value>> {
     let key = if on == EVERY { "every" } else { "slides" };
     if on == EVERY && !d.contains_key(key) {

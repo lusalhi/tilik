@@ -807,7 +807,7 @@ fn head(b: Bench) -> View {
     let plain = computed(move || b.params.with(|p| defaults(p)));
     let any = computed(move || b.params.with(|p| !p.is_empty()));
     row().flex_wrap().px(p(SIDE)).pt(move || p(if slim() { 14.0 } else { 22.0 })).pb(p(8.0)).gap(p(8.0)).flex_none().bg(PAGE).w_full().max_w(p(WIDEST)).self_center()
-        .child(row().flex_grow(1.0).flex_shrink(1.0).basis(move || p(if slim() { window().width.0 as f64 - SIDE * 2.0 } else { 0.0 })).min_w(p(0.0)).gap(p(10.0)).child(dynamic(title)).child(crate::share::badge(sh, b.id)).child(progress(b)))
+        .child(row().flex_grow(1.0).flex_shrink(1.0).basis(move || p(if slim() { window().width.0 as f64 - SIDE * 2.0 } else { 0.0 })).min_w(p(0.0)).gap(p(10.0)).child(dynamic(title)).child(crate::share::badge(sh, "board", b.id)).child(progress(b)))
         .child(row().flex_wrap().gap(p(8.0)).child(dynamic(chips)).child(when(move || !b.edit.get() && b.picked.with(|m| plain.with(|p| m != p)), move || link("", "Reset", move || b.picked.set(plain.get_untracked())))))
         .child(row().gap(p(4.0)).flex_none()
             .child(when(move || any.get() && !slim(), || view().w(p(1.0)).h(p(20.0)).mx(p(6.0)).bg(LINE)))
@@ -853,7 +853,7 @@ fn paces(b: Bench) -> Vec<Row> {
 fn more(b: Bench, id: i64) -> Vec<Row> {
     let sh = b.sh;
     let here = b.tab.with_untracked(|at| b.cells.with_untracked(|l| l.iter().any(|c| at.is_none() || c.tile.with_untracked(|t| t.tab == *at))));
-    let mut out = vec![item("link", "Share link", move || sh.share(id)).note(if sh.shares.with_untracked(|s| s.has(id)) { "On" } else { "" })];
+    let mut out = vec![item("link", "Share link", move || sh.share("board", id)).note(if sh.shares.with_untracked(|s| s.has("board", id)) { "On" } else { "" })];
     if here {
         out.push(item("image", "Copy as image", move || shoot(b)));
     }

@@ -100,7 +100,7 @@ pub fn fill(on: bool) {
 pub fn framed() -> bool {
     true
 }
-/// Yang dibuka tautan sebuah dashboard dari komputer lain, bukan Tilik sendiri. Hanya mungkin di browser.
+/// Yang dibuka sebuah tautan dari komputer lain, bukan Tilik sendiri. Hanya mungkin di browser.
 pub fn guest() -> bool {
     false
 }

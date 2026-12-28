@@ -4,6 +4,7 @@ use crate::data::{Board, Card, Fail, Handed, Item, Tile, choose, escape, file_na
 use crate::deck::{Deck, Dress, El, H, Link, Run, Slide, T, W, Worn, fitted};
 use crate::edit::{shared_columns, slug};
 use crate::facts::{Fact, facts};
+use crate::frame::guest;
 use crate::filter::load_values;
 use crate::home::sign;
 use crate::hue::{ends, from_hsv, hex, read, solid, to_hsv, used};
@@ -52,7 +53,7 @@ pub fn kinds(s: Show, me: &ElementRef, adding: bool) {
         view().child(scroll().max_h(p(560.0)).child(view().px(p(16.0)).pt(p(14.0)).pb(p(if adding { 12.0 } else { 16.0 }))
             .child(say(if adding { "New slide" } else { "Change the kind of slide" }, 700, 15.0, 22.0).mb(p(10.0)))
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(all))))
-            .when(adding, |v| v.child(row().flex_none().px(p(10.0)).py(p(8.0)).gap(p(6.0)).border_t(p(1.0)).border_t_color(LINE2)
+            .when(adding && !guest(), |v| v.child(row().flex_none().px(p(10.0)).py(p(8.0)).gap(p(6.0)).border_t(p(1.0)).border_t_color(LINE2)
                 .child(button(Kind::Bare, "board", "From a dashboard card").on_press(move || boards(s)))
                 .child(button(Kind::Bare, "copy", "One slide for each\u{2026}").on_press(move || {
                     sh.shut();

@@ -2,8 +2,9 @@
 //! meneruskannya. Yang tersimpan di database selalu yang terbaru. Di sini hanya dicatat suntingan terakhir, untuk halaman yang tertinggal,
 //! dan siapa saja yang sedang membukanya.
 use crate::app::App;
+use crate::guests::{self, Known, Visitor};
 use crate::ops::{self, Op};
-use crate::types::Res;
+use crate::types::{Fail, Res};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -45,9 +46,13 @@ struct Room {
     people: HashMap<String, Person>,
     /// Naik setiap kali yang tampil tentang orang-orangnya berubah.
     crowd: u64,
+    /// Data yang boleh dipakai tamu.
+    known: Known,
 }
 /// Satu halaman yang membuka presentasi ini.
 struct Person {
+    /// Nomor dan nama tamunya. Kosong: halaman pemiliknya sendiri.
+    who: Option<(u64, String)>,
     /// Nomor warnanya.
     hue: usize,
     here: Here,
@@ -101,6 +106,10 @@ pub struct Word {
 fn word() -> Res<String> {
     Ok(crate::door::random()?[..8].into())
 }
+/// Awalan pengenal semua halaman seorang tamu.
+fn mark(v: &Visitor) -> String {
+    format!("g{}-", v.id)
+}
 fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -121,11 +130,11 @@ impl Room {
         (since <= self.rev && since + 1 >= first).then(|| self.log.iter().filter(|s| s.rev > since).collect())
     }
     /// Ada kabar dari halaman ini.
-    fn meet(&mut self, page: &str, here: Option<Here>) -> &mut Person {
+    fn meet(&mut self, page: &str, who: Option<&Visitor>, here: Option<Here>) -> &mut Person {
         if !self.people.contains_key(page) {
             // Warnanya yang belum dipakai orang lain.
             let hue = (0..).find(|h| self.people.values().all(|p| p.hue != *h)).unwrap_or(0);
-            self.people.insert(page.into(), Person { hue, here: Here::default(), typed: Instant::now(), waits: 0, last: Instant::now() });
+            self.people.insert(page.into(), Person { who: who.map(|v| (v.id, v.name.clone())), hue, here: Here::default(), typed: Instant::now(), waits: 0, last: Instant::now() });
             self.crowd += 1;
         }
         let p = self.people.get_mut(page).expect("baru saja ditaruh");
@@ -171,21 +180,26 @@ impl Drop for Seat {
 impl App {
     /// Isi sebuah presentasi, dan tanda untuk mulai menyuntingnya. `page` jadi awalan pengenal buatan halaman itu, supaya dua halaman
     /// tidak pernah membuat pengenal yang sama.
-    pub fn deck_open(&self, id: i64) -> Res<Value> {
+    pub fn deck_open(&self, id: i64, who: Option<&Visitor>) -> Res<Value> {
         let desk = self.live.desk(id);
         let r = hold(&desk.room);
         let mut v = json!(self.store.deck(id)?);
-        (v["run"], v["rev"], v["page"]) = (json!(self.live.run), json!(r.rev), json!(word()?));
+        (v["run"], v["rev"], v["page"]) = (json!(self.live.run), json!(r.rev), json!(who.map_or(String::new(), mark) + &word()?));
         Ok(v)
     }
     /// Kerjakan suntingan dari sebuah halaman, dan jawab dengan semua yang belum diketahuinya.
-    pub async fn deck_say(&self, id: i64, mut w: Word) -> Res<Value> {
-        let desk = self.live.desk(id);
-        self.deck_do(id, &desk, &mut w)?;
-        if !w.wait || w.run != self.live.run {
-            return self.deck_tell(id, &desk, &w, true).map(Option::unwrap_or_default);
+    /// who: tamunya, kalau bukan halaman pemiliknya sendiri.
+    pub async fn deck_say(&self, id: i64, mut w: Word, who: Option<&Visitor>) -> Res<Value> {
+        // Tamu tidak bisa mengaku sebagai halaman orang lain.
+        if who.is_some_and(|v| !w.page.starts_with(&mark(v)) || w.page.len() > 40) {
+            return Err(Fail { status: 403, ..Fail::new("This page has to be opened again.") });
         }
-        hold(&desk.room).meet(&w.page, None).waits += 1;
+        let desk = self.live.desk(id);
+        self.deck_do(id, &desk, &mut w, who)?;
+        if !w.wait || w.run != self.live.run {
+            return self.deck_tell(id, &desk, &w, who, true).map(Option::unwrap_or_default);
+        }
+        hold(&desk.room).meet(&w.page, who, None).waits += 1;
         let _seat = Seat(desk.clone(), w.page.clone());
         let end = tokio::time::Instant::now() + WAIT;
         loop {
@@ -193,23 +207,45 @@ impl App {
             let mut news = std::pin::pin!(desk.bell.notified());
             news.as_mut().enable();
             let late = tokio::time::Instant::now() >= end;
-            if let Some(v) = self.deck_tell(id, &desk, &w, late)? {
+            // Tamu yang sudah dikeluarkan tidak didengar lagi, dan pintunya yang memberi tahu.
+            if who.is_some() && !hold(&desk.room).people.contains_key(&w.page) {
+                return Ok(Value::Null);
+            }
+            if let Some(v) = self.deck_tell(id, &desk, &w, who, late)? {
                 return Ok(v);
             }
             _ = tokio::time::timeout(LOOK, news).await;
         }
     }
-    fn deck_do(&self, id: i64, desk: &Desk, w: &mut Word) -> Res<()> {
+    fn deck_do(&self, id: i64, desk: &Desk, w: &mut Word, who: Option<&Visitor>) -> Res<()> {
         let mut r = hold(&desk.room);
         let r = &mut *r;
         let was = (r.rev, r.crowd);
         // Kiriman yang diulang karena jawabannya tidak sampai tidak dikerjakan dua kali.
         let again = w.run == self.live.run && r.log.iter().any(|s| s.page == w.page && s.n == w.n);
         if !w.ops.is_empty() && !again {
-            let keep = w.keep || r.kept.is_none_or(|t| t.elapsed() >= PACE);
+            let keep = w.keep && who.is_none() || r.kept.is_none_or(|t| t.elapsed() >= PACE);
             let mut ops = tidy(std::mem::take(&mut w.ops));
             ops.retain(|o| !r.locked(&w.page, o));
-            if self.store.edit_deck(id, keep, |d| Ok(ops::apply(d, &ops)))? {
+            let known = &mut r.known;
+            let kept = self.store.edit_deck(id, keep, |d| {
+                if who.is_none() {
+                    return Ok(ops::apply(d, &ops));
+                }
+                known.learn(d);
+                // Diperiksa satu per satu, karena yang berikutnya bisa mengenai yang baru saja ditambahkan.
+                let mut did = false;
+                ops.retain(|o| {
+                    let ok = known.allows(d, o);
+                    did |= ok && o.apply(d);
+                    ok
+                });
+                if did && !guests::sound(d) {
+                    return Err(Fail::new("This change can't be saved."));
+                }
+                Ok(did)
+            })?;
+            if kept {
                 r.kept = Some(Instant::now());
             }
             r.rev += 1;
@@ -219,7 +255,7 @@ impl App {
             }
         }
         if let Some(h) = w.here.take() {
-            r.meet(&w.page, Some(h));
+            r.meet(&w.page, who, Some(h));
         }
         if was != (r.rev, r.crowd) {
             desk.bell.notify_waiters();
@@ -227,7 +263,7 @@ impl App {
         Ok(())
     }
     /// Yang belum diketahui halaman ini. None: belum ada, dan masih boleh menunggu.
-    fn deck_tell(&self, id: i64, desk: &Desk, w: &Word, now: bool) -> Res<Option<Value>> {
+    fn deck_tell(&self, id: i64, desk: &Desk, w: &Word, who: Option<&Visitor>, now: bool) -> Res<Option<Value>> {
         let mut r = hold(&desk.room);
         r.sweep();
         let known = w.run == self.live.run;
@@ -236,15 +272,32 @@ impl App {
         }
         let mut out = json!({ "run": self.live.run, "rev": r.rev, "crowd": r.crowd });
         match r.after(w.since).filter(|_| known) {
-            Some(log) => out["log"] = json!(log),
-            None => out["deck"] = json!(self.store.deck(id)?),
+            Some(log) if who.is_none() => out["log"] = json!(log),
+            Some(log) => out["log"] = log.into_iter().map(|s| json!({ "rev": s.rev, "page": s.page, "n": s.n, "ops": s.ops.iter().filter_map(guests::heard).collect::<Vec<_>>() })).collect(),
+            None => {
+                let mut v = json!(self.store.deck(id)?);
+                if who.is_some() {
+                    self.veil(&mut v);
+                }
+                out["deck"] = v;
+            }
         }
         if !known || r.crowd != w.crowd {
             let mut all: Vec<_> = r.people.iter().collect();
             all.sort_by_key(|(_, p)| p.hue);
-            out["people"] = all.into_iter().map(|(page, p)| json!({ "page": page, "hue": p.hue, "here": p.here })).collect();
+            out["people"] = all.into_iter().map(|(page, p)| json!({ "page": page, "name": p.who.as_ref().map(|w| &w.1), "hue": p.hue, "here": p.here })).collect();
         }
         Ok(Some(out))
+    }
+    /// Keluarkan seorang tamu, atau semuanya. Pertanyaannya yang sedang menunggu langsung dijawab.
+    pub fn deck_part(&self, id: i64, guest: Option<u64>) {
+        let desk = self.live.desk(id);
+        {
+            let mut r = hold(&desk.room);
+            r.people.retain(|_, p| p.who.as_ref().is_none_or(|w| guest.is_some_and(|g| g != w.0)));
+            r.crowd += 1;
+        }
+        desk.bell.notify_waiters();
     }
 }
 /// Nama yang dikosongkan tidak berlaku.
@@ -271,11 +324,11 @@ mod tests {
     }
     /// Halaman yang baru dibuka: tandanya, dan suntingan terakhir yang diketahuinya.
     fn page(a: &App, id: i64) -> (String, u64) {
-        let v = a.deck_open(id).unwrap();
+        let v = a.deck_open(id, None).unwrap();
         (v["page"].as_str().unwrap().into(), v["rev"].as_u64().unwrap())
     }
     async fn say(a: &App, id: i64, page: &str, since: u64, n: u64, ops: Value) -> Value {
-        a.deck_say(id, serde_json::from_value(json!({ "run": a.live.run, "page": page, "since": since, "n": n, "ops": ops })).unwrap()).await.unwrap()
+        a.deck_say(id, serde_json::from_value(json!({ "run": a.live.run, "page": page, "since": since, "n": n, "ops": ops })).unwrap(), None).await.unwrap()
     }
     fn x(n: i64) -> Value {
         json!([{ "do": "set", "on": "e1", "id": "e2", "to": { "x": n } }])
@@ -307,7 +360,7 @@ mod tests {
         assert_eq!(say(&a, id, &p, 1, 0, json!([])).await["deck"]["body"]["slides"][0]["els"][0]["x"], KEPT + 1);
         assert!(say(&a, id, &p, 2, 0, json!([])).await["deck"].is_null());
         // Tilik yang baru menyala tidak mengenal nomor suntingan dari yang lama, tapi suntingannya tetap diterima.
-        let v = a.deck_say(id, serde_json::from_value(json!({ "run": "old", "page": p, "since": 9, "n": 7, "ops": x(1) })).unwrap()).await.unwrap();
+        let v = a.deck_say(id, serde_json::from_value(json!({ "run": "old", "page": p, "since": 9, "n": 7, "ops": x(1) })).unwrap(), None).await.unwrap();
         assert_eq!(v["deck"]["body"]["slides"][0]["els"][0]["x"], 1);
     }
 
@@ -332,7 +385,7 @@ mod tests {
         }
         // Mengembalikan versi lama selalu mencatat yang ditinggalkan.
         let had = count();
-        a.deck_say(id, serde_json::from_value(json!({ "run": a.live.run, "page": p, "n": 23, "keep": true, "ops": x(1) })).unwrap()).await.unwrap();
+        a.deck_say(id, serde_json::from_value(json!({ "run": a.live.run, "page": p, "n": 23, "keep": true, "ops": x(1) })).unwrap(), None).await.unwrap();
         assert_eq!(count(), had + 1);
     }
 
@@ -344,6 +397,39 @@ mod tests {
         assert_eq!(v["log"][0]["ops"][0]["to"], json!({ "description": "Senin" }));
         let d = a.store.deck(id).unwrap();
         assert_eq!((d.name.as_str(), d.description.as_deref(), d.body.get("name")), ("Rapat", Some("Senin"), None));
-        assert!(a.deck_say(99, Word { ops: vec![Op::Drop { on: "".into(), id: "e1".into() }], ..Word::default() }).await.is_err());
+        assert!(a.deck_say(99, Word { ops: vec![Op::Drop { on: "".into(), id: "e1".into() }], ..Word::default() }, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_text_someone_types_in_is_left_alone() {
+        let (a, id) = app();
+        let ((p, _), (q, _)) = (page(&a, id), page(&a, id));
+        let here = |typing: Value| json!({ "at": "e1", "sel": ["e2"], "typing": typing });
+        let tell = async |page: &str, n: u64, ops: Value, here: Value| a.deck_say(id, serde_json::from_value(json!({ "run": a.live.run, "page": page, "n": n, "ops": ops, "here": here })).unwrap(), None).await.unwrap();
+        tell(&p, 0, json!([]), here(json!("e2"))).await;
+        let v = tell(&q, 1, json!([{ "do": "set", "on": "e1", "id": "e2", "to": { "x": 5 } }, { "do": "drop", "on": "", "id": "e1" }, { "do": "set", "on": "", "id": "e3", "to": { "notes": "Hai" } }]), here(Value::Null)).await;
+        assert_eq!(v["people"].as_array().unwrap().len(), 2);
+        let now = || a.store.deck(id).unwrap().body;
+        assert_eq!((&now()["slides"][0]["els"][0]["x"], &now()["slides"][1]["notes"]), (&json!(1.0), &json!("Hai")));
+        // Yang mengetiknya sendiri tetap bisa, dan begitu selesai yang lain juga.
+        tell(&p, 1, json!([{ "do": "set", "on": "e1", "id": "e2", "to": { "x": 2 } }]), here(Value::Null)).await;
+        tell(&q, 2, json!([{ "do": "set", "on": "e1", "id": "e2", "to": { "x": 5 } }]), here(Value::Null)).await;
+        assert_eq!(now()["slides"][0]["els"][0]["x"], 5);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_page_hears_a_change_right_away() {
+        let (a, id) = app();
+        let ((p, _), (q, _)) = (page(&a, id), page(&a, id));
+        // Kabar tentang orangnya datang lebih dulu, lalu menunggu suntingan.
+        let wait = async |since: u64, crowd: u64| a.deck_say(id, serde_json::from_value(json!({ "run": a.live.run, "page": q, "since": since, "crowd": crowd, "wait": true })).unwrap(), None).await.unwrap();
+        let crowd = wait(0, 99).await["crowd"].as_u64().unwrap();
+        let begun = Instant::now();
+        let (v, _) = tokio::join!(wait(0, crowd), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            say(&a, id, &p, 0, 1, x(7)).await;
+        });
+        assert_eq!((&v["log"][0]["page"], &v["log"][0]["ops"]), (&json!(p), &x(7)));
+        assert!(begun.elapsed() < Duration::from_secs(2));
     }
 }

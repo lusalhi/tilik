@@ -1,4 +1,4 @@
-//! Tautan ke sebuah dashboard untuk orang lain di jaringan yang sama. Dari sini tautannya dibuat, disalin, dan dimatikan.
+//! Tautan ke sebuah dashboard atau presentasi untuk orang lain di jaringan yang sama. Dari sini tautannya dibuat, disalin, dan dimatikan.
 use crate::app::Shell;
 use crate::data::{Fail, del, get, post};
 use crate::format::ago;
@@ -19,21 +19,42 @@ pub struct Shares {
     /// Alamat komputer ini di jaringannya. Kosong: sedang tidak tersambung.
     base: Option<String>,
     links: Vec<Share>,
+    /// Orang yang membuka tautan presentasinya.
+    #[serde(rename = "guests")]
+    pub people: Vec<Caller>,
+}
+/// Orang yang ikut menyunting, atau sedang minta masuk.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Caller {
+    pub id: u64,
+    pub deck: i64,
+    pub name: String,
+    pub asking: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct Share {
-    board: i64,
+    /// "board" atau "deck", dan nomornya.
+    kind: String,
+    id: i64,
     name: String,
     path: String,
     at: String,
 }
 impl Shares {
-    fn of(&self, board: i64) -> Option<&Share> {
-        self.links.iter().find(|l| l.board == board)
+    fn of(&self, kind: &str, id: i64) -> Option<&Share> {
+        self.links.iter().find(|l| l.kind == kind && l.id == id)
     }
-    pub fn has(&self, board: i64) -> bool {
-        self.of(board).is_some()
+    pub fn has(&self, kind: &str, id: i64) -> bool {
+        self.of(kind, id).is_some()
+    }
+    /// Ada presentasi yang boleh disunting lewat tautan.
+    pub fn edits(&self) -> bool {
+        self.links.iter().any(|l| l.kind == "deck")
+    }
+    pub fn name_of(&self, deck: i64) -> String {
+        self.of("deck", deck).map(|l| l.name.clone()).unwrap_or_default()
     }
 }
 
@@ -56,9 +77,10 @@ impl Shell {
             self.toast("Link copied.", false, None);
         }
     }
-    fn unshare(self, board: i64) {
-        self.confirm("Turn off this link?", "Nobody can open the dashboard with it anymore. If you share this dashboard again, it gets a new link.", "Turn off link", move || work(async move {
-            let got = del(format!("/api/shares/{board}")).await.and_then(|v| serde_json::from_value(v).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e)));
+    fn unshare(self, kind: &'static str, id: i64) {
+        let why = if kind == "deck" { "Everyone who joined with it leaves the presentation. If you share it again, it gets a new link." } else { "Nobody can open the dashboard with it anymore. If you share this dashboard again, it gets a new link." };
+        self.confirm("Turn off this link?", why, "Turn off link", move || work(async move {
+            let got = del(format!("/api/shares/{kind}/{id}")).await.and_then(|v| serde_json::from_value(v).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e)));
             if got.is_ok() {
                 self.toast("Link turned off.", false, None);
             }
@@ -66,7 +88,7 @@ impl Shell {
         }));
     }
     /// Buat tautannya, atau lihat yang sudah ada.
-    pub fn share(self, board: i64) {
+    pub fn share(self, kind: &'static str, id: i64) {
         spawn(self.read_shares());
         let busy = signal(false);
         let make = move || {
@@ -75,20 +97,22 @@ impl Shell {
             }
             busy.set(true);
             work(async move {
-                self.shared(post::<Shares>("/api/shares", json!({ "board": board })).await);
+                self.shared(post::<Shares>("/api/shares", json!({ "kind": kind, "id": id })).await);
                 busy.set(false);
             });
         };
-        let mine = computed(move || self.shares.with(|s| s.of(board).cloned()));
-        self.dialog("Share link", 540.0, move || {
+        let mine = computed(move || self.shares.with(|s| s.of(kind, id).cloned()));
+        let deck = kind == "deck";
+        let what = if deck { "People on the same network can edit this presentation with you in their browser. They can change its text, layout, notes, and slides. They can't add data to it or open the rest of Tilik, and nobody gets in until you let them." } else { "People on the same network can open this dashboard in their browser, always with the latest data. They can use its filters, but they can't change anything or open the rest of Tilik." };
+        self.dialog(if deck { "Edit together" } else { "Share link" }, 540.0, move || {
             let shut = move || self.dialog.set(None);
             let body = view().child(dynamic(move || Some(match mine.get() {
-                None => view().gap(p(12.0)).child(say("People on the same network can open this dashboard in their browser, always with the latest data. They can use its filters, but they can't change anything or open the rest of Tilik.", 450, 14.0, 21.0)).children(notes()),
-                Some(l) => view().gap(p(12.0)).child(address(self, &l.path)).children(notes()),
+                None => view().gap(p(12.0)).child(say(what, 450, 14.0, 21.0)).children(notes(deck)),
+                Some(l) => view().gap(p(12.0)).child(address(self, &l.path)).children(notes(deck)).when(deck, |v| v.child(crate::join::people(self, id))),
             })));
             let left = view().child(dynamic(move || Some(match mine.get() {
                 None => button(Kind::Bare, "", "Cancel").on_press(shut),
-                Some(_) => button(Kind::Bare, "", "Turn off link").on_press(move || self.unshare(board)),
+                Some(_) => button(Kind::Bare, "", "Turn off link").on_press(move || self.unshare(kind, id)),
             })));
             let right = view().child(dynamic(move || Some(match mine.get() {
                 None => wait(button(Kind::Main, "link", "Create link"), move || !busy.get()).on_press(make),
@@ -113,22 +137,22 @@ fn address(sh: Shell, path: &str) -> View {
 fn point(sign: &str, t: &str) -> View {
     view().flex_row().items_start().gap(p(10.0)).child(icon(sign, 16.0).mt(p(2.5)).text_color(INK2)).child(say(t.to_string(), 450, 14.0, 21.0).flex_1())
 }
-fn notes() -> Vec<View> {
+fn notes(deck: bool) -> Vec<View> {
     let mut all = vec![
         point("monitor", "The link works while Tilik is open on this computer. If this computer gets a new network address, copy the link again."),
-        point("lock", "Anyone on the network who has the link can see this dashboard and the results behind its cards. The connection isn't encrypted, so don't use it on public Wi-Fi."),
+        point("lock", if deck { "The people you let in see the slides, the notes, and the results behind the charts. The connection isn't encrypted, so don't use it on public Wi-Fi." } else { "Anyone on the network who has the link can see this dashboard and the results behind its cards. The connection isn't encrypted, so don't use it on public Wi-Fi." }),
     ];
     let who = if cfg!(windows) { "Windows" } else if apple() { "macOS" } else { return all };
     all.push(point("info", &format!("{who} may ask if Tilik can use the network. Choose Allow, or other computers can't open the link.")));
     all
 }
 
-/// Tanda di samping nama dashboard yang sedang dibagikan.
-pub fn badge(sh: Shell, board: Option<i64>) -> AnyElement {
-    let on = computed(move || !guest() && board.is_some_and(|b| sh.shares.with(|s| s.of(b).is_some())));
+/// Tanda di samping nama dashboard atau presentasi yang sedang dibagikan.
+pub fn badge(sh: Shell, kind: &'static str, id: Option<i64>) -> AnyElement {
+    let on = computed(move || !guest() && id.is_some_and(|id| sh.shares.with(|s| s.has(kind, id))));
     dynamic(move || on.get().then(|| {
         row().h(p(26.0)).px(p(9.0)).gap(p(6.0)).flex_none().rounded(p(13.0)).bg(WASH).text_color(INK2).cursor_pointer().soft().hover(|s| s.text_color(INK)).focusable(true).accessible(true).role(AccessibilityRole::Button).label("Shared with a link")
-            .on_press(move || sh.share(board.unwrap_or(0))).child(icon("link", 13.0)).child(say("Shared", 600, 12.5, 18.75))
+            .on_press(move || sh.share(kind, id.unwrap_or(0))).child(icon("link", 13.0)).child(say("Shared", 600, 12.5, 18.75))
     }))
 }
 
@@ -138,9 +162,9 @@ pub fn shared(sh: Shell) -> AnyElement {
     dynamic(move || {
         let all = sh.shares.get();
         (!all.links.is_empty()).then(|| group("Shared with a link", all.links.iter().map(|l| {
-            let (id, path) = (l.board, l.path.clone());
+            let (kind, id, path) = (if l.kind == "deck" { "deck" } else { "board" }, l.id, l.path.clone());
             let copy = all.base.is_some().then(|| button(Kind::Soft, "copy", "Copy link").on_press(move || sh.copy_link(&path)));
-            line_of(l.name.clone(), format!("Shared {}.", ago(&l.at)), row().flex_wrap().gap(p(8.0)).child(button(Kind::Bare, "", "Turn off").on_press(move || sh.unshare(id))).children(copy))
+            line_of(l.name.clone(), format!("{} Shared {}.", if kind == "deck" { "Slides. People you let in can edit them." } else { "Dashboard." }, ago(&l.at)), row().flex_wrap().gap(p(8.0)).child(button(Kind::Bare, "", "Turn off").on_press(move || sh.unshare(kind, id))).children(copy))
         }).collect()))
     })
 }

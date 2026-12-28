@@ -1,17 +1,9 @@
 //! Mencari apa yang berubah di antara dua isi presentasi, dan mengurungkan perubahan milik halaman ini sendiri.
 //! Mengerjakan suntingannya ada di ops.rs, yang juga dipakai mesinnya.
-use crate::ops::{APART, Doc, EVERY, MAPS, Op, id_of};
+use crate::ops::{APART, Doc, EVERY, MAPS, Op, id_of, list};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-fn list<'a>(d: &'a Doc, on: &str) -> &'a [Value] {
-    let of = |k: &str| d.get(k).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    match on {
-        "" => of("slides"),
-        EVERY => of("every"),
-        _ => of("slides").iter().find(|s| id_of(s) == on).and_then(|s| s["els"].as_array()).map_or(&[], Vec::as_slice),
-    }
-}
 fn fields(a: &Doc, b: &Doc, skip: &[&str]) -> Doc {
     let mut out: Doc = b.iter().filter(|(k, v)| !skip.contains(&k.as_str()) && a.get(*k).unwrap_or(&Value::Null) != *v).map(|(k, v)| (k.clone(), v.clone())).collect();
     out.extend(a.iter().filter(|(k, v)| !skip.contains(&k.as_str()) && !v.is_null() && !b.contains_key(*k)).map(|(k, _)| (k.clone(), Value::Null)));

@@ -34,6 +34,7 @@ mod guest;
 mod home;
 mod hue;
 mod hunt;
+mod join;
 mod kinds;
 mod kpi;
 mod letters;
@@ -117,7 +118,7 @@ pub use frame::start;
 pub fn page() -> nsh_core::element::Root {
     let mut can = nsh_core::access::Capabilities::all();
     // Pesan ke halamannya harus disebut satu per satu.
-    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full"].map(String::from).into();
+    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full", "pass"].map(String::from).into();
     HEADS.iter().fold(nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f)).capabilities(can)
 }
 #[cfg(target_arch = "wasm32")]
@@ -130,4 +131,9 @@ pub fn open(port: u16, key: &str, dir: Option<std::path::PathBuf>) -> Result<(),
     net::connect(port, key);
     let root = HEADS.iter().fold(platform::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f));
     frame::run(root, platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() })
+}
+/// Isi ini masih presentasi yang bisa dibuka, dan ukurannya wajar.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fits(d: &serde_json::Map<String, serde_json::Value>) -> bool {
+    deck::fits(d)
 }

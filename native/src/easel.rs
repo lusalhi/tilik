@@ -2,6 +2,7 @@
 use crate::clip;
 use crate::data::dropped;
 use crate::deck::{Dress, El, Flair, GRIPS, Grip, H, Rect, Run, T, W, slide_to, stretch, told};
+use crate::frame::guest;
 use crate::hue::solid;
 use crate::look::*;
 use crate::over::{Row, choice, item, risky};
@@ -200,7 +201,7 @@ pub fn easel(s: Show) -> View {
                         if from.len() > 1 {
                             s.pick(vec![el.id.clone()]);
                         }
-                        return if s.tpl { } else { picks::fill(s, &el, page) };
+                        return if s.tpl || guest() { } else { picks::fill(s, &el, page) };
                     }
                     if el.t == T::Text && (again || twice || el.ph) {
                         return write(s, &el, x - el.x, y - el.y, page);
@@ -291,10 +292,10 @@ pub fn easel(s: Show) -> View {
             s.area.set(now);
         }
     })
-        .on_file_drag_enter(move || drop.set(true)).on_file_drag_leave(move || drop.set(false))
+        .on_file_drag_enter(move || drop.set(!guest())).on_file_drag_leave(move || drop.set(false))
         .on_file_drop(move |e: &FileDropEvent| {
             drop.set(false);
-            let Some(f) = dropped(e) else { return };
+            let Some(f) = dropped(e).filter(|_| !guest()) else { return };
             let (field, at) = (field.clone(), e.page_position);
             s.home.run(|| spawn(async move {
                 // Gambarnya ditaruh di titik jatuhnya, atau di tengah kalau titiknya tidak diketahui.
@@ -317,7 +318,8 @@ fn write(s: Show, el: &El, x: f64, y: f64, page: (f64, f64)) {
     let said = untracked(|| told(&el.runs, |l| s.tell(l, &picked)));
     let lines = lay(el, &said, &dress.theme);
     let line = lines.face.size * lines.face.line;
-    if !el.ph && let Some(n) = number_at(el, &lines, line, x, y) {
+    // Tamu tidak bisa memilih angka lain, jadi menekan angkanya sama dengan menekan tulisannya.
+    if !el.ph && !guest() && let Some(n) = number_at(el, &lines, line, x, y) {
         return picks::number(s, &el.id, n, page);
     }
     let caret = if el.ph { 0 } else { caret_at(&lines, &said.s, x, y) };

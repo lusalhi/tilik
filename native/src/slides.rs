@@ -5,6 +5,7 @@ use crate::ask::{book_of, db_of};
 use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
 use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Par, Rect, Run, Slide, T, Template, Told, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, tint, told, trim};
 use crate::facts::tell;
+use crate::frame::guest;
 use crate::live::{Line, Person, Save};
 use crate::model::{Chart, chart};
 use crate::past::Step;
@@ -776,6 +777,10 @@ impl Show {
     }
     fn body(&self, id: i64, picked: &Picked) -> Option<Value> {
         let card = self.card(id).filter(|c| !c.trashed)?;
+        if guest() {
+            // Tamu tidak mengenal kolomnya. Kuerinya disusun mesin dari nomor kartu dan filter slidenya.
+            return Some(json!({ "card": id, "picked": picked }));
+        }
         self.rules.with(|r| Some(asked(&as_tile(&card, id, r), &r.0, picked).0))
     }
     /// Filter slide ini yang tidak berpengaruh ke sebuah kartu.

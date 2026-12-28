@@ -1,6 +1,7 @@
 //! Sambungan halaman slide dengan mesinnya. Setiap perubahan dikirim sebagai suntingan kecil begitu dibuat, jadi tidak ada tombol simpan.
 //! Sebaliknya, perubahan dari halaman lain datang ke sini lewat pertanyaan yang baru dijawab mesinnya setelah ada kabar.
 use crate::data::{Fail, Wire, post, post_on};
+use crate::frame::guest;
 use crate::deck::{Deck, Run, Slide, Worn};
 use crate::ops::{Doc, Op, apply};
 use crate::past::{Step, Theirs, between};
@@ -51,6 +52,8 @@ fn pair(a: &File, b: &File) -> (Doc, Doc) {
 #[serde(default)]
 pub struct Person {
     page: String,
+    /// Nama yang disebut tamunya. Kosong: halaman pemiliknya.
+    name: Option<String>,
     /// Nomor warnanya.
     pub hue: usize,
     pub here: Here,
@@ -66,7 +69,7 @@ pub struct Here {
 impl Person {
     /// Sebutannya di dalam kalimat, dan di awal kalimat.
     pub fn name(&self) -> &str {
-        "Another window"
+        self.name.as_deref().unwrap_or(if guest() { "The owner" } else { "Another window" })
     }
 }
 
@@ -120,6 +123,10 @@ pub enum Save {
 }
 
 impl Show {
+    /// Alamat presentasi ini di mesinnya. Tamu hanya mengenal satu.
+    fn path(&self) -> String {
+        if guest() { "/api/deck".into() } else { format!("/api/decks/{}", self.id.unwrap_or(0)) }
+    }
     /// Tersimpan sendiri setiap kali berubah. Presentasi baru dan template disimpan dengan tombol.
     pub fn live(&self) -> bool {
         self.id.is_some() && !self.tpl
@@ -184,7 +191,7 @@ impl Show {
         if self.old.with_untracked(Option::is_some) {
             return;
         }
-        let (me, line, id) = (*self, self.line.get_untracked(), self.id.unwrap_or(0));
+        let (me, line) = (*self, self.line.get_untracked());
         let ops = self.fresh();
         if ops.is_empty() {
             return;
@@ -194,14 +201,14 @@ impl Show {
                 timer(Duration::from_millis(40)).await;
             }
             let body = Show::wrap(&mut line.borrow_mut(), &ops, false);
-            if let Err(e) = post::<Value>(format!("/api/decks/{id}"), body).await {
+            if let Err(e) = post::<Value>(me.path(), body).await {
                 me.sh.failed(&e);
             }
         });
     }
     /// Tunggu kabar dari mesinnya, selama halamannya terbuka.
     fn listen(&self) {
-        let (me, wire, id) = (*self, Wire::default(), self.id.unwrap_or(0));
+        let (me, wire) = (*self, Wire::default());
         let cut = wire.clone();
         cleanup(move || cut.cut());
         spawn(async move {
@@ -211,8 +218,10 @@ impl Show {
                     let l = line.borrow();
                     json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "wait": true })
                 };
-                match post_on::<Value>(&wire, format!("/api/decks/{id}"), ask).await {
+                match post_on::<Value>(&wire, me.path(), ask).await {
                     Ok(v) => me.hear(&v, false),
+                    // Tamunya dikeluarkan, atau Tilik di sana baru dinyalakan ulang.
+                    Err(e) if e.code == 403 && guest() => return work(async move { me.sh.start() }),
                     Err(_) => timer(AGAIN).await,
                 }
             }
@@ -284,11 +293,11 @@ impl Show {
         if !quiet && self.saving.with_untracked(|s| *s == Save::Done) {
             self.saving.set(Save::Busy);
         }
-        let (me, id) = (*self, self.id.unwrap_or(0));
+        let me = *self;
         // Kirimannya tetap diselesaikan walau halamannya sudah ditinggalkan.
         work(async move {
             loop {
-                let got = post::<Value>(format!("/api/decks/{id}"), body.clone()).await;
+                let got = post::<Value>(me.path(), body.clone()).await;
                 let here = me.home.is_live();
                 match got {
                     Ok(v) if here => {

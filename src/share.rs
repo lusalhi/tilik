@@ -1,15 +1,18 @@
-//! Dashboard yang dibagikan lewat tautan di jaringan yang sama. Pintunya terpisah dari `api`: hanya terbuka selama ada yang dibagikan,
-//! dan hanya mengenal dashboard itu. Penerimanya mengirim nomor kartu dan isi filter, lalu kuerinya disusun di sini dari dashboard yang
-//! tersimpan. Jadi mereka tidak pernah mengirim SQL atau nama kolom, dan tidak pernah menerimanya.
+//! Dashboard dan presentasi yang dibagikan lewat tautan di jaringan yang sama. Pintunya terpisah dari `api`: hanya terbuka selama ada yang
+//! dibagikan, dan hanya mengenal isi tautannya. Dashboard hanya bisa dilihat. Presentasi bisa disunting orang yang sudah disetujui, lihat
+//! guests.rs. Penerimanya mengirim nomor kartu dan isi filter, lalu kuerinya disusun di sini dari isi yang tersimpan. Jadi mereka tidak
+//! pernah mengirim SQL atau nama kolom, dan tidak pernah menerimanya.
 use crate::api;
 use crate::app::{Answer, App, Extra, Goal, Target};
 use crate::bind::{self, Like, Links, Picked, Reach};
+use crate::guests::{self, Guests, Visitor};
+use crate::live::Word;
 use crate::query::Ask;
 use crate::store::{Board, Card, Store};
 use crate::types::{Fail, OutCol, Res};
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Extension, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -29,11 +32,14 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, oneshot};
 
-/// Ikut terhapus bersama dashboardnya, karena nomor dashboard bisa dipakai lagi.
+/// Ikut terhapus bersama isinya, karena nomornya bisa dipakai lagi.
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS share(
   board_id INTEGER NOT NULL REFERENCES board(id) ON DELETE CASCADE, home TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
   at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(board_id, home));
+CREATE TABLE IF NOT EXISTS share_deck(
+  deck_id INTEGER NOT NULL REFERENCES deck(id) ON DELETE CASCADE, home TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+  at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(deck_id, home));
 ";
 /// Catatan komputer ini, di folder bawaan.
 const FILE: &str = "share.json";
@@ -63,32 +69,56 @@ impl Here {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Board,
+    Deck,
+}
+impl Kind {
+    /// Tabel isinya, tabel tautannya, dan sebutannya.
+    fn names(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Kind::Board => ("board", "share", "The dashboard"),
+            Kind::Deck => ("deck", "share_deck", "The presentation"),
+        }
+    }
+}
+#[derive(Clone)]
 pub struct Link {
-    pub board: i64,
+    pub kind: Kind,
+    pub id: i64,
     pub name: String,
     pub token: String,
     pub at: String,
 }
 impl Store {
-    /// Tautan yang berlaku. Selama dashboardnya di tempat sampah, tautannya tidak.
+    /// Tautan yang berlaku. Selama isinya di tempat sampah, tautannya tidak.
     fn links(&self, home: &str) -> Res<Vec<Link>> {
         let c = self.conn();
-        let mut st = c.prepare(
-            "WITH RECURSIVE gone(id) AS (SELECT id FROM folder WHERE trashed_at IS NOT NULL UNION SELECT f.id FROM folder f JOIN gone g ON f.parent_id = g.id)
-             SELECT s.board_id, b.name, s.token, s.at FROM share s JOIN board b ON b.id = s.board_id
-             WHERE s.home = ?1 AND b.trashed_at IS NULL AND (b.folder_id IS NULL OR b.folder_id NOT IN (SELECT id FROM gone)) ORDER BY b.name",
-        )?;
-        let all = st.query_map([home], |r| Ok(Link { board: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)? }))?.collect::<Result<_, _>>()?;
+        let mut all = Vec::new();
+        for kind in [Kind::Board, Kind::Deck] {
+            let (item, table, _) = kind.names();
+            let mut st = c.prepare(&format!(
+                "WITH RECURSIVE gone(id) AS (SELECT id FROM folder WHERE trashed_at IS NOT NULL UNION SELECT f.id FROM folder f JOIN gone g ON f.parent_id = g.id)
+                 SELECT s.{item}_id, b.name, s.token, s.at FROM {table} s JOIN {item} b ON b.id = s.{item}_id
+                 WHERE s.home = ?1 AND b.trashed_at IS NULL AND (b.folder_id IS NULL OR b.folder_id NOT IN (SELECT id FROM gone)) ORDER BY b.name",
+            ))?;
+            for l in st.query_map([home], |r| Ok(Link { kind, id: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)? }))? {
+                all.push(l?);
+            }
+        }
         Ok(all)
     }
-    fn link_add(&self, board: i64, home: &str, token: &str) -> Res<()> {
-        let c = self.conn();
-        c.query_row("SELECT id FROM board WHERE id = ?1", [board], |_| Ok(())).optional()?.ok_or_else(|| Fail::not_found("The dashboard"))?;
-        c.execute("INSERT OR IGNORE INTO share(board_id, home, token) VALUES(?1, ?2, ?3)", params![board, home, token])?;
+    fn link_add(&self, kind: Kind, id: i64, home: &str, token: &str) -> Res<()> {
+        let (c, (item, table, name)) = (self.conn(), kind.names());
+        c.query_row(&format!("SELECT id FROM {item} WHERE id = ?1"), [id], |_| Ok(())).optional()?.ok_or_else(|| Fail::not_found(name))?;
+        c.execute(&format!("INSERT OR IGNORE INTO {table}({item}_id, home, token) VALUES(?1, ?2, ?3)"), params![id, home, token])?;
         Ok(())
     }
-    fn link_drop(&self, board: i64, home: &str) -> Res<()> {
-        self.conn().execute("DELETE FROM share WHERE board_id = ?1 AND home = ?2", params![board, home])?;
+    fn link_drop(&self, kind: Kind, id: i64, home: &str) -> Res<()> {
+        let (item, table, _) = kind.names();
+        self.conn().execute(&format!("DELETE FROM {table} WHERE {item}_id = ?1 AND home = ?2"), params![id, home])?;
         Ok(())
     }
 }
@@ -99,10 +129,12 @@ pub struct Hub {
     door: tokio::sync::Mutex<Option<(u16, oneshot::Sender<()>)>>,
     turns: Semaphore,
     warm: Mutex<HashMap<String, Kept>>,
+    /// Orang yang ikut menyunting presentasi.
+    pub guests: Guests,
 }
 impl Default for Hub {
     fn default() -> Hub {
-        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default() }
+        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default(), guests: Guests::default() }
     }
 }
 impl Hub {
@@ -136,31 +168,34 @@ impl App {
     /// Yang sedang dibagikan, untuk pemiliknya.
     pub async fn shares(&self) -> Res<Value> {
         let base = self.share.door.lock().await.as_ref().map(|d| d.0).and_then(|p| Some(format!("http://{}:{p}", address()?)));
-        let links = self.links()?.into_iter().map(|l| json!({ "board": l.board, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at })).collect::<Vec<_>>();
-        Ok(json!({ "base": base, "links": links }))
+        let links = self.links()?.into_iter().map(|l| json!({ "kind": l.kind, "id": l.id, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at })).collect::<Vec<_>>();
+        Ok(json!({ "base": base, "links": links, "guests": self.guests() }))
     }
-    pub async fn share_on(self: &Arc<App>, board: i64) -> Res<()> {
+    pub async fn share_on(self: &Arc<App>, kind: Kind, id: i64) -> Res<()> {
         let mut here = Here::read(&self.place.home);
         if here.id.is_empty() {
             here.id = crate::door::random()?;
             here.write(&self.place.home)?;
         }
         // 32 huruf sudah tidak mungkin ditebak, dan alamatnya tetap muat di satu baris.
-        self.store.link_add(board, &here.id, &crate::door::random()?[..32])?;
+        self.store.link_add(kind, id, &here.id, &crate::door::random()?[..32])?;
         if let Err(e) = self.tend().await {
-            self.store.link_drop(board, &here.id)?;
+            self.store.link_drop(kind, id, &here.id)?;
             return Err(e);
         }
         Ok(())
     }
-    pub async fn share_off(self: &Arc<App>, board: i64) -> Res<()> {
-        self.store.link_drop(board, &Here::read(&self.place.home).id)?;
+    pub async fn share_off(self: &Arc<App>, kind: Kind, id: i64) -> Res<()> {
+        self.store.link_drop(kind, id, &Here::read(&self.place.home).id)?;
+        if kind == Kind::Deck {
+            self.guests_drop(id);
+        }
         self.tend().await
     }
     /// Sesuaikan pintunya setelah Tilik menyala, atau setelah dashboardnya dibuang atau dikembalikan.
     pub async fn share_check(self: &Arc<App>) {
         if let Err(e) = self.tend().await {
-            eprintln!("  Shared dashboards can't be opened: {e}");
+            eprintln!("  Shared links can't be opened: {e}");
         }
     }
     /// Buka pintunya kalau ada yang dibagikan, dan tutup kalau tidak ada lagi.
@@ -182,7 +217,7 @@ impl App {
             tokio::spawn(async move {
                 let run = axum::serve(Few(l, Arc::new(Semaphore::new(CROWD))), router(app)).with_graceful_shutdown(async { _ = stopped.await });
                 if let Err(e) = run.await {
-                    eprintln!("  Shared dashboards can't be opened anymore: {e}");
+                    eprintln!("  Shared links can't be opened anymore: {e}");
                 }
             });
             *door = Some((port, stop));
@@ -257,11 +292,24 @@ impl AsyncWrite for Seat {
 // Yang bisa diminta tamu
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new()
-        .route("/api/boot", get(boot))
+    let boards = Router::new()
         .route("/api/board", get(board))
         .route("/api/card", post(card))
         .route("/api/choices", post(choices))
+        .route_layer(from_fn(looking));
+    let decks = Router::new()
+        // Slide yang disalin bisa membawa banyak isi.
+        .route("/api/deck", get(deck).post(deck_edit).layer(DefaultBodyLimit::max(2 << 20)))
+        .route("/api/deck/run", post(deck_run))
+        .route("/api/cards/{id}", get(deck_card))
+        .route("/api/pictures/{id}", get(picture))
+        .route("/api/fonts/{id}", get(font))
+        .route_layer(from_fn(editing));
+    Router::new()
+        .route("/api/boot", get(boot))
+        .route("/api/join", post(join))
+        .merge(boards)
+        .merge(decks)
         // Yang di atas ini butuh tautan yang berlaku, termasuk yang ditambahkan nanti.
         .route_layer(from_fn_with_state(app.clone(), invited))
         .fallback(page)
@@ -274,18 +322,53 @@ type Ax = State<Arc<App>>;
 /// Dashboard yang boleh dilihat pemegang tautan ini.
 #[derive(Clone, Copy)]
 struct Guest(i64);
+/// Yang datang lewat sebuah tautan. Untuk presentasi, orangnya dikenali dari kuncinya sendiri.
+#[derive(Clone)]
+struct Came(Link, Option<Visitor>);
 
 fn closed() -> Fail {
     Fail { status: 401, ..Fail::new("This link no longer works.") }
 }
 async fn invited(State(a): Ax, mut req: Request, next: Next) -> Response {
-    let token = req.headers().get("x-tilik").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-    let find = || a.links().ok()?.into_iter().find(|l| l.token == token).map(|l| Guest(l.board));
-    let Some(g) = find() else { return closed().into_response() };
-    req.extensions_mut().insert(g);
+    let sent = req.headers().get("x-tilik").and_then(|v| v.to_str().ok());
+    // Gambar dimuat browser dari alamatnya saja, jadi kuncinya ikut di sana.
+    let picture = *req.method() == Method::GET && req.uri().path().starts_with("/api/pictures/");
+    let written = req.uri().query().filter(|_| picture).and_then(|q| q.strip_prefix("key="));
+    let (token, key) = {
+        let all = sent.or(written).unwrap_or_default();
+        let (t, k) = all.split_once('.').unwrap_or((all, ""));
+        (t.to_string(), k.to_string())
+    };
+    let find = || a.links().ok()?.into_iter().find(|l| l.token == token);
+    let Some(l) = find() else { return closed().into_response() };
+    let who = a.guest(l.id, &key).filter(|_| l.kind == Kind::Deck);
+    let inside = who.as_ref().is_some_and(|v| v.state == guests::State::In);
+    req.extensions_mut().insert(Came(l.clone(), who));
     let r = next.run(req).await;
-    // Tautannya bisa saja dimatikan selama kuerinya berjalan.
-    if find().is_some() { r } else { closed().into_response() }
+    // Tautannya bisa saja dimatikan, atau orangnya dikeluarkan, selama kuerinya berjalan.
+    if find().is_none() {
+        return closed().into_response();
+    }
+    if inside && a.guest(l.id, &key).is_none_or(|v| v.state != guests::State::In) { outside().into_response() } else { r }
+}
+async fn looking(Extension(Came(l, _)): Extension<Came>, mut req: Request, next: Next) -> Response {
+    if l.kind != Kind::Board {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    req.extensions_mut().insert(Guest(l.id));
+    next.run(req).await
+}
+fn outside() -> Fail {
+    Fail { status: 403, ..Fail::new("The person who shared these slides hasn't let you in.") }
+}
+/// Hanya untuk yang sudah disetujui.
+async fn editing(Extension(Came(l, who)): Extension<Came>, mut req: Request, next: Next) -> Response {
+    if l.kind != Kind::Deck {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(v) = who.filter(|v| v.state == guests::State::In) else { return outside().into_response() };
+    req.extensions_mut().insert(v);
+    next.run(req).await
 }
 /// Halamannya sama dengan halaman Tilik sendiri, dan tidak berisi data.
 async fn page(headers: axum::http::HeaderMap, req: Request) -> Response {
@@ -311,7 +394,7 @@ struct Shown {
     rev: String,
 }
 /// Yang dibutuhkan halamannya dari sebuah pertanyaan: hitungannya apa saja.
-fn gist(ask: &Ask) -> Value {
+pub fn gist(ask: &Ask) -> Value {
     match ask {
         Ask::Query(q) => json!({ "query": { "aggs": q.aggs.iter().map(|a| json!({ "fn": a.func })).collect::<Vec<_>>() } }),
         Ask::Native(_) => json!({ "native": {} }),
@@ -387,16 +470,25 @@ impl Shown {
 fn vague(e: Fail) -> Fail {
     match e.status {
         422 => Fail { detail: None, ..e },
-        _ => Fail::new("Try again later, or tell the person who shared this dashboard."),
+        _ => Fail::new("Try again later, or tell the person who shared this link."),
     }
 }
 
-async fn boot(State(a): Ax, Extension(g): Extension<Guest>) -> Result<Json<Value>, Fail> {
+async fn boot(State(a): Ax, Extension(Came(l, who)): Extension<Came>) -> Json<Value> {
     let s = |k: &str, d: &str| a.store.setting(k).unwrap_or_else(|| d.to_string());
-    Ok(Json(json!({
-        "name": a.store.board(g.0)?.name, "version": env!("CARGO_PKG_VERSION"), "timezone": a.tz().name(), "now": a.now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+    let mut v = json!({
+        "name": l.name, "version": env!("CARGO_PKG_VERSION"), "timezone": a.tz().name(), "now": a.now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "settings": { "theme": "system", "week_start": s("week_start", "monday"), "currency": s("currency", "Rp"), "number_style": s("number_style", "en") },
-    })))
+    });
+    if l.kind == Kind::Deck {
+        v["joined"] = json!(match who.map(|v| v.state) {
+            None => "no",
+            Some(guests::State::Asking) => "asking",
+            Some(guests::State::In) => "in",
+            Some(guests::State::Out) => "refused",
+        });
+    }
+    Json(v)
 }
 async fn board(State(a): Ax, Extension(g): Extension<Guest>) -> Result<Json<Value>, Fail> {
     Ok(Json(shown(&a, g.0).map_err(vague)?.view))
@@ -414,6 +506,10 @@ async fn card(State(a): Ax, Extension(g): Extension<Guest>, Json(x): Json<CardIn
     b.check(&x.rev)?;
     let (c, opts) = b.cards.get(&x.tile).filter(|(c, _)| c.trashed_at.is_none()).ok_or_else(|| Fail::not_found("The card"))?;
     let (body, _) = bind::asked(&json!(c.ask), &c.viz, &opts["maps"], &b.params, &b.pure(&x.picked));
+    answer(&a, c, &body).await
+}
+/// Jalankan permintaan yang sudah disusun di sini, dan jawab dengan yang boleh dilihat tamu.
+async fn answer(a: &App, c: &Card, body: &Value) -> Result<Response, Fail> {
     let extra: Extra = serde_json::from_value(body.clone()).map_err(|_| Fail::new("This filter can't be used."))?;
     let goal: Option<Goal> = serde_json::from_value(body["goal"].clone()).unwrap_or_default();
     let run = async {
@@ -481,6 +577,61 @@ async fn choices(State(a): Ax, Extension(g): Extension<Guest>, Json(x): Json<Cho
     Ok(api::json_text(a.share.once(key, run).await?))
 }
 
+// Presentasi
+
+#[derive(Deserialize)]
+struct JoinIn {
+    name: String,
+}
+/// Minta ikut menyunting. Kuncinya baru berlaku setelah pemiliknya setuju.
+async fn join(State(a): Ax, Extension(Came(l, _)): Extension<Came>, Json(x): Json<JoinIn>) -> Result<Json<Value>, Fail> {
+    if l.kind != Kind::Deck {
+        return Err(Fail::not_found("The presentation"));
+    }
+    Ok(Json(json!({ "key": a.guest_ask(l.id, &x.name)? })))
+}
+async fn deck(State(a): Ax, Extension(v): Extension<Visitor>) -> Result<Json<Value>, Fail> {
+    Ok(Json(a.deck_for_guest(v.deck, &v)?))
+}
+async fn deck_edit(State(a): Ax, Extension(v): Extension<Visitor>, Json(w): Json<Word>) -> Result<Json<Value>, Fail> {
+    Ok(Json(a.deck_say(v.deck, w, Some(&v)).await?))
+}
+async fn deck_card(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Json<Value>, Fail> {
+    Ok(Json(guests::card_view(&a.deck_card(v.deck, id)?)))
+}
+#[derive(Deserialize)]
+struct DeckRunIn {
+    card: i64,
+    #[serde(default)]
+    picked: Picked,
+}
+/// Hasil satu kartu dengan filter sebuah slide. Filternya harus benar-benar dipakai di presentasi ini.
+async fn deck_run(State(a): Ax, Extension(v): Extension<Visitor>, Json(x): Json<DeckRunIn>) -> Result<Response, Fail> {
+    let c = a.deck_card(v.deck, x.card)?;
+    let d = a.store.deck(v.deck)?.body;
+    // Yang baru disalin tamu ke slide lain belum tentu sudah sampai ke sini, jadi cukup filternya dipakai di salah satu slide.
+    let used = |s: &Value| serde_json::from_value::<Picked>(s["picked"].clone()).unwrap_or_default() == x.picked;
+    if c.trashed_at.is_some() || !x.picked.is_empty() && !d["slides"].as_array().is_some_and(|l| l.iter().any(used)) {
+        return Err(Fail::not_found("The card"));
+    }
+    let params = d["params"].as_array().cloned().unwrap_or_default();
+    // Jenis grafiknya bisa diganti di slide, jadi target dari peek lain dibaca apa pun jenis asalnya.
+    let mut viz = c.viz.clone();
+    if let Some(m) = viz.as_object_mut() {
+        m.shift_remove("type");
+    }
+    let (body, _) = bind::asked(&json!(c.ask), &viz, &d["maps"][x.card.to_string()], &params, &x.picked);
+    answer(&a, &c, &body).await
+}
+async fn picture(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Response, Fail> {
+    a.deck_uses(v.deck, "pic", id)?;
+    api::picture_of(&a, id)
+}
+async fn font(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Response, Fail> {
+    a.deck_uses(v.deck, "face", id)?;
+    api::font_of(&a, id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,9 +689,9 @@ mod tests {
         app.store.save_board(&Board { tiles, ..serde_json::from_value(json!({ "name": "Sales", "params": params })).unwrap() }).unwrap()
     }
     async fn link(app: &Arc<App>, board: i64) -> (u16, String) {
-        app.share_on(board).await.unwrap();
+        app.share_on(Kind::Board, board).await.unwrap();
         let port = app.share.door.lock().await.as_ref().unwrap().0;
-        (port, app.links().unwrap().into_iter().find(|l| l.board == board).unwrap().token)
+        (port, app.links().unwrap().into_iter().find(|l| l.id == board).unwrap().token)
     }
 
     #[tokio::test]
@@ -622,10 +773,10 @@ mod tests {
         assert_eq!((code(&one).await, code(&two).await), (200, 200));
         // Dibagikan lagi: tautannya tetap sama.
         assert_eq!(link(&app, a).await.1, one);
-        app.share_off(a).await.unwrap();
+        app.share_off(Kind::Board, a).await.unwrap();
         assert_eq!((code(&one).await, code(&two).await), (401, 200));
         assert_ne!(link(&app, a).await.1, one);
-        app.share_off(a).await.unwrap();
+        app.share_off(Kind::Board, a).await.unwrap();
 
         // Di tempat sampah tautannya tidak berlaku, dan pintunya tertutup karena tidak ada lagi yang dibagikan.
         app.store.trash("board", b, true).unwrap();
@@ -642,7 +793,7 @@ mod tests {
         app.share_check().await;
         // Portnya diingat, jadi tautan yang sudah dikirim berlaku lagi.
         assert_eq!(code(&two).await, 200);
-        app.share_off(b).await.unwrap();
+        app.share_off(Kind::Board, b).await.unwrap();
         let (again, two) = link(&app, b).await;
         assert_eq!((again, code(&two).await), (port, 200));
         let folder = app.store.save_folder(0, "Old", None).unwrap();
@@ -655,6 +806,73 @@ mod tests {
         app.store.purge("board", b).unwrap();
         assert_eq!(make(&app, json!([]), vec![]), b);
         assert!(app.links().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+
+    #[tokio::test]
+    async fn people_edit_slides_only_after_the_owner_lets_them_in() {
+        let (app, db, f) = shop("deck").await;
+        let rows = |sql: &str| json!({ "native": { "db": db, "sql": sql, "vars": { "place": { "type": "field", "field": f("city.city") } } } });
+        let sale = save(&app, "Sale", rows("SELECT city, amount FROM sale JOIN city ON city.id = city_id WHERE {{place}}"), json!({ "type": "table" }));
+        let other = save(&app, "Other", rows("SELECT buyer FROM sale"), json!({}));
+        let solo = json!({ "city": { "op": "=", "args": ["Solo"] } });
+        let body = json!({
+            "maps": { sale.to_string(): { "city": { "var": "place" } } }, "params": [{ "id": "city", "name": "City", "type": "text", "field": f("city.city") }],
+            "slides": [{ "id": "e1", "kind": "Empty", "back": "bg", "picked": solo, "els": [{ "id": "e2", "t": "chart", "x": 1.0, "y": 1.0, "w": 90.0, "h": 90.0, "card": sale }, { "id": "e3", "t": "text", "x": 1.0, "y": 1.0, "w": 90.0, "h": 90.0, "runs": ["Hi"] }] }],
+        });
+        let id = app.store.add_deck(&serde_json::from_value(json!({ "name": "Rapat", "body": body })).unwrap()).unwrap();
+        app.share_on(Kind::Deck, id).await.unwrap();
+        let (port, token) = (app.share.door.lock().await.as_ref().unwrap().0, app.links().unwrap()[0].token.clone());
+        let read = async |line: &str, key: &str| ask(port, line, key, Value::Null).await;
+
+        // Tautannya sendiri baru cukup untuk minta masuk.
+        assert_eq!((&read("GET /api/boot", &token).await.1["joined"], read("GET /api/deck", &token).await.0), (&json!("no"), 403));
+        assert_eq!(ask(port, "POST /api/join", &token, json!({ "name": "  " })).await.0, 400);
+        let key = async |name: &str| format!("{token}.{}", ask(port, "POST /api/join", &token, json!({ "name": name })).await.1["key"].as_str().unwrap());
+        let (rina, budi) = (key(" Rina  A ").await, key("Budi").await);
+        assert_eq!((&read("GET /api/boot", &rina).await.1["joined"], read("GET /api/deck", &rina).await.0), (&json!("asking"), 403));
+        let all = app.guests();
+        assert_eq!((&all[0]["name"], &all[0]["asking"], all.len()), (&json!("Rina A"), &json!(true), 2));
+        app.guest_let(all[0]["id"].as_u64().unwrap(), true).unwrap();
+        assert_eq!((read("GET /api/deck", &rina).await.0, read("GET /api/deck", &budi).await.0), (200, 403));
+
+        // Isinya, tanpa asal datanya.
+        let d = read("GET /api/deck", &rina).await.1;
+        for secret in ["SELECT", "maps", "params", "buyer", "\"db\"", "folder_id"] {
+            assert!(!d.to_string().contains(secret), "{secret} in {d}");
+        }
+        assert_eq!((read(&format!("GET /api/cards/{sale}"), &rina).await.0, read(&format!("GET /api/cards/{other}"), &rina).await.0, read("GET /api/pictures/1", &rina).await.0), (200, 404, 404));
+        let run = async |body: Value| ask(port, "POST /api/deck/run", &rina, body).await;
+        assert_eq!(run(json!({ "card": sale, "picked": solo })).await.1["rows"], json!([["Solo", 5]]));
+        assert_eq!((run(json!({ "card": other })).await.0, run(json!({ "card": sale, "picked": { "city": { "op": "=", "args": ["Bandung"] } } })).await.0), (404, 404));
+        assert_eq!((read("GET /api/board", &rina).await.0, ask(port, "POST /api/card", &rina, json!({ "tile": 1 })).await.0, read("GET /api/library", &rina).await.0), (404, 404, 404));
+
+        // Suntingannya berlaku, dan yang bukan haknya dilewati.
+        let say = async |key: &str, page: &str, n: u64, ops: Value| ask(port, "POST /api/deck", key, json!({ "run": d["run"], "page": page, "since": d["rev"], "n": n, "ops": ops })).await;
+        let page = d["page"].as_str().unwrap();
+        let set = |id: &str, to: Value| json!({ "do": "set", "on": "e1", "id": id, "to": to });
+        assert_eq!(say(&rina, page, 1, json!([set("e3", json!({ "runs": ["Halo"] })), set("e2", json!({ "card": other })), { "do": "set", "to": { "name": "X", "maps": {} } }])).await.0, 200);
+        let now = app.store.deck(id).unwrap();
+        assert_eq!((&now.body["slides"][0]["els"][1]["runs"], &now.body["slides"][0]["els"][0]["card"], now.name.as_str()), (&json!(["Halo"]), &json!(sale), "Rapat"));
+        assert_eq!((say(&rina, "abcdefgh", 2, json!([])).await.0, say(&budi, page, 2, json!([])).await.0), (403, 403));
+        assert_eq!(say(&rina, page, 3, json!([set("e3", json!({ "x": "far" }))])).await.0, 400);
+
+        // Dikeluarkan selagi menunggu kabar: jawabannya langsung datang. Setelah tautannya mati, kuncinya tidak berlaku lagi.
+        let wait = async |key: &str| ask(port, "POST /api/deck", key, json!({ "run": d["run"], "page": page, "since": 1, "crowd": 99, "wait": true })).await.0;
+        let put = |on: bool| app.guest_let(all[0]["id"].as_u64().unwrap(), on).unwrap();
+        wait(&rina).await;
+        let crowd = say(&rina, page, 4, json!([])).await.1["crowd"].clone();
+        let (code, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), ask(port, "POST /api/deck", &rina, json!({ "run": d["run"], "page": page, "since": 1, "crowd": crowd, "wait": true }))), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            put(false);
+        });
+        assert_eq!((code.unwrap().0, &read("GET /api/boot", &rina).await.1["joined"]), (403, &json!("refused")));
+        put(true);
+        app.share_off(Kind::Deck, id).await.unwrap();
+        assert!(app.guests().is_empty());
+        app.share_on(Kind::Deck, id).await.unwrap();
+        let (port, token) = (app.share.door.lock().await.as_ref().unwrap().0, app.links().unwrap()[0].token.clone());
+        assert_eq!(ask(port, "GET /api/deck", &format!("{token}.{}", rina.split_once('.').unwrap().1), Value::Null).await.0, 403);
         let _ = std::fs::remove_dir_all(&app.dir);
     }
 

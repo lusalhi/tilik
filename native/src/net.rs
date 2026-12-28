@@ -23,6 +23,9 @@ pub fn key() -> String {
     KEY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Hanya halaman di browser yang bisa menjadi tamu.
+pub fn admit(_: &str) {}
+
 /// Sambungan sebuah kueri yang boleh dihentikan. Mesin membatalkan kuerinya begitu sambungannya putus.
 #[derive(Clone, Default)]
 pub struct Wire(Arc<Mutex<Option<TcpStream>>>);

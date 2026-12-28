@@ -52,6 +52,10 @@ pub fn asked(t: &Tile, params: &[Value], picked: &Picked) -> (Value, Vec<String>
     (json!({ "tile": t.id, "picked": own }), missed)
 }
 pub async fn run(body: Value) -> Result<Res, Fail> {
+    // Kartu di sebuah presentasi. Susunannya boleh berubah selama dibuka.
+    if body["card"].is_i64() {
+        return post("/api/deck/run", body).await;
+    }
     call("/api/card", body).await
 }
 /// Filter yang menyempitkan pilihan filter lain. Tabel tempat keduanya bertemu dicari oleh mesinnya.

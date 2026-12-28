@@ -6,6 +6,7 @@ use crate::data::{Card, Fail, get, post};
 use crate::deck::{Dress, El, Sign, Slide, T, Template, W, H};
 use crate::easel::easel;
 use crate::format::{ago, count};
+use crate::frame::guest;
 use crate::live::{Line, Person, Save};
 use crate::look::*;
 use crate::over::{Row, groups, item, risky};
@@ -34,6 +35,9 @@ const EDGES: f64 = 50.0;
 /// Isi halaman yang dibaca dari mesin: berkasnya, kartunya, dan semua template buatan sendiri.
 type Read = (File, Vec<Card>, Vec<Template>, Value);
 pub async fn own_templates() -> Vec<Template> {
+    if guest() {
+        return Vec::new();
+    }
     // Satu template yang tidak terbaca tidak boleh menghilangkan yang lain.
     let all: Vec<Value> = get("/api/templates").await.unwrap_or_default();
     all.into_iter().filter_map(|t| serde_json::from_value(t).ok()).collect()
@@ -58,7 +62,7 @@ fn load(sh: Shell, what: (&'static str, &'static str), read: impl Fn() -> std::p
 }
 pub fn slides(sh: Shell, id: i64) -> View {
     load(sh, ("layers", "Slides not found"), move || Box::pin(async move {
-        let v: Value = get(format!("/api/decks/{id}")).await?;
+        let v: Value = get(if guest() { "/api/deck".to_string() } else { format!("/api/decks/{id}") }).await?;
         let cards = serde_json::from_value(v["cards"].clone()).unwrap_or_default();
         Ok((File::read(&v), cards, own_templates().await, v))
     }), Some(id), false)
@@ -226,7 +230,10 @@ fn head(s: Show) -> View {
     let sh = s.sh;
     let name = move || s.now.with(|f| f.name.clone());
     let side = move || row().flex_grow(1.0).flex_shrink(1.0).basis(p(0.0)).min_w(p(0.0)).gap(p(4.0));
-    let title = side().gap(p(8.0)).child(rename(name, "Untitled", (700, 17.0, 24.0), move |t| s.edit_file("", |f| f.name = t)).ml(p(-9.0)))
+    // Yang tidak bisa dipakai tamu: datanya, gambarnya, templatenya, dan berkasnya.
+    let own = !guest();
+    let title = side().gap(p(8.0)).child(if own { rename(name, "Untitled", (700, 17.0, 24.0), move |t| s.edit_file("", |f| f.name = t)).ml(p(-9.0)).into_element() } else { say(move || SharedString::from(name()), 700, 17.0, 24.0).truncate().flex_shrink(1.0).role(AccessibilityRole::Header).into_element() })
+        .when(!s.tpl, |v| v.child(crate::share::badge(sh, "deck", s.id)))
         .when(s.tpl, |v| v.child(row().h(p(22.0)).px(p(8.0)).rounded(p(6.0)).flex_none().bg(NOTE_WASH).child(say("Template", 650, 12.0, 18.0).text_color(LINK))));
     let undo = view().child(dynamic(move || {
         let on = s.can_undo();
@@ -235,16 +242,17 @@ fn head(s: Show) -> View {
     let tools = row().flex_none().gap(p(2.0))
         .when(s.tpl, |v| v.child(act("Empty spot", "panel", move |me| crate::maker::spots_menu(s, &me))))
         .child(act("Text", "text", move |_| picks::add_text(s)))
-        .when(!s.tpl, |v| v.child(act("Data", "bar", move |me| picks::data(s, &me))))
+        .when(!s.tpl && own, |v| v.child(act("Data", "bar", move |me| picks::data(s, &me))))
         .child(act("Shape", "group", move |me| picks::shapes(s, &me)))
-        .child(act("Picture", "image", move |me| picks::pictures(s, &me)))
-        .when(!s.tpl, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
+        .when(own, |v| v.child(act("Picture", "image", move |me| picks::pictures(s, &me))))
+        .when(!s.tpl && own, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
     let end = side().justify_end().child(crowd(s)).child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
         (true, _) => vec![
             button(Kind::Soft, "play", "Try it").mx(p(4.0)).on_press(move || crate::maker::try_it(s)),
             wait(button(Kind::Main, "save", "Save template"), move || !s.busy.get()).on_press(move || crate::maker::save(s)),
         ],
         (_, true) => vec![wait(button(Kind::Main, "save", "Restore"), move || !s.busy.get()).on_press(move || s.save())],
+        _ if !own => vec![kept(s)],
         _ => vec![
             tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, more(s))),
             if s.id.is_none() { wait(button(Kind::Soft, "save", "Save"), move || !s.busy.get()).mx(p(4.0)).on_press(move || s.save()) } else { kept(s) },
@@ -260,7 +268,7 @@ pub fn hue_of(p: &Person) -> AdaptiveColor {
 }
 /// Tanda bulat satu orang, dengan huruf pertama namanya.
 fn face(who: &Person, size: f64) -> View {
-    let first = who.name().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    let first = who.name().trim_start_matches("The ").chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     row().w(p(size)).h(p(size)).flex_none().justify_center().rounded(p(size / 2.0)).bg(hue_of(who)).child(say(first, 700, size * 0.5, size * 0.75).text_color(rgb(0xffffff)))
 }
 /// Semua orang lain yang membukanya. Menekannya membuka slide yang sedang dilihat orang itu.
@@ -298,6 +306,7 @@ fn more(s: Show) -> Vec<Row> {
     let out = vec![item("layers", "Save as template", move || crate::maker::from_deck(s))];
     let Some(id) = s.id else { return out };
     let own = vec![
+        item("link", "Edit together", move || sh.share("deck", id)).note(if sh.shares.with_untracked(|x| x.has("deck", id)) { "On" } else { "" }),
         item("pencil", "Name and description", move || {
             let f = s.now.get_untracked();
             let folder = s.item().map_or(f.folder, |x| x.folder_id);
