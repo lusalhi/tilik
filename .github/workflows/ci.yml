@@ -120,6 +120,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 tools/test/move.py target/debug/tilik
 
+      - name: Update a copy many times without keeping its memory
+        if: runner.os == 'Linux'
+        run: python3 tools/test/memory.py target/debug/tilik
+
       - name: Open in the browser when the window can't be opened
         if: runner.os == 'Linux'
         run: python3 tools/test/without_gtk.py target/debug/tilik
@@ -219,6 +223,10 @@ jobs:
 
       - name: Open Tilik's window
         run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --foto jendela.png
+
+      - name: Update a copy many times without keeping its memory
+        if: ${{ !cancelled() }}
+        run: python3 tools/test/memory.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
 
       - name: Update it to a newer version, and back when it is broken
         if: ${{ !cancelled() }}

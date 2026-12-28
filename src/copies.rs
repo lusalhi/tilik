@@ -401,6 +401,7 @@ impl App {
             {
                 let _ = app.store.copy_failed(id, e);
             }
+            tokio::task::spawn_blocking(crate::desk::release_memory);
             out
         });
         work.await.map_err(|e| Fail::with("Copying stopped unexpectedly.", e))?
@@ -548,7 +549,12 @@ async fn fetch(engine: Arc<Engine>, job: Job, part: Part, known: Known) -> Res<S
     let gone = |e| Fail::with("Copying stopped unexpectedly.", e);
     let (mut rx, query) = stream(engine, job);
     let (send, get) = mpsc::channel::<Msg>(4);
-    let write = tokio::task::spawn_blocking(move || stage(part, known, get));
+    let write = tokio::task::spawn_blocking(move || {
+        let made = stage(part, known, get);
+        // Kalau salinannya dihentikan, tidak ada lagi yang menunggu pekerjaan ini, jadi memorinya dilepas di sini.
+        crate::desk::release_memory();
+        made
+    });
     while let Some(m) = rx.recv().await {
         if send.send(m).await.is_err() {
             break;
