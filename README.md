@@ -9,6 +9,8 @@
 
 **Local data analytics, built in Rust.**
 
+*Tilik* is Indonesian for taking a close look.
+
 Connect a database or drop in a spreadsheet, take a peek without writing SQL, and put what you find on a dashboard. Tilik is open source and runs on your own computer.
 
 [![License: MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-4355c9)](#license)
@@ -33,8 +35,6 @@ Most analytics tools are servers: someone has to host them, create accounts and 
 - **Show it** on a dashboard, on a map, or on slides that follow your data.
 - **Share it** as a link on your own network, or as PowerPoint, PDF, Excel or CSV.
 - **Keep it yours:** everything stays on your computer, and your databases are only ever read.
-
-*Tilik* is Indonesian for taking a close look.
 
 > [!NOTE]
 > Tilik is at version 0.9 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package opens in automated tests on Apple silicon, but nobody has tried it by hand yet, and Macs with an Intel processor are untested. Reports from Mac users are very welcome.
