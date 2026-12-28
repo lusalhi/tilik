@@ -253,7 +253,7 @@ pub fn connect(sh: Shell, old: Option<Source>) {
                 out.push(hinted(field("CA certificate file", one(ca, "/path/to/ca.pem", false)), "Leave empty if the server has a publicly trusted certificate."));
             }
             if split(&k) {
-                out.push(hinted(field("Schemas", schemas(only, parts, part_q, busy, look)), if first { "Leave out the schemas you don't need, so the list of tables stays short." } else { "Peeks and dashboards that use tables from other schemas don't work until you add the schema back." }));
+                out.push(hinted(field("Schemas", schemas(only, parts, part_q, busy, look)), if first { "Leave out the schemas you don't need, so the list of tables stays short." } else { "If you leave out a schema, peeks that use its tables stop working until you add it back." }));
             }
             out.push(note("lock", "The password stays on this computer. It's safest to use a database account that can only read.", false));
             out
