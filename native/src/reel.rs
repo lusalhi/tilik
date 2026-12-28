@@ -6,7 +6,7 @@ use crate::data::{Card, Fail, get, post};
 use crate::deck::{Dress, El, Sign, Slide, T, Template, W, H};
 use crate::easel::easel;
 use crate::format::{ago, count};
-use crate::live::{Line, Save};
+use crate::live::{Line, Person, Save};
 use crate::look::*;
 use crate::over::{Row, groups, item, risky};
 use crate::pane::pane;
@@ -239,7 +239,7 @@ fn head(s: Show) -> View {
         .child(act("Shape", "group", move |me| picks::shapes(s, &me)))
         .child(act("Picture", "image", move |me| picks::pictures(s, &me)))
         .when(!s.tpl, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
-    let end = side().justify_end().child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
+    let end = side().justify_end().child(crowd(s)).child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
         (true, _) => vec![
             button(Kind::Soft, "play", "Try it").mx(p(4.0)).on_press(move || crate::maker::try_it(s)),
             wait(button(Kind::Main, "save", "Save template"), move || !s.busy.get()).on_press(move || crate::maker::save(s)),
@@ -252,6 +252,35 @@ fn head(s: Show) -> View {
         ],
     }));
     row().h(p(54.0)).flex_none().pl(p(18.0)).pr(p(16.0)).gap(p(4.0)).border_b(p(1.0)).border_b_color(LINE).child(title).child(tools).child(end)
+}
+/// Warna orang lain yang membuka presentasi yang sama.
+const HUES: [AdaptiveColor; 6] = [AdaptiveColor::rgb(0xc2410c, 0xc2410c), AdaptiveColor::rgb(0x0f766e, 0x0f766e), AdaptiveColor::rgb(0xa21caf, 0xa21caf), AdaptiveColor::rgb(0x1d6fb8, 0x1d6fb8), AdaptiveColor::rgb(0x4d7c0f, 0x4d7c0f), AdaptiveColor::rgb(0xbe123c, 0xbe123c)];
+pub fn hue_of(p: &Person) -> AdaptiveColor {
+    HUES[p.hue % HUES.len()]
+}
+/// Tanda bulat satu orang, dengan huruf pertama namanya.
+fn face(who: &Person, size: f64) -> View {
+    let first = who.name().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    row().w(p(size)).h(p(size)).flex_none().justify_center().rounded(p(size / 2.0)).bg(hue_of(who)).child(say(first, 700, size * 0.5, size * 0.75).text_color(rgb(0xffffff)))
+}
+/// Semua orang lain yang membukanya. Menekannya membuka slide yang sedang dilihat orang itu.
+fn crowd(s: Show) -> View {
+    const MOST: usize = 4;
+    view().child(dynamic(move || {
+        let all = s.people.get();
+        let more = all.len().saturating_sub(MOST);
+        row().gap(p(4.0)).children(all.iter().take(MOST).map(|who| {
+            let at = who.here.at.clone();
+            let i = s.now.with(|f| f.deck.slides.iter().position(|x| x.id == at));
+            let name = match i {
+                Some(i) => format!("{}, on slide {}", who.name(), i + 1),
+                None => who.name().to_string(),
+            };
+            face(who, 26.0).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).tooltip(hint(&name)).on_press(move || if i.is_some() {
+                s.go(&at);
+            })
+        })).when(more > 0, |v| v.child(say(format!("+{more}"), 600, 12.5, 18.75).text_color(INK2)))
+    }))
 }
 /// Apakah semua perubahannya sudah tersimpan.
 fn kept(s: Show) -> View {
@@ -336,7 +365,7 @@ fn rail(s: Show, small: f64) -> View {
     let one = move |id: String, n: ReadSignal<usize>| {
         let mine = id.clone();
         let slide = computed(move || s.now.with(|f| f.deck.slides.iter().find(|x| x.id == mine).cloned().map(Rc::new)));
-        let (a, b, c, d, e) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let (a, b, c, d, e, f) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let on = computed(move || s.at.with(|x| *x == a));
         let line = move |at: usize| when(move || carry.with(|c| c.as_ref().is_some_and(|c| c.1 == at + n.get())), move || view().absolute().left(p(22.0)).right(p(0.0)).top(p(if at == 0 { -6.5 } else { step - 6.5 })).h(p(3.0)).rounded(p(2.0)).bg(NILA));
         let moved = Rc::new(std::cell::Cell::new(false));
@@ -371,7 +400,7 @@ fn rail(s: Show, small: f64) -> View {
             .on_responder_terminate(move |_: &ResponderEvent| carry.set(None))
             .on_context_menu(move |ev: &ContextMenuEvent| s.sh.pop(ev.page_position.x.0 as f64, ev.page_position.y.0 as f64, false, slide_menu(s, e.clone())))
             .child(line(0)).child(line(1))
-            .child(say(move || SharedString::from((n.get() + 1).to_string()), 600, 12.0, 16.0).w(p(14.0)).text_right().text_color(INK2))
+            .child(view().w(p(14.0)).items_end().gap(p(3.0)).child(say(move || SharedString::from((n.get() + 1).to_string()), 600, 12.0, 16.0).text_right().text_color(INK2)).child(there(s, f.clone())))
             .child(view().gap(p(4.0))
                 .child(view().rounded(p(6.0)).overflow_hidden().child(small_slide(s, slide, small))
                     .child(view().absolute().inset(p(0.0)).rounded(p(6.0)).border(move || p(if on.get() { 2.5 } else { 1.0 })).border_color(move || if on.get() { NILA } else { LINE_BOX }).pointer_events(PointerEvents::None)))
@@ -399,6 +428,13 @@ fn drop_open(s: Show) {
             s.undo();
         }))));
     }
+}
+/// Siapa saja yang sedang membuka slide ini.
+fn there(s: Show, id: String) -> View {
+    view().gap(p(2.0)).child(dynamic(move || s.people.with(|l| l.iter().filter(|who| who.here.at == id).take(4).map(|who| {
+        let c = hue_of(who);
+        view().w(p(10.0)).h(p(10.0)).rounded(p(5.0)).bg(c).label(format!("{} is on this slide", who.name()))
+    }).collect::<Vec<_>>())))
 }
 fn slide_menu(s: Show, id: String) -> Vec<Row> {
     let (a, b, c, d) = (id.clone(), id.clone(), id.clone(), id);

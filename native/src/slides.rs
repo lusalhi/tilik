@@ -5,9 +5,9 @@ use crate::ask::{book_of, db_of};
 use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
 use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Par, Rect, Run, Slide, T, Template, Told, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, tint, told, trim};
 use crate::facts::tell;
-use crate::live::{Line, Save};
+use crate::live::{Line, Person, Save};
 use crate::model::{Chart, chart};
-use crate::ops::Step;
+use crate::past::Step;
 use crate::quill::{Mood, Quill, Wear};
 use crate::saves::{Meta, save_form, work};
 use crate::sketch::Sketch;
@@ -86,6 +86,8 @@ pub struct Show {
     pub next: Signal<Vec<Step>>,
     pub line: Signal<Rc<RefCell<Line>>>,
     pub saving: Signal<Save>,
+    /// Halaman lain yang membuka presentasi ini.
+    pub people: Signal<Rc<Vec<Person>>>,
     /// Slide yang terbuka, dan elemen yang dipilih.
     pub at: Signal<String>,
     pub sel: Signal<Rc<Vec<String>>>,
@@ -205,7 +207,7 @@ impl Show {
             sh, id, tpl, saved, now, at, own, old,
             past: signal_with(Vec::new(), SignalEquals::Never),
             next: signal_with(Vec::new(), SignalEquals::Never),
-            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done),
+            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()),
             sel: signal(Rc::default()),
             typing: signal(None), typed: signal(Rc::default()), mood: signal(Mood::default()), caret: signal(None),
             guides: signal(Rc::default()), area: signal((0.0, 0.0)), zoom: signal(0.0),
@@ -300,6 +302,10 @@ impl Show {
             self.at.set(to.deck.slides.get(i.min(to.deck.slides.len().saturating_sub(1))).map(|s| s.id.clone()).unwrap_or_default());
         }
         self.now.set(to);
+        // Tulisan yang sedang diketik bisa ikut terhapus bersama slidenya.
+        if self.typing.with_untracked(|t| t.as_ref().is_some_and(|t| self.find(&t.id).is_none())) {
+            self.typing.set(None);
+        }
         self.sel.update(|l| {
             let left: Vec<String> = l.iter().filter(|id| self.find(id).is_some()).cloned().collect();
             if left.len() != l.len() {
@@ -357,9 +363,11 @@ impl Show {
     pub fn change(&self, tag: &str, ids: &[String], f: impl Fn(&mut El)) {
         let at = self.at.get_untracked();
         let (dress, live) = (self.dress.get_untracked(), self.here.get_untracked().picked.clone());
+        // Yang sedang diketik orang lain dibiarkan.
+        let ids: Vec<&String> = ids.iter().filter(|id| self.held(id).is_none()).collect();
         self.edit(tag, |d| {
             let own = d.slides.iter_mut().filter(|s| s.id == at).flat_map(|s| &mut s.els);
-            for e in own.chain(&mut d.every).filter(|e| ids.contains(&e.id)) {
+            for e in own.chain(&mut d.every).filter(|e| ids.contains(&&e.id)) {
                 let was = e.kit.then(|| e.clone());
                 f(e);
                 if was.is_some_and(|w| w != *e) {
@@ -418,6 +426,9 @@ impl Show {
         let (ids, at) = (self.sel.get_untracked(), self.at.get_untracked());
         if ids.is_empty() {
             return;
+        }
+        if let Some(p) = ids.iter().find_map(|id| self.held(id)) {
+            return self.say_held(&p);
         }
         self.typing.set(None);
         self.edit("", |d| {
@@ -556,6 +567,9 @@ impl Show {
             return;
         }
         self.finish();
+        if let Some(p) = self.held(id) {
+            return self.say_held(&p);
+        }
         let picked = self.here.get_untracked().picked.clone();
         let said = if e.ph { Told::default() } else { untracked(|| told(&e.runs, |l| self.tell(l, &picked))) };
         let at = self.caret.get_untracked().filter(|c| c.0 == id).map_or(usize::MAX, |c| c.1 as usize);
@@ -706,6 +720,9 @@ impl Show {
     pub fn turn_into(&self, k: &Kind) {
         self.finish();
         let at = self.at.get_untracked();
+        if let Some(p) = self.busy_on(&at) {
+            return self.say_held(&p);
+        }
         self.edit("", |d| if let Some(i) = d.slides.iter().position(|s| s.id == at) {
             let was = d.slides[i].clone();
             d.slides[i] = d.change(&was, k);
@@ -722,6 +739,9 @@ impl Show {
         self.finish();
         let all: Vec<String> = self.now.with_untracked(|f| f.deck.slides.iter().map(|s| s.id.clone()).collect());
         let Some(i) = all.iter().position(|s| s == id).filter(|_| all.len() > 1) else { return };
+        if let Some(p) = self.busy_on(id) {
+            return self.say_held(&p);
+        }
         batch(|| {
             if self.at.with_untracked(|at| at == id) {
                 // Slide yang hilang digantikan tetangganya.

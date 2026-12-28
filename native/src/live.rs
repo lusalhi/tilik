@@ -1,10 +1,13 @@
 //! Sambungan halaman slide dengan mesinnya. Setiap perubahan dikirim sebagai suntingan kecil begitu dibuat, jadi tidak ada tombol simpan.
-use crate::data::{Fail, post};
+//! Sebaliknya, perubahan dari halaman lain datang ke sini lewat pertanyaan yang baru dijawab mesinnya setelah ada kabar.
+use crate::data::{Fail, Wire, post, post_on};
 use crate::deck::{Deck, Run, Slide, Worn};
-use crate::ops::{Doc, Op, Step, Theirs, apply, between};
+use crate::ops::{Doc, Op, apply};
+use crate::past::{Step, Theirs, between};
 use crate::saves::work;
 use crate::slides::{File, Show};
 use nsh_core::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,6 +46,30 @@ fn pair(a: &File, b: &File) -> (Doc, Doc) {
     (thin(a, b), thin(b, a))
 }
 
+/// Satu halaman lain yang membuka presentasi ini.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Person {
+    page: String,
+    /// Nomor warnanya.
+    pub hue: usize,
+    pub here: Here,
+}
+/// Slide yang terbuka, elemen yang dipilih, dan tulisan yang sedang diketik.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Here {
+    pub at: String,
+    pub sel: Vec<String>,
+    pub typing: Option<String>,
+}
+impl Person {
+    /// Sebutannya di dalam kalimat, dan di awal kalimat.
+    pub fn name(&self) -> &str {
+        "Another window"
+    }
+}
+
 /// Yang diketahui halaman ini tentang isi di mesin.
 #[derive(Default)]
 pub struct Line {
@@ -60,6 +87,9 @@ pub struct Line {
     turn: u64,
     last: f64,
     queued: bool,
+    /// Kabar terakhir tentang orang-orangnya, dan yang terakhir diberitahukan halaman ini.
+    crowd: u64,
+    told: Option<Here>,
 }
 impl Line {
     /// Dari jawaban mesin saat presentasinya dibuka.
@@ -126,8 +156,12 @@ impl Show {
         effect(move || {
             me.now.with(|_| ());
             me.old.with(|_| ());
+            me.at.with(|_| ());
+            me.sel.with(|_| ());
+            me.typing.with(|_| ());
             untracked(|| me.soon());
         });
+        self.listen();
         // Tulisan yang sedang diketik ikut tersimpan, tanpa menunggu selesai.
         let due = Rc::new(std::cell::Cell::new(false));
         effect(move || {
@@ -141,29 +175,67 @@ impl Show {
                 me.draft();
             }));
         });
-        let line = self.line.get_untracked();
-        cleanup(move || {
-            me.finish();
-            if me.old.with_untracked(Option::is_some) {
-                return;
+        // Dipasang di dalam effect, karena yang di dalam ditutup lebih dulu daripada isi halamannya.
+        effect(move || cleanup(move || me.left()));
+    }
+    /// Halamannya ditinggalkan. Perubahan terakhirnya tetap dikirim, setelah kiriman yang sedang berjalan.
+    fn left(&self) {
+        self.finish();
+        if self.old.with_untracked(Option::is_some) {
+            return;
+        }
+        let (me, line, id) = (*self, self.line.get_untracked(), self.id.unwrap_or(0));
+        let ops = self.fresh();
+        if ops.is_empty() {
+            return;
+        }
+        work(async move {
+            while line.borrow().sent.is_some() {
+                timer(Duration::from_millis(40)).await;
             }
-            // Halamannya ditinggalkan. Perubahan terakhirnya tetap dikirim, setelah kiriman yang sedang berjalan.
-            let (a, b) = pair(&me.saved.get_untracked(), &me.now.get_untracked());
-            let ops = between(&a, &b);
-            if ops.is_empty() {
-                return;
+            let body = Show::wrap(&mut line.borrow_mut(), &ops, false);
+            if let Err(e) = post::<Value>(format!("/api/decks/{id}"), body).await {
+                me.sh.failed(&e);
             }
-            let id = me.id.unwrap_or(0);
-            work(async move {
-                while line.borrow().sent.is_some() {
-                    timer(Duration::from_millis(40)).await;
-                }
-                let body = me.wrap(&mut line.borrow_mut(), &ops, false);
-                if let Err(e) = post::<Value>(format!("/api/decks/{id}"), body).await {
-                    me.sh.failed(&e);
-                }
-            });
         });
+    }
+    /// Tunggu kabar dari mesinnya, selama halamannya terbuka.
+    fn listen(&self) {
+        let (me, wire, id) = (*self, Wire::default(), self.id.unwrap_or(0));
+        let cut = wire.clone();
+        cleanup(move || cut.cut());
+        spawn(async move {
+            loop {
+                let ask = {
+                    let line = me.line.get_untracked();
+                    let l = line.borrow();
+                    json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "wait": true })
+                };
+                match post_on::<Value>(&wire, format!("/api/decks/{id}"), ask).await {
+                    Ok(v) => me.hear(&v, false),
+                    Err(_) => timer(AGAIN).await,
+                }
+            }
+        });
+    }
+    /// Yang sedang dilihat halaman ini.
+    fn here_now(&self) -> Here {
+        // Versi lama yang sedang dilihat tidak ada di halaman orang lain.
+        if self.old.with_untracked(Option::is_some) {
+            return Here::default();
+        }
+        Here { at: self.at.get_untracked(), sel: self.sel.get_untracked().to_vec(), typing: self.typing.with_untracked(|t| t.as_ref().map(|t| t.id.clone())) }
+    }
+    /// Orang lain yang sedang mengetik di tulisan ini.
+    pub fn held(&self, id: &str) -> Option<Person> {
+        self.people.with_untracked(|l| l.iter().find(|p| p.here.typing.as_deref() == Some(id)).cloned())
+    }
+    /// Orang lain yang sedang mengetik di slide ini.
+    pub fn busy_on(&self, slide: &str) -> Option<Person> {
+        self.people.with_untracked(|l| l.iter().find(|p| p.here.at == slide && p.here.typing.is_some()).cloned())
+    }
+    pub fn say_held(&self, p: &Person) {
+        self.sh.toast(format!("{} is writing here. Try again in a moment.", p.name()), false, None);
     }
     /// Kirim sebentar lagi, bersama perubahan lain yang menyusul.
     fn soon(&self) {
@@ -182,45 +254,34 @@ impl Show {
             me.push();
         }));
     }
-    fn wrap(&self, l: &mut Line, ops: &[Op], keep: bool) -> Value {
+    fn wrap(l: &mut Line, ops: &[Op], keep: bool) -> Value {
         l.n += 1;
-        json!({ "run": l.run, "page": l.page, "since": l.rev, "n": l.n, "ops": ops, "keep": keep })
+        json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "n": l.n, "ops": ops, "keep": keep })
     }
     /// Kirim semua perubahan yang belum dikirim.
     pub fn push(&self) {
         let line = self.line.get_untracked();
-        if !self.live() || self.old.with_untracked(Option::is_some) || line.borrow().sent.is_some() {
+        if !self.live() || line.borrow().sent.is_some() {
             return;
         }
-        let (was, now) = (self.saved.get_untracked(), self.now.get_untracked());
-        if Rc::ptr_eq(&was, &now) {
-            return;
-        }
-        let diff = |f: &File| {
-            let (a, b) = pair(&was, f);
-            between(&a, &b)
-        };
-        let (mut now, mut ops) = (now, diff(&self.now.get_untracked()));
-        let mut full = (*now).clone();
-        self.complete(&ops, &mut full);
-        if full != *now {
-            (now, ops) = (Rc::new(full.clone()), diff(&full));
-            self.now.set(now.clone());
-        }
-        self.saved.set(now);
-        if ops.is_empty() {
+        let ops = if self.old.with_untracked(Option::is_some) { Vec::new() } else { self.fresh() };
+        let here = self.here_now();
+        // Selama mengetik, kuncinya diperpanjang setiap kali ada yang dikirim.
+        if ops.is_empty() && line.borrow().told.as_ref() == Some(&here) {
             return;
         }
         let named = ops.iter().any(|o| matches!(o, Op::Set { id, to, .. } if id.is_empty() && to.contains_key("name")));
+        let quiet = ops.is_empty();
         let body = {
             let mut l = line.borrow_mut();
-            let keep = std::mem::take(&mut l.keep);
+            let keep = !quiet && std::mem::take(&mut l.keep);
             l.last = nsh_core::time::unix_ms();
-            let body = self.wrap(&mut l, &ops, keep);
-            l.sent = Some(ops);
+            let mut body = Show::wrap(&mut l, &ops, keep);
+            body["here"] = json!(here);
+            (l.sent, l.told) = (Some(ops), Some(here));
             body
         };
-        if self.saving.with_untracked(|s| *s == Save::Done) {
+        if !quiet && self.saving.with_untracked(|s| *s == Save::Done) {
             self.saving.set(Save::Busy);
         }
         let (me, id) = (*self, self.id.unwrap_or(0));
@@ -257,6 +318,28 @@ impl Show {
             }
         });
     }
+    /// Perubahan yang belum dikirim. Sejak ini dianggap sudah dikirim.
+    fn fresh(&self) -> Vec<Op> {
+        let (was, now) = (self.saved.get_untracked(), self.now.get_untracked());
+        if Rc::ptr_eq(&was, &now) {
+            return Vec::new();
+        }
+        let diff = |f: &File| {
+            let (a, b) = pair(&was, f);
+            between(&a, &b)
+        };
+        let ops = diff(&now);
+        let mut full = (*now).clone();
+        self.complete(&ops, &mut full);
+        if full == *now {
+            self.saved.set(now);
+            return ops;
+        }
+        let (ops, full) = (diff(&full), Rc::new(full));
+        self.now.set(full.clone());
+        self.saved.set(full);
+        ops
+    }
     /// Lengkapi yang baru diubah: angka terakhirnya, untuk ditampilkan selama datanya belum terbaca, dan salinan templatenya,
     /// supaya slidenya tidak berubah kalau templatenya dihapus.
     fn complete(&self, ops: &[Op], f: &mut File) {
@@ -284,8 +367,9 @@ impl Show {
     /// Terima jawaban mesin. mine: jawaban untuk kiriman halaman ini, jadi kirimannya sudah dikerjakan.
     fn hear(&self, v: &Value, mine: bool) {
         let line = self.line.get_untracked();
-        let mut l = line.borrow_mut();
-        let l = &mut *l;
+        // Dilepas sebelum ada yang diberi tahu, karena yang diberi tahu bisa langsung mengirim lagi.
+        let mut held = line.borrow_mut();
+        let l = &mut *held;
         let (run, rev) = (v["run"].as_str().unwrap_or_default(), v["rev"].as_u64().unwrap_or(0));
         let mut fresh = false;
         if v["deck"].is_object() {
@@ -316,14 +400,23 @@ impl Show {
         if mine {
             l.sent = None;
         }
+        let people = v["people"].is_array().then(|| {
+            l.crowd = v["crowd"].as_u64().unwrap_or(0);
+            let all: Vec<Person> = serde_json::from_value(v["people"].clone()).unwrap_or_default();
+            all.into_iter().filter(|p| p.page != l.page).collect::<Vec<_>>()
+        });
+        let mut d = l.base.clone();
+        apply(&mut d, l.sent.as_deref().unwrap_or_default());
+        drop(held);
+        if let Some(all) = people && self.people.with_untracked(|had| **had != all) {
+            self.people.set(Rc::new(all));
+        }
         if !fresh {
             return;
         }
         // Isi yang baru, lalu perubahan di sini yang belum sampai ke mesin.
         let (saved, now) = (self.saved.get_untracked(), self.now.get_untracked());
         let old = self.old.with_untracked(Option::is_some);
-        let mut d = l.base.clone();
-        apply(&mut d, l.sent.as_deref().unwrap_or_default());
         let to = Rc::new(file_of(d.clone(), &now));
         let mine = if old { Vec::new() } else {
             let (a, b) = pair(&saved, &now);
@@ -335,6 +428,20 @@ impl Show {
                 self.put(if apply(&mut d, &mine) { Rc::new(file_of(d, &now)) } else { to });
             }
         });
+        self.meet_cards();
+    }
+    /// Baca kartu yang baru dipasang di halaman lain.
+    fn meet_cards(&self) {
+        let new: Vec<i64> = self.now.with_untracked(|f| f.deck.cards()).into_iter().filter(|c| self.cards.with_untracked(|all| !all.contains_key(c))).collect();
+        if new.is_empty() {
+            return;
+        }
+        // Dicatat dulu, supaya tidak dibaca dua kali.
+        self.cards.update(|all| Rc::make_mut(all).extend(new.iter().map(|c| (*c, None))));
+        let me = *self;
+        for c in new {
+            self.home.run(|| spawn(async move { _ = me.learn(c).await }));
+        }
     }
     /// Kembalikan versi lama yang sedang dilihat, beserta perubahan yang dibuat di sana.
     pub fn restore(&self) {

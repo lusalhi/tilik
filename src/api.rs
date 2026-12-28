@@ -1538,9 +1538,9 @@ async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
     a.store.touch("deck", id);
     Ok(Json(json!({ "id": id })))
 }
-/// Suntingan dari sebuah halaman, dan semua yang belum diketahui halaman itu.
+/// Suntingan dari sebuah halaman, dan semua yang belum diketahui halaman itu. Bisa juga menunggu sampai ada yang baru.
 async fn deck_edit(State(a): Ax, Path(id): Path<i64>, Json(w): Json<Word>) -> Out {
-    Ok(Json(a.deck_say(id, w)?))
+    Ok(Json(a.deck_say(id, w).await?))
 }
 
 async fn templates(State(a): Ax) -> Out {
