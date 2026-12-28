@@ -129,6 +129,9 @@ pub struct El {
     /// Bagian dari jenis slidenya, bukan buatan pengguna. Dilepas saat jenisnya diganti.
     #[serde(skip_serializing_if = "plain")]
     pub kit: bool,
+    /// Bagian jenis slide yang sudah diubah pengguna, jadi tidak ikut dilepas.
+    #[serde(skip_serializing_if = "plain")]
+    pub mine: bool,
     /// Di template: ikut tampil di slide, tapi terkunci.
     #[serde(skip_serializing_if = "plain")]
     pub fix: bool,
@@ -142,6 +145,10 @@ impl El {
     /// Masih kosong, jadi hanya tampil di editor.
     pub fn blank(&self) -> bool {
         self.ph || self.t == T::Hole
+    }
+    /// Salinan buatan pengguna: berdiri sendiri, lepas dari jenis slidenya dan dari nama angkanya.
+    pub fn twin(self, x: f64, y: f64) -> El {
+        El { x, y, tag: 0, kit: false, mine: false, ..self }
     }
     /// Isinya angka saja.
     fn number(&self) -> bool {
@@ -272,6 +279,11 @@ impl Dress {
     pub fn kind(&self, id: &str) -> Option<&Kind> {
         self.kinds.iter().find(|k| k.id == id)
     }
+    /// Jenis slide baru setelah jenis ini: jenis yang sama, kecuali setelah pembuka.
+    pub fn after(&self, id: &str) -> Option<&Kind> {
+        let inner = || self.kinds.iter().filter(|k| !opens(&k.id));
+        self.kind(id).filter(|k| !opens(&k.id)).or_else(|| inner().find(|k| k.els.iter().any(|e| e.t == T::Hole))).or_else(|| inner().next()).or(self.kinds.first())
+    }
     /// Gambar dan bentuk dari template untuk satu slide. Tidak bisa dipilih di slidenya.
     pub fn fixed(&self, s: &Slide) -> Vec<&El> {
         if s.bare {
@@ -342,7 +354,7 @@ impl Deck {
     }
     /// Slide baru dari satu jenis, dengan tempat kosong yang tinggal diisi.
     pub fn slide(&mut self, k: &Kind) -> Slide {
-        let els = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), ..e.clone() }).collect();
+        let els = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), mine: false, ..e.clone() }).collect();
         Slide { id: self.next(), kind: k.id.clone(), back: k.back.clone(), els, ..Slide::default() }
     }
     /// Salinan dengan pengenal baru.
@@ -351,6 +363,7 @@ impl Deck {
         Slide { id: self.next(), els, ..s.clone() }
     }
     /// Ganti jenis slide yang sudah berisi. Isinya pindah ke tempat yang baru, dan yang tidak kebagian tempat tetap ada.
+    /// Bagian jenis lama dilepas, kecuali yang sudah diubah pengguna.
     pub fn change(&mut self, s: &Slide, k: &Kind) -> Slide {
         let mut next = self.slide(k);
         let mut have: Vec<El> = s.els.iter().filter(|e| !e.blank() && !e.kit).cloned().collect();
@@ -372,6 +385,21 @@ impl Deck {
                 }
             }
         }
+        // Bagian yang sudah diubah kembali ke tempatnya kalau jenisnya sama. Kalau tidak, hiasannya di bawah isi yang baru.
+        let (mut below, mut above) = (Vec::new(), Vec::new());
+        let mut taken: Vec<String> = Vec::new();
+        for o in s.els.iter().filter(|e| e.kit && e.mine) {
+            let far = |e: &El| (e.x - o.x).abs() + (e.y - o.y).abs();
+            let same = |e: &&mut El| s.kind == k.id && e.kit && !taken.contains(&e.id) && (e.t, e.f, &e.art, &e.form) == (o.t, o.f, &o.art, &o.form);
+            if let Some(e) = next.els.iter_mut().filter(same).min_by(|a, b| far(a).total_cmp(&far(b))) {
+                *e = o.clone();
+                taken.push(o.id.clone());
+            } else {
+                if o.t == T::Text { &mut above } else { &mut below }.push(El { kit: false, mine: false, ..o.clone() });
+            }
+        }
+        next.els.splice(0..0, below);
+        next.els.extend(above);
         next.els.extend(have);
         Slide { id: s.id.clone(), notes: s.notes.clone(), picked: s.picked.clone(), bare: s.bare, ..next }
     }
@@ -447,6 +475,31 @@ pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) ->
 /// Panjang bagian awal yang sama, dalam byte.
 fn same(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
     a.zip(b).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum()
+}
+
+/// Naikkan atau turunkan elemen-elemen ini satu tingkat. Yang dipilih bersama tetap berurutan.
+/// every: daftarnya tampil di semua slide, jadi sebagian di bawah isi slide dan sebagian di atasnya.
+pub fn nudge_order(l: &mut Vec<El>, ids: &[String], up: bool, every: bool) {
+    if every {
+        l.sort_by_key(|e| !e.under);
+    }
+    if !up {
+        l.reverse();
+    }
+    for i in (0..l.len()).rev().filter(|i| ids.contains(&l[*i].id)).collect::<Vec<_>>() {
+        match l.get(i + 1) {
+            Some(next) if !every || next.under == l[i].under => if !ids.contains(&next.id) {
+                l.swap(i, i + 1);
+            },
+            // Sudah di ujung kelompoknya: melewati isi slide.
+            _ => if every && l[i].under == up {
+                l[i].under = !up;
+            },
+        }
+    }
+    if !up {
+        l.reverse();
+    }
 }
 
 /// Kotak: kiri, atas, lebar, tinggi.
@@ -596,6 +649,67 @@ mod tests {
         assert_eq!(d.cards(), Vec::<i64>::new());
         d.slides = vec![back];
         assert_eq!(d.cards(), [2, 3]);
+    }
+
+    #[test]
+    fn changed_parts_and_copies_survive_another_kind() {
+        let (dress, mut d) = (Dress::tilik("nila"), Deck::default());
+        let kind = |k: &str| dress.kind(k).unwrap();
+        let mut s = d.slide(kind("Points"));
+        let two = s.els.iter().position(|e| e.runs == [Run::word("2")]).unwrap();
+        (s.els[two].runs, s.els[two].mine) = (vec![Run::word("B")], true);
+        let copy = El { id: "copy".into(), ..s.els[two].clone().twin(10.0, 10.0) };
+        assert!(!copy.kit && !copy.mine);
+        s.els.push(copy);
+        let box_ = s.els.iter().position(|e| e.t == T::Box).unwrap();
+        (s.els[box_].c, s.els[box_].mine) = ("x".into(), true);
+        let says = |s: &Slide, t: &str| s.els.iter().filter(|e| e.runs == [Run::word(t)]).count();
+
+        // Jenis yang sama: tidak ada yang jadi dua.
+        let again = d.change(&s, kind("Points"));
+        assert_eq!((says(&again, "1"), says(&again, "2"), says(&again, "3")), (1, 0, 1));
+        // Salinannya tulisan biasa, jadi mengisi judul yang masih kosong.
+        assert_eq!((says(&again, "B"), again.els.len()), (2, s.els.len() - 1));
+        assert!(again.els[0].c == "x" && again.els[0].kit);
+
+        // Jenis lain: yang diubah dan salinannya tetap ada, sisanya dilepas.
+        let other = d.change(&s, kind("Table"));
+        assert_eq!((says(&other, "1"), says(&other, "3")), (0, 0));
+        assert_eq!(says(&other, "B"), 2);
+        assert_eq!((other.els[0].t, other.els[0].c.as_str(), other.els[0].kit), (T::Box, "x", false));
+        assert!(other.els.iter().all(|e| e.t != T::Art));
+    }
+
+    #[test]
+    fn a_new_slide_follows_the_open_one() {
+        let dress = Dress::tilik("nila");
+        assert_eq!(dress.after("Points").unwrap().id, "Points");
+        assert_eq!(dress.after("Cover").unwrap().id, "Chart");
+        assert_eq!(dress.after("gone").unwrap().id, "Chart");
+        assert!(Dress { kinds: Rc::default(), ..dress }.after("Cover").is_none());
+    }
+
+    #[test]
+    fn layers_move_one_step_at_a_time() {
+        let els = |l: &[(&str, bool)]| l.iter().map(|(id, under)| El { id: id.to_string(), under: *under, ..El::default() }).collect::<Vec<_>>();
+        let run = |l: &[(&str, bool)], ids: &[&str], up: bool, every: bool| {
+            let mut l = els(l);
+            nudge_order(&mut l, &ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(), up, every);
+            l.iter().map(|e| format!("{}{}", e.id, if e.under { "_" } else { "" })).collect::<Vec<_>>().join(" ")
+        };
+        let abc = [("a", false), ("b", false), ("c", false)];
+        assert_eq!(run(&abc, &["a"], true, false), "b a c");
+        assert_eq!(run(&abc, &["c"], false, false), "a c b");
+        assert_eq!(run(&abc, &["a", "b"], true, false), "c a b");
+        // Yang sudah di ujung tidak saling bertukar.
+        assert_eq!(run(&abc, &["b", "c"], true, false), "a b c");
+        assert_eq!(run(&abc, &["a", "b"], false, false), "a b c");
+        // Yang tampil di semua slide melewati isi slide.
+        let mixed = [("a", true), ("b", true), ("c", false)];
+        assert_eq!(run(&mixed, &["a"], true, true), "b_ a_ c");
+        assert_eq!(run(&mixed, &["a", "b"], true, true), "a b c");
+        assert_eq!(run(&mixed, &["c"], false, true), "a_ b_ c_");
+        assert_eq!(run(&mixed, &["c"], true, true), "a_ b_ c");
     }
 
     #[test]

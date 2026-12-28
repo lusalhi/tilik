@@ -5,7 +5,7 @@ use crate::hue::solid;
 use crate::look::*;
 use crate::over::{Row, choice, item, risky};
 use crate::picks;
-use crate::slides::{Show, stroke};
+use crate::slides::{Show, Zone, stroke};
 use crate::soft::*;
 use crate::stage::{Lines, lay, sized};
 use crate::ui::*;
@@ -111,6 +111,7 @@ pub fn easel(s: Show) -> View {
     let last: Cell<Option<(String, f64)>> = Cell::new(None);
     let field = element_ref();
     let press = view().element_ref(&field).absolute().inset(p(0.0)).claim_touches(TouchClaim::on_start()).keep_touches(true)
+        .focusable(true).accessible(true).label("Slide").on_focus(move || s.zone.set(Zone::Canvas)).on_blur(move || s.zone.set(Zone::Other))
         .cursor(move || match over.get() {
             Some(id) if s.sel.with(|l| **l == [id.clone()]) && s.find(&id).is_some_and(|x| x.1.t == T::Text) => Cursor::Text,
             Some(_) => Cursor::Move,
@@ -128,6 +129,7 @@ pub fn easel(s: Show) -> View {
             let (x, y) = to(e.location.x.0 as f64, e.location.y.0 as f64);
             s.sh.shut();
             s.finish();
+            s.zone.set(Zone::Canvas);
             let Some((_, el)) = s.hit(x, y) else {
                 if !e.modifiers.shift {
                     s.pick(Vec::new());
@@ -342,6 +344,8 @@ fn menu(s: Show) -> Vec<Row> {
         item("copyPlus", "Duplicate", move || s.twin()),
         Row::Line,
         item("front", "Bring to front", move || s.stack(true)),
+        item("arrowUp", "Bring forward", move || s.shift(true)),
+        item("arrowDown", "Send backward", move || s.shift(false)),
         item("back", "Send to back", move || s.stack(false)),
         Row::Line,
         risky("trash", "Delete", move || s.remove()),
@@ -430,6 +434,7 @@ fn writer(s: Show, id: String, k: Memo<f64>, spot: Memo<(f64, f64)>) -> View {
             .on_selection_change(move |x: &Selection| s.caret.set(Some((me.clone(), x.start))))
             .on_key_down(move |e: &KeyEvent| if &*e.key == "Escape" {
                 s.finish();
+                s.zone.set(Zone::Canvas);
             })
         }))
 }

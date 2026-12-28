@@ -3,7 +3,7 @@
 use crate::app::{Page, Shell};
 use crate::ask::{book_of, db_of};
 use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
-use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Rect, Run, Slide, T, Template, W, Worn, cards_of, layers, split, told};
+use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Rect, Run, Slide, T, Template, W, Worn, cards_of, layers, nudge_order, split, told};
 use crate::facts::tell;
 use crate::model::{Chart, chart};
 use crate::saves::{Meta, save_form, work};
@@ -46,6 +46,14 @@ pub struct Answer {
 pub struct Typing {
     pub id: String,
     pub was: Vec<Run>,
+}
+/// Bagian halaman yang terakhir dipakai. Menentukan arti tombol Tab dan Delete.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Zone {
+    #[default]
+    Other,
+    Canvas,
+    Rail,
 }
 pub struct Old {
     pub at: String,
@@ -97,17 +105,33 @@ pub struct Show {
     pub read: Signal<Option<f64>>,
     pub busy: Signal<bool>,
     pub playing: Signal<bool>,
+    pub zone: Signal<Zone>,
     pub home: Owner,
 }
 
 thread_local! {
     static CLIP: RefCell<Vec<El>> = RefCell::default();
     static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Kapan elemen terakhir digeser dengan panah, dan nama gerakannya.
+    static NUDGED: RefCell<(f64, String)> = RefCell::default();
 }
 /// Nama untuk satu gerakan, supaya seluruhnya diurungkan sekaligus.
 pub fn stroke() -> String {
     LAST.set(LAST.get() + 1);
     format!("stroke {}", LAST.get())
+}
+
+/// Jeda yang memisahkan dua kali geser dengan panah, dalam milidetik.
+const PAUSE: f64 = 1000.0;
+/// Nama gerakan untuk geseran dengan panah pada saat ini. Yang beruntun tanpa jeda diurungkan sekaligus.
+fn nudged(now: f64) -> String {
+    NUDGED.with_borrow_mut(|(at, tag)| {
+        if tag.is_empty() || !(0.0..PAUSE).contains(&(now - *at)) {
+            *tag = stroke();
+        }
+        *at = now;
+        tag.clone()
+    })
 }
 
 /// Kartu yang dipakai sebagai kotak dashboard, supaya filternya dihitung dengan cara yang sama.
@@ -186,7 +210,7 @@ impl Show {
             pool: signal_with(Rc::default(), SignalEquals::Never),
             made: signal_with(Rc::default(), SignalEquals::Never),
             books: signal_with(Rc::default(), SignalEquals::Never),
-            tick: signal(0), read: signal(None), busy: signal(false), playing: signal(false),
+            tick: signal(0), read: signal(None), busy: signal(false), playing: signal(false), zone: signal(Zone::default()),
             home: Owner::current(),
         }
     }
@@ -307,7 +331,11 @@ impl Show {
         self.edit(tag, |d| {
             let own = d.slides.iter_mut().filter(|s| s.id == at).flat_map(|s| &mut s.els);
             for e in own.chain(&mut d.every).filter(|e| ids.contains(&e.id)) {
+                let was = e.kit.then(|| e.clone());
                 f(e);
+                if was.is_some_and(|w| w != *e) {
+                    e.mine = true;
+                }
                 self.fit(e, &dress, &live);
             }
         });
@@ -315,6 +343,10 @@ impl Show {
     pub fn change_sel(&self, tag: &str, f: impl Fn(&mut El)) {
         let ids = self.sel.get_untracked();
         self.change(&if tag.is_empty() { String::new() } else { format!("{tag} {}", ids.join(" ")) }, &ids, f);
+    }
+    /// Geser yang dipilih dengan tombol panah.
+    pub fn nudge(&self, x: f64, y: f64) {
+        self.change_sel(&nudged(nsh_core::time::unix_ms()), |e| (e.x, e.y) = (e.x + x, e.y + y));
     }
     /// Tinggi tulisan buatan sendiri mengikuti isinya.
     fn fit(&self, e: &mut El, d: &Dress, picked: &Picked) {
@@ -376,7 +408,10 @@ impl Show {
     pub fn twin(&self) {
         let all = self.chosen();
         if !all.is_empty() {
-            self.add(all.into_iter().map(|e| El { x: (e.x + 16.0).min(W - 24.0), y: (e.y + 16.0).min(H - 24.0), tag: 0, ..e }).collect());
+            self.add(all.into_iter().map(|e| {
+                let (x, y) = ((e.x + 16.0).min(W - 24.0), (e.y + 16.0).min(H - 24.0));
+                e.twin(x, y)
+            }).collect());
         }
     }
     pub fn copy(&self) {
@@ -396,7 +431,10 @@ impl Show {
         // Kalau yang aslinya ada di slide ini, salinannya digeser sedikit supaya kelihatan.
         let near = self.here.with_untracked(|s| all.iter().any(|e| s.els.iter().any(|x| (x.x, x.y) == (e.x, e.y))));
         let by = if near { 16.0 } else { 0.0 };
-        let all: Vec<El> = all.into_iter().map(|e| El { x: e.x + by, y: e.y + by, tag: 0, ..e }).collect();
+        let all: Vec<El> = all.into_iter().map(|e| {
+            let (x, y) = (e.x + by, e.y + by);
+            e.twin(x, y)
+        }).collect();
         CLIP.set(all.clone());
         self.add(all);
     }
@@ -416,6 +454,30 @@ impl Show {
                 turn(&mut s.els);
             }
         });
+    }
+    /// Naikkan atau turunkan yang dipilih satu tingkat.
+    pub fn shift(&self, up: bool) {
+        let (ids, at) = (self.sel.get_untracked(), self.at.get_untracked());
+        self.edit("", |d| {
+            if d.every.iter().any(|e| ids.contains(&e.id)) {
+                nudge_order(&mut d.every, &ids, up, true);
+            }
+            if let Some(s) = d.slides.iter_mut().find(|s| s.id == at) {
+                nudge_order(&mut s.els, &ids, up, false);
+            }
+        });
+    }
+    /// Elemen sesudah atau sebelum yang dipilih, dari yang paling bawah. Kosong di ujungnya.
+    pub fn beside(&self, by: isize) -> Option<String> {
+        let ids = self.sel.get();
+        self.here.with(|h| {
+            let on = |e: &El| ids.contains(&e.id);
+            let i = match by {
+                1.. => h.els.iter().rposition(on).map_or(0, |i| i + 1),
+                _ => h.els.iter().position(on).unwrap_or(h.els.len()).checked_sub(1)?,
+            };
+            h.els.get(i).map(|e| e.id.clone())
+        })
     }
     /// Kotak yang mengelilingi semua yang dipilih.
     pub fn frame(&self) -> Option<Rect> {
@@ -958,6 +1020,17 @@ mod tests {
         assert_eq!(place(&runs, none, Some(99), live(2))[1..], [live(1), live(2)]);
         assert_eq!(place(&[Run::word("Sold")], none, None, live(2)), [Run::word("Sold "), live(2)]);
         assert_eq!(place(&[], none, Some(0), live(2)), [live(2)]);
+    }
+
+    #[test]
+    fn a_pause_between_arrow_keys_starts_a_new_step() {
+        let one = nudged(5000.0);
+        assert_eq!(nudged(5400.0), one);
+        assert_eq!(nudged(6300.0), one);
+        let two = nudged(7400.0);
+        assert_ne!(two, one);
+        // Jam yang mundur tidak menyatukan semuanya.
+        assert_ne!(nudged(100.0), two);
     }
 
     #[test]

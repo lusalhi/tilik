@@ -73,6 +73,17 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 - **From PowerPoint.** Make a template from a PPTX or POTX file. Tilik takes over its colors, heading font, backgrounds, shapes, logo and slide layouts. It tells you when something could not be taken over.
 - **Present full screen,** with your notes kept out of view.
 
+| Keys | What they do |
+| --- | --- |
+| `F5`, `Shift` `F5` | Present from the first slide, or from this one |
+| `Ctrl` `M` | New slide of the same kind. After a cover, a slide with a chart |
+| `Delete` | Delete what you selected, or the slide you just clicked in the list |
+| `Tab`, `Shift` `Tab` | Select the next or previous item, after you click the slide |
+| `Ctrl` `]`, `Ctrl` `[` | Bring the selection one step forward, or send it one step backward |
+| `Ctrl` `Shift` `]`, `Ctrl` `Shift` `[` | Bring it to the front, or send it to the back |
+
+On a Mac, use `Command` instead of `Ctrl`, except for `Ctrl` `M`.
+
 ## Supported data
 
 | Source | Notes |
