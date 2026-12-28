@@ -194,6 +194,8 @@ impl Desk {
                     && ask.with_untracked(|n| from_same(n, &a))
                 {
                     book.set(Some(b));
+                    // Hasil yang sudah tampil dibaca sebelum jenis kolomnya pasti. Di Oracle, tanggalnya masih ditulis dengan jam.
+                    d.run();
                 }
             });
         });
