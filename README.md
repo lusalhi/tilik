@@ -37,7 +37,7 @@ Most analytics tools are servers: someone has to host them, create accounts and 
 - **Keep it yours:** everything stays on your computer, and your databases are only ever read.
 
 > [!NOTE]
-> Tilik is at version 0.9 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package opens in automated tests on Apple silicon, but nobody has tried it by hand yet, and Macs with an Intel processor are untested. Reports from Mac users are very welcome.
+> Tilik is at version 0.10 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. The macOS package opens in automated tests on Apple silicon, but nobody has tried it by hand yet, and Macs with an Intel processor are untested. Reports from Mac users are very welcome.
 
 ## Install
 
