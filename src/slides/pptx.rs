@@ -311,6 +311,7 @@ impl Canvas<'_, '_> {
         let mut line = |cells: &[Cell], h: f64, below: Option<(Ink, f64)>, group: bool| {
             let _ = write!(x, r#"<a:tr h="{}">"#, size(h));
             for (k, c) in cells.iter().take(n).enumerate() {
+                let pad = t.pads.get(k).copied().unwrap_or((8.0, 8.0));
                 let rule = |tag: &str, r: Option<(Ink, f64)>| match r {
                     Some((c, w)) => format!(r#"<a:{tag} w="{}">{}</a:{tag}>"#, size(w), d.solid(c.dim(dim))),
                     None => format!(r#"<a:{tag} w="0"><a:noFill/></a:{tag}>"#),
@@ -319,7 +320,7 @@ impl Canvas<'_, '_> {
                 let word = |tag: &str| format!(r#"<{tag} sz="{:.0}" b="{}" dirty="0">{}<a:latin typeface="+mn-lt"/></{tag}>"#, t.size * 100.0, c.bold as u8, d.solid(c.c.dim(dim)));
                 let said = if c.s.is_empty() { word("a:endParaRPr") } else { format!("<a:r>{}<a:t>{}</a:t></a:r>", word("a:rPr"), esc(&c.s)) };
                 let _ = write!(x, r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr algn="{side}"/>{said}</a:p></a:txBody><a:tcPr marL="{}" marR="{}" marT="0" marB="0" anchor="ctr">{}{}{}{}{}</a:tcPr></a:tc>"#,
-                    size(if k == 0 { 0.0 } else { 8.0 }), size(if k + 1 == n { 0.0 } else { 8.0 }), rule("lnL", None), rule("lnR", None), rule("lnT", None), rule("lnB", below), c.bg.map_or("<a:noFill/>".into(), |b| d.solid(b.dim(dim))));
+                    size(pad.0), size(pad.1), rule("lnL", None), rule("lnR", None), rule("lnT", None), rule("lnB", below), c.bg.map_or("<a:noFill/>".into(), |b| d.solid(b.dim(dim))));
             }
             x += "</a:tr>";
         };
@@ -623,7 +624,7 @@ mod tests {
             ],
             "slides": [
                 { "back": { "a": "#ffffff" }, "kind": 0, "notes": "Say <hello>.\n\nThen wait.", "items": [text("Up & \"away\"\nnow", Some(0)), text("Loose \u{1}text", None), pic,
-                    { "t": "table", "x": 10, "y": 10, "w": 300, "h": 90, "table": { "cols": [200, 100], "right": [false, true], "head": [[{ "s": "", "c": "#555555" }, { "s": "2026", "c": "#555555" }], [{ "s": "City", "c": "#555555" }, { "s": "Orders", "c": "#555555" }]],
+                    { "t": "table", "x": 10, "y": 10, "w": 300, "h": 90, "table": { "cols": [200, 100], "pads": [[0, 8], [8, 6]], "right": [false, true], "head": [[{ "s": "", "c": "#555555" }, { "s": "2026", "c": "#555555" }], [{ "s": "City", "c": "#555555" }, { "s": "Orders", "c": "#555555" }]],
                         "rows": [[{ "s": "Solo", "c": "#111111" }, { "s": "4", "c": "#111111", "bg": "#eeeeee" }], [{ "s": "Total", "c": "#111111", "bold": true }, { "s": "", "c": "#111111" }]], "total": true, "size": 14, "top": 50, "level": 20, "line": 30, "ink": "#111111", "edge": "#888888", "thin": "#cccccc" } },
                     { "t": "chart", "x": 10, "y": 110, "w": 300, "h": 200, "alt": "Orders", "graph": { "form": "up", "cats": ["Jan", "Feb"], "size": 15, "ink": "#111111", "sub": "#555555", "line": "#dddddd", "page": "#ffffff", "series": [{ "name": "Orders", "form": "bar", "c": "#4355c9", "v": [1, 2], "code": "0" }] } },
                     { "t": "draw", "x": 100, "y": 50, "w": 200, "h": 100, "name": "Chart", "ops": [
@@ -660,6 +661,12 @@ mod tests {
         at.join("/")
     }
 
+    #[test]
+    fn table_cells_keep_their_margins() {
+        let x = said(&files(&sample()), "ppt/slides/slide1.xml");
+        let pads: Vec<[&str; 2]> = x.split("<a:tcPr ").skip(1).map(|c| ["marL", "marR"].map(|k| c.split_once(&format!("{k}=\"")).unwrap().1.split('"').next().unwrap())).collect();
+        assert!(pads.len() == 8 && pads.chunks(2).all(|r| r == [["0", "101600"], ["101600", "76200"]]), "{pads:?}");
+    }
     #[test]
     fn bullets_and_styled_words_stay_editable() {
         let mut ask = sample();

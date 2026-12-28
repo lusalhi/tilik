@@ -294,14 +294,13 @@ fn text(l: &Layer, s: &Stage, spot: Option<u32>, ask: bool) -> Option<Value> {
 /// Tabel yang tetap tabel, dengan keterangan di bawahnya kalau tidak semua barisnya muat.
 fn table(c: &Rc<Chart>, e: &El, skin: &Skin, alt: &str) -> Vec<Value> {
     let s = sheet(c, e.w, e.h);
-    let n = s.size.len();
     let cell = |k: usize, t: &str, weight: u16, color, bg: Option<_>, sign: &str| {
         let sign = match sign {
             "arrowUp" => "\u{25b2} ",
             "arrowDown" => "\u{25bc} ",
             _ => "",
         };
-        let room = s.size[k] - if k == 0 { 0.0 } else { 8.0 } - if k + 1 == n { 0.0 } else { 8.0 } - wide(sign, weight, s.font);
+        let room = s.size[k] - s.pads[k].0 - s.pads[k].1 - wide(sign, weight, s.font);
         json!({ "s": format!("{sign}{}", clip(t, room.max(1.0), weight, s.font)), "bold": weight >= 600, "c": ink(skin.dye(color, true)), "bg": bg.map(|b| ink(skin.dye(b, false))) })
     };
     let head: Vec<Vec<Value>> = (0..s.grid.titles.first().map_or(0, Vec::len)).map(|l| s.grid.titles.iter().enumerate().map(|(k, t)| cell(k, &t[l], 600, INK2, None, "")).collect()).collect();
@@ -311,7 +310,7 @@ fn table(c: &Rc<Chart>, e: &El, skin: &Skin, alt: &str) -> Vec<Value> {
     }
     let tall = s.head + s.line * rows.len() as f64;
     let mut out = vec![json!({ "t": "table", "x": 0.0, "y": 0.0, "w": e.w, "h": tall, "alt": alt, "table": {
-        "cols": s.size, "right": s.grid.right, "head": head, "rows": rows, "total": !s.grid.foot.is_empty(), "size": s.font, "top": s.head, "level": s.level, "line": s.line,
+        "cols": s.size, "pads": s.pads, "right": s.grid.right, "head": head, "rows": rows, "total": !s.grid.foot.is_empty(), "size": s.font, "top": s.head, "level": s.level, "line": s.line,
         "ink": ink(skin.dye(INK, false)), "edge": ink(skin.dye(EDGE, false)), "thin": ink(skin.dye(LINE, false)),
     } })];
     if !s.note.is_empty() {
