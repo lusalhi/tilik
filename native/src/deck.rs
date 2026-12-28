@@ -46,12 +46,120 @@ pub struct Link {
 pub enum Run {
     Word(String),
     /// `s`: tulisannya saat angka ini dipasang. Dipakai selama datanya belum terbaca.
-    Live { live: Link, s: String },
+    Live { live: Link, s: String, #[serde(flatten)] look: Flair },
+    /// Tulisan biasa dengan gaya sendiri.
+    Part { w: String, #[serde(flatten)] look: Flair },
 }
 impl Run {
     pub fn word(s: &str) -> Run {
         Run::Word(s.into())
     }
+    pub fn part(s: &str, look: Flair) -> Run {
+        if look == Flair::default() { Run::word(s) } else { Run::Part { w: s.into(), look } }
+    }
+    pub fn live(live: Link, s: impl Into<String>) -> Run {
+        Run::Live { live, s: s.into(), look: Flair::default() }
+    }
+    /// Tulisannya, seperti yang terakhir dicatat.
+    pub fn text(&self) -> &str {
+        match self {
+            Run::Word(s) | Run::Live { s, .. } | Run::Part { w: s, .. } => s,
+        }
+    }
+    pub fn look(&self) -> Flair {
+        match self {
+            Run::Word(_) => Flair::default(),
+            Run::Live { look, .. } | Run::Part { look, .. } => look.clone(),
+        }
+    }
+    pub fn dressed(self, look: Flair) -> Run {
+        match self {
+            Run::Word(w) | Run::Part { w, .. } => Run::part(&w, look),
+            Run::Live { live, s, .. } => Run::Live { live, s, look },
+        }
+    }
+}
+
+/// Gaya sebagian tulisan, yang berbeda dari gaya elemennya.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flair {
+    /// Tebal atau tidak. Kosong: mengikuti elemennya.
+    #[serde(skip_serializing_if = "plain")]
+    pub b: Option<bool>,
+    #[serde(skip_serializing_if = "plain")]
+    pub i: bool,
+    #[serde(skip_serializing_if = "plain")]
+    pub u: bool,
+    #[serde(skip_serializing_if = "plain")]
+    pub c: String,
+}
+
+/// Tanda di depan sebuah paragraf.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sign {
+    #[default]
+    None,
+    Dot,
+    Num,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Par {
+    #[serde(skip_serializing_if = "plain")]
+    pub k: Sign,
+    /// Tingkatnya. 0 yang paling luar.
+    #[serde(skip_serializing_if = "plain")]
+    pub lv: u8,
+}
+impl Par {
+    /// Tingkat terdalam. PowerPoint juga mengenal lima tingkat di jenis slidenya.
+    pub const DEEP: u8 = 4;
+    pub fn sign(self, k: Sign) -> Par {
+        if k == Sign::None { Par::default() } else { Par { k, ..self } }
+    }
+    /// Lebih dalam atau lebih luar. Hanya untuk yang bertanda.
+    pub fn step(self, by: i8) -> Par {
+        if self.k == Sign::None { self } else { Par { lv: self.lv.saturating_add_signed(by).min(Par::DEEP), ..self } }
+    }
+}
+/// Yang tertulis di depan tiap paragraf. lines: isi paragrafnya. Yang kosong tidak ikut dihitung, seperti di PowerPoint.
+pub fn labels<'a>(pars: &[Par], lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = [0usize; Par::DEEP as usize + 1];
+    lines.enumerate().map(|(i, line)| {
+        let Par { k, lv } = pars.get(i).copied().unwrap_or_default();
+        let lv = lv.min(Par::DEEP) as usize;
+        if k != Sign::Num {
+            seen[lv..].fill(0);
+            return if k == Sign::Dot { "\u{2022}".into() } else { String::new() };
+        }
+        seen[lv + 1..].fill(0);
+        let n = seen[lv] + 1;
+        if !line.is_empty() {
+            seen[lv] = n;
+        }
+        match lv % 3 {
+            0 => format!("{n}."),
+            1 => format!("{}.", letters(n)),
+            _ => format!("{}.", roman(n)),
+        }
+    }).collect()
+}
+fn letters(n: usize) -> String {
+    // Setelah z, PowerPoint mengulang hurufnya: aa, bb, cc.
+    let c = (b'a' + ((n - 1) % 26) as u8) as char;
+    c.to_string().repeat((n - 1) / 26 + 1)
+}
+fn roman(mut n: usize) -> String {
+    let mut out = String::new();
+    for (v, s) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while n >= v {
+            out += s;
+            n -= v;
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +183,9 @@ pub struct El {
     // Tulisan.
     #[serde(skip_serializing_if = "plain")]
     pub runs: Vec<Run>,
+    /// Tanda tiap paragrafnya, dari yang pertama. Yang tidak disebut tidak bertanda.
+    #[serde(skip_serializing_if = "plain")]
+    pub li: Vec<Par>,
     /// Ukuran huruf.
     #[serde(skip_serializing_if = "plain")]
     pub s: f64,
@@ -129,6 +240,12 @@ pub struct El {
     /// Bagian dari jenis slidenya, bukan buatan pengguna. Dilepas saat jenisnya diganti.
     #[serde(skip_serializing_if = "plain")]
     pub kit: bool,
+    /// Bagian jenis slide yang sudah diubah pengguna, jadi tidak ikut dilepas.
+    #[serde(skip_serializing_if = "plain")]
+    pub mine: bool,
+    /// Nama kelompoknya. Yang sekelompok dipilih dan digeser bersama.
+    #[serde(skip_serializing_if = "plain")]
+    pub g: String,
     /// Di template: ikut tampil di slide, tapi terkunci.
     #[serde(skip_serializing_if = "plain")]
     pub fix: bool,
@@ -143,9 +260,75 @@ impl El {
     pub fn blank(&self) -> bool {
         self.ph || self.t == T::Hole
     }
+    /// Salinan buatan pengguna: berdiri sendiri, lepas dari jenis slidenya dan dari nama angkanya.
+    pub fn twin(self, x: f64, y: f64) -> El {
+        El { x, y, tag: 0, kit: false, mine: false, ..self }
+    }
     /// Isinya angka saja.
     fn number(&self) -> bool {
         matches!(self.runs.as_slice(), [Run::Live { .. }])
+    }
+    /// Tanda semua paragrafnya, sebanyak paragrafnya.
+    pub fn pars(&self) -> Vec<Par> {
+        let n = 1 + self.runs.iter().map(|r| r.text().matches('\n').count()).sum::<usize>();
+        (0..n).map(|i| self.li.get(i).copied().unwrap_or_default()).collect()
+    }
+    /// Ubah tanda semua paragrafnya.
+    pub fn mark(&mut self, f: impl Fn(Par) -> Par) {
+        self.li = trim(self.pars().into_iter().map(f).collect());
+    }
+    /// Isi tulisannya. Tanda di tempat kosong menjadi tanda semua paragraf yang mengisinya.
+    pub fn fill(&mut self, runs: Vec<Run>) {
+        let first = self.li.first().copied().filter(|_| self.ph).unwrap_or_default();
+        (self.ph, self.runs) = (false, runs);
+        if first != Par::default() {
+            self.mark(|_| first);
+        }
+    }
+    /// Gaya tiap bagian yang terlihat.
+    fn looks(&self) -> impl Iterator<Item = Flair> {
+        self.runs.iter().filter(|r| !r.text().trim().is_empty()).map(Run::look)
+    }
+    fn all(&self, or: bool, f: impl Fn(&Flair) -> bool) -> bool {
+        let mut any = false;
+        let all = self.looks().all(|l| {
+            any = true;
+            f(&l)
+        });
+        if any { all } else { or }
+    }
+    pub fn bold(&self) -> bool {
+        self.all(self.b >= 600, |l| l.b.unwrap_or(self.b >= 600))
+    }
+    pub fn slant(&self) -> bool {
+        self.all(false, |l| l.i)
+    }
+    pub fn line(&self) -> bool {
+        self.all(false, |l| l.u)
+    }
+    /// Warna semua tulisannya. Kosong: berbeda-beda.
+    pub fn tone(&self) -> String {
+        let own = if self.c.is_empty() { "ink" } else { &self.c };
+        let mut all: Vec<String> = self.looks().map(|l| if l.c.is_empty() { own.into() } else { l.c }).collect();
+        all.dedup();
+        match &all[..] {
+            [] => own.into(),
+            [one] => one.clone(),
+            _ => String::new(),
+        }
+    }
+    /// Tanda semua paragrafnya. Kosong: berbeda-beda.
+    pub fn sign(&self) -> Option<Sign> {
+        let all = self.pars();
+        all.iter().all(|p| p.k == all[0].k).then(|| all[0].k)
+    }
+    /// Ubah gaya semua tulisannya.
+    pub fn wear(&mut self, f: impl Fn(&mut Flair)) {
+        self.runs = std::mem::take(&mut self.runs).into_iter().map(|r| {
+            let mut look = r.look();
+            f(&mut look);
+            r.dressed(look)
+        }).collect();
     }
     pub fn table(&self) -> bool {
         self.t == T::Chart && matches!(self.viz["type"].as_str(), Some("table" | "pivot"))
@@ -272,6 +455,11 @@ impl Dress {
     pub fn kind(&self, id: &str) -> Option<&Kind> {
         self.kinds.iter().find(|k| k.id == id)
     }
+    /// Jenis slide baru setelah jenis ini: jenis yang sama, kecuali setelah pembuka.
+    pub fn after(&self, id: &str) -> Option<&Kind> {
+        let inner = || self.kinds.iter().filter(|k| !opens(&k.id));
+        self.kind(id).filter(|k| !opens(&k.id)).or_else(|| inner().find(|k| k.els.iter().any(|e| e.t == T::Hole))).or_else(|| inner().next()).or(self.kinds.first())
+    }
     /// Gambar dan bentuk dari template untuk satu slide. Tidak bisa dipilih di slidenya.
     pub fn fixed(&self, s: &Slide) -> Vec<&El> {
         if s.bare {
@@ -342,8 +530,18 @@ impl Deck {
     }
     /// Slide baru dari satu jenis, dengan tempat kosong yang tinggal diisi.
     pub fn slide(&mut self, k: &Kind) -> Slide {
-        let els = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), ..e.clone() }).collect();
+        let mut els: Vec<El> = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), mine: false, ..e.clone() }).collect();
+        self.regroup(&mut els);
         Slide { id: self.next(), kind: k.id.clone(), back: k.back.clone(), els, ..Slide::default() }
+    }
+    /// Beri nama baru untuk tiap kelompok di antara elemen yang akan ditambahkan, supaya tidak bercampur dengan yang sudah ada. Yang tinggal sendirian dilepas.
+    pub fn regroup(&mut self, els: &mut [El]) {
+        let was: Vec<String> = els.iter().map(|e| e.g.clone()).collect();
+        let mut names: BTreeMap<&str, String> = BTreeMap::new();
+        for (e, g) in els.iter_mut().zip(&was).filter(|x| !x.1.is_empty()) {
+            let alone = was.iter().filter(|o| *o == g).count() < 2;
+            e.g = names.entry(g).or_insert_with(|| if alone { String::new() } else { self.next() }).clone();
+        }
     }
     /// Salinan dengan pengenal baru.
     pub fn copy(&mut self, s: &Slide) -> Slide {
@@ -351,6 +549,7 @@ impl Deck {
         Slide { id: self.next(), els, ..s.clone() }
     }
     /// Ganti jenis slide yang sudah berisi. Isinya pindah ke tempat yang baru, dan yang tidak kebagian tempat tetap ada.
+    /// Bagian jenis lama dilepas, kecuali yang sudah diubah pengguna.
     pub fn change(&mut self, s: &Slide, k: &Kind) -> Slide {
         let mut next = self.slide(k);
         let mut have: Vec<El> = s.els.iter().filter(|e| !e.blank() && !e.kit).cloned().collect();
@@ -368,10 +567,32 @@ impl Deck {
                 }
                 if let Some(i) = have.iter().position(fits) {
                     let o = have.remove(i);
-                    *e = if e.ph { El { ph: false, runs: o.runs, ..e.clone() } } else { El { id: e.id.clone(), x: e.x, y: e.y, w: e.w, h: e.h, ..o } };
+                    *e = if e.ph { {
+                        let mut n = e.clone();
+                        n.fill(o.runs);
+                        if !o.li.is_empty() {
+                            n.li = o.li;
+                        }
+                        n
+                    } } else { El { id: e.id.clone(), x: e.x, y: e.y, w: e.w, h: e.h, ..o } };
                 }
             }
         }
+        // Bagian yang sudah diubah kembali ke tempatnya kalau jenisnya sama. Kalau tidak, hiasannya di bawah isi yang baru.
+        let (mut below, mut above) = (Vec::new(), Vec::new());
+        let mut taken: Vec<String> = Vec::new();
+        for o in s.els.iter().filter(|e| e.kit && e.mine) {
+            let far = |e: &El| (e.x - o.x).abs() + (e.y - o.y).abs();
+            let same = |e: &&mut El| s.kind == k.id && e.kit && !taken.contains(&e.id) && (e.t, e.f, &e.art, &e.form) == (o.t, o.f, &o.art, &o.form);
+            if let Some(e) = next.els.iter_mut().filter(same).min_by(|a, b| far(a).total_cmp(&far(b))) {
+                *e = o.clone();
+                taken.push(o.id.clone());
+            } else {
+                if o.t == T::Text { &mut above } else { &mut below }.push(El { kit: false, mine: false, ..o.clone() });
+            }
+        }
+        next.els.splice(0..0, below);
+        next.els.extend(above);
         next.els.extend(have);
         Slide { id: s.id.clone(), notes: s.notes.clone(), picked: s.picked.clone(), bare: s.bare, ..next }
     }
@@ -386,31 +607,105 @@ impl Deck {
 pub fn cards_of(s: &Slide) -> Vec<i64> {
     let mut out: Vec<i64> = s.els.iter().flat_map(|e| e.card.into_iter().chain(e.runs.iter().filter_map(|r| match r {
         Run::Live { live, .. } => Some(live.card),
-        Run::Word(_) => None,
+        _ => None,
     }))).collect();
     out.sort_unstable();
     out.dedup();
     out
 }
 
-/// Tulisan yang tampil, dan letak tiap angka yang mengikuti data di dalamnya.
-pub fn told(runs: &[Run], live: impl Fn(&Link) -> Option<String>) -> (String, Vec<(usize, usize)>) {
-    let (mut s, mut spans) = (String::new(), Vec::new());
-    for r in runs {
-        match r {
-            Run::Word(w) => s += w,
-            Run::Live { live: l, s: was } => {
-                let from = s.len();
-                s += &live(l).unwrap_or_else(|| was.clone());
-                spans.push((from, s.len()));
+/// Tulisan yang tampil, letak tiap angka yang mengikuti data di dalamnya, dan letak tiap bagian yang bergaya sendiri.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Told {
+    pub s: String,
+    pub nums: Vec<(usize, usize)>,
+    pub looks: Vec<(usize, usize, Flair)>,
+}
+impl std::convert::From<&str> for Told {
+    fn from(s: &str) -> Told {
+        Told { s: s.into(), ..Told::default() }
+    }
+}
+impl Told {
+    /// Tambah sepotong di ujungnya.
+    pub fn push(&mut self, s: &str, look: Flair) {
+        // Pergantian barisnya sendiri tidak bergaya, sama seperti saat diketik.
+        for (i, line) in s.split('\n').enumerate() {
+            if i > 0 {
+                self.s.push('\n');
+            }
+            let from = self.s.len();
+            self.s += line;
+            if line.is_empty() || look == Flair::default() {
+                continue;
+            }
+            match self.looks.last_mut().filter(|l| l.1 == from && l.2 == look) {
+                Some(l) => l.1 = self.s.len(),
+                None => self.looks.push((from, self.s.len(), look.clone())),
             }
         }
     }
-    (s, spans)
+    /// Tulisan dan gayanya sama. Letak angkanya tidak dibandingkan.
+    pub fn same(&self, o: &Told) -> bool {
+        self.s == o.s && self.looks == o.looks
+    }
+    /// Potong bagian ini menurut gayanya.
+    pub fn cut(&self, a: usize, b: usize) -> Vec<(usize, usize, Flair)> {
+        let (mut out, mut at) = (Vec::new(), a);
+        for (p, q, look) in self.looks.iter().filter(|l| l.0 < b && l.1 > a) {
+            let (p, q) = ((*p).max(a), (*q).min(b));
+            if p > at {
+                out.push((at, p, Flair::default()));
+            }
+            out.push((p, q, look.clone()));
+            at = q;
+        }
+        if at < b {
+            out.push((at, b, Flair::default()));
+        }
+        out
+    }
+}
+pub fn told(runs: &[Run], live: impl Fn(&Link) -> Option<String>) -> Told {
+    let mut out = Told::default();
+    for r in runs {
+        if let Run::Live { live: l, s: was, look } = r {
+            let from = out.s.len();
+            out.push(&live(l).unwrap_or_else(|| was.clone()), look.clone());
+            out.nums.push((from, out.s.len()));
+        } else {
+            out.push(r.text(), r.look());
+        }
+    }
+    out
+}
+/// Tanda paragraf tanpa sisa kosong di ujungnya.
+pub fn trim(mut l: Vec<Par>) -> Vec<Par> {
+    while l.last().is_some_and(plain) {
+        l.pop();
+    }
+    l
+}
+/// Pasang lagi gaya tiap bagian tulisan yang selesai diketik.
+pub fn tint(runs: Vec<Run>, t: &Told) -> Vec<Run> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    for r in runs {
+        let end = at + r.text().len();
+        let all = t.cut(at, end);
+        if let Run::Live { .. } = r {
+            // Sebuah angka hanya punya satu gaya.
+            let look = all.into_iter().next().map(|x| x.2).unwrap_or_default();
+            out.push(r.dressed(look));
+        } else {
+            out.extend(all.into_iter().map(|(a, b, look)| Run::part(&t.s[a..b], look)));
+        }
+        at = end;
+    }
+    out
 }
 /// Pecah lagi tulisan yang selesai diketik. Angka yang masih utuh tetap mengikuti datanya, yang diubah jadi tulisan biasa.
 pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) -> Vec<Run> {
-    let (was, spans) = told(old, live);
+    let Told { s: was, nums, .. } = told(old, live);
     let links = old.iter().filter_map(|r| if let Run::Live { live, .. } = r { Some(live) } else { None });
     // Awal dan akhir yang tidak disentuh letaknya pasti. Di antaranya, angka yang sama bisa muncul lebih dari sekali.
     let head = same(was.chars(), text.chars());
@@ -418,7 +713,7 @@ pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) ->
     // Angka yang ditempeli angka lain sudah jadi angka yang berbeda.
     let glued = |s: &str, a: usize, b: usize| s[..a].ends_with(|c: char| c.is_ascii_digit()) || s[b..].starts_with(|c: char| c.is_ascii_digit());
     let (mut out, mut from) = (Vec::new(), 0);
-    for (link, (a, b)) in links.zip(spans) {
+    for (link, (a, b)) in links.zip(nums) {
         let shown = &was[a..b];
         let fits = |i: &usize| *i >= from && (glued(&was, a, b) || !glued(text, *i, *i + shown.len()));
         let at = if shown.is_empty() {
@@ -436,7 +731,7 @@ pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) ->
         if i > from {
             out.push(Run::word(&text[from..i]));
         }
-        out.push(Run::Live { live: link.clone(), s: shown.into() });
+        out.push(Run::live(link.clone(), shown));
         from = i + shown.len();
     }
     if from < text.len() {
@@ -447,6 +742,121 @@ pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) ->
 /// Panjang bagian awal yang sama, dalam byte.
 fn same(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
     a.zip(b).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum()
+}
+
+/// Naikkan atau turunkan elemen-elemen ini satu tingkat. Yang dipilih bersama tetap berurutan.
+/// every: daftarnya tampil di semua slide, jadi sebagian di bawah isi slide dan sebagian di atasnya.
+pub fn nudge_order(l: &mut Vec<El>, ids: &[String], up: bool, every: bool) {
+    if every {
+        l.sort_by_key(|e| !e.under);
+    }
+    if !up {
+        l.reverse();
+    }
+    for i in (0..l.len()).rev().filter(|i| ids.contains(&l[*i].id)).collect::<Vec<_>>() {
+        match l.get(i + 1) {
+            Some(next) if !every || next.under == l[i].under => if !ids.contains(&next.id) {
+                l.swap(i, i + 1);
+            },
+            // Sudah di ujung kelompoknya: melewati isi slide.
+            _ => if every && l[i].under == up {
+                l[i].under = !up;
+            },
+        }
+    }
+    if !up {
+        l.reverse();
+    }
+}
+
+/// Pengenal elemen ini beserta semua yang sekelompok dengannya.
+pub fn mates(l: &[El], id: &str) -> Vec<String> {
+    match l.iter().find(|e| e.id == id) {
+        Some(e) if !e.g.is_empty() => l.iter().filter(|o| o.g == e.g).map(|o| o.id.clone()).collect(),
+        _ => vec![id.into()],
+    }
+}
+/// Jadikan elemen-elemen ini satu kelompok. Semuanya naik ke lapisan yang paling atas di antaranya, supaya tidak ada yang terselip.
+pub fn bundle(l: &mut Vec<El>, ids: &[String], name: &str) {
+    let Some(top) = l.iter().rposition(|e| ids.contains(&e.id)) else { return };
+    let above = l.split_off(top + 1);
+    let (mine, rest): (Vec<El>, Vec<El>) = l.drain(..).partition(|e| ids.contains(&e.id));
+    l.extend(rest.into_iter().chain(mine.into_iter().map(|e| El { g: name.into(), ..e })).chain(above));
+}
+
+/// Kotak yang mengelilingi semuanya.
+pub fn around<'a>(all: impl IntoIterator<Item = &'a El>) -> Option<Rect> {
+    let r = all.into_iter().map(|e| (e.x, e.y, e.x + e.w, e.y + e.h)).reduce(|r, e| (r.0.min(e.0), r.1.min(e.1), r.2.max(e.2), r.3.max(e.3)))?;
+    Some((r.0, r.1, r.2 - r.0, r.3 - r.1))
+}
+/// Yang dirapikan bersama: tiap kelompok bergerak utuh, kecuali kalau yang dipilih memang hanya satu kelompok.
+pub fn units(all: &[El]) -> Vec<Vec<&El>> {
+    let apart = all.first().is_some_and(|f| all.iter().all(|e| e.g == f.g));
+    let mut out: Vec<Vec<&El>> = Vec::new();
+    for e in all {
+        match out.iter_mut().find(|u| !apart && !e.g.is_empty() && u[0].g == e.g) {
+            Some(u) => u.push(e),
+            None => out.push(vec![e]),
+        }
+    }
+    out
+}
+/// Letak baru sebuah elemen: pengenalnya, kiri, dan atas.
+pub type Put = (String, f64, f64);
+fn shifted(u: &[&El], tall: bool, by: f64) -> impl Iterator<Item = Put> {
+    u.iter().map(move |e| if tall { (e.id.clone(), (e.x + by).round(), e.y) } else { (e.id.clone(), e.x, (e.y + by).round()) })
+}
+/// Ratakan ke tepi atau ke tengah kotak yang mengelilingi semuanya.
+/// tall: garisnya tegak, jadi yang bergeser kiri kanannya. at: -1 untuk kiri atau atas, 0 untuk tengah, 1 untuk kanan atau bawah.
+pub fn align(all: &[El], tall: bool, at: i8) -> Vec<Put> {
+    let side = |r: Rect| if tall { (r.0, r.2) } else { (r.1, r.3) };
+    let Some((from, size)) = around(all).map(side) else { return Vec::new() };
+    let part = (at as f64 + 1.0) / 2.0;
+    units(all).iter().flat_map(|u| {
+        let (a, w) = around(u.iter().copied()).map(side).unwrap_or_default();
+        shifted(u, tall, from + (size - w) * part - a).collect::<Vec<_>>()
+    }).collect()
+}
+/// Samakan jarak di antaranya. Yang paling pinggir tetap di tempatnya.
+pub fn spread(all: &[El], tall: bool) -> Vec<Put> {
+    let side = |r: Rect| if tall { (r.0, r.2) } else { (r.1, r.3) };
+    let mut rows: Vec<(Vec<&El>, f64, f64)> = units(all).into_iter().map(|u| {
+        let (a, w) = around(u.iter().copied()).map(side).unwrap_or_default();
+        (u, a, w)
+    }).collect();
+    let Some((from, size)) = around(all).map(side).filter(|_| rows.len() > 2) else { return Vec::new() };
+    rows.sort_by(|a, b| (a.1 + a.2 / 2.0).total_cmp(&(b.1 + b.2 / 2.0)));
+    let gap = (size - rows.iter().map(|u| u.2).sum::<f64>()) / (rows.len() - 1) as f64;
+    let mut at = from;
+    rows.iter().flat_map(|(u, a, w)| {
+        let by = at - a;
+        at += w + gap;
+        shifted(u, tall, by).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// Satu elemen yang mewakili beberapa, untuk pilihan di panel. Yang berbeda-beda: warna kosong, ukuran huruf NaN, dan rata "-".
+pub fn blend(all: &[El]) -> El {
+    let Some(first) = all.first() else { return El::default() };
+    let same = |f: fn(&El, &El) -> bool| all.iter().all(|e| f(e, first));
+    let color = |e: &El| if e.t == T::Text { e.tone() } else if !e.c.is_empty() { e.c.clone() } else { "p".into() };
+    El {
+        c: if all.iter().all(|e| color(e) == color(first)) { color(first) } else { String::new() },
+        s: if same(|e, f| e.s == f.s) { first.s } else { f64::NAN },
+        a: if same(|e, f| e.a == f.a) { first.a.clone() } else { "-".into() },
+        f: all.iter().all(|e| e.f),
+        // Tebalnya hanya berarti untuk tulisan yang bukan judul.
+        b: all.iter().filter(|e| !e.f).map(|e| e.b).min().unwrap_or(first.b),
+        shadow: all.iter().all(|e| e.shadow),
+        // Dua baris yang mewakili semuanya.
+        runs: vec![Run::part("-\n-", Flair { b: Some(all.iter().filter(|e| !e.f).all(El::bold)), i: all.iter().all(El::slant), u: all.iter().all(El::line), c: String::new() })],
+        li: match all.iter().map(El::sign).reduce(|a, b| a.filter(|_| a == b)).flatten() {
+            Some(k) => trim(vec![Par { k, lv: 0 }; 2]),
+            // Berbeda-beda: dua paragraf yang tandanya juga berbeda.
+            None => vec![Par { k: Sign::Dot, lv: 0 }, Par { k: Sign::Num, lv: 0 }],
+        },
+        ..first.clone()
+    }
 }
 
 /// Kotak: kiri, atas, lebar, tinggi.
@@ -583,7 +993,7 @@ mod tests {
     #[test]
     fn numbers_and_tables_go_to_their_own_spots() {
         let (dress, mut d) = (Dress::tilik("nila"), Deck::default());
-        let live = Run::Live { live: Link { card: 2, ..Link::default() }, s: "42".into() };
+        let live = Run::live(Link { card: 2, ..Link::default() }, "42");
         let table = El { t: T::Chart, card: Some(3), viz: json!({ "type": "table" }), ..text("", false) };
         let s = Slide { els: vec![text("Hello", true), El { runs: vec![live.clone()], ..text("", true) }, table], ..Slide::default() };
         let n = d.change(&s, dress.kind("Big number").unwrap());
@@ -599,11 +1009,189 @@ mod tests {
     }
 
     #[test]
+    fn changed_parts_and_copies_survive_another_kind() {
+        let (dress, mut d) = (Dress::tilik("nila"), Deck::default());
+        let kind = |k: &str| dress.kind(k).unwrap();
+        let mut s = d.slide(kind("Points"));
+        let two = s.els.iter().position(|e| e.runs == [Run::word("2")]).unwrap();
+        (s.els[two].runs, s.els[two].mine) = (vec![Run::word("B")], true);
+        let copy = El { id: "copy".into(), ..s.els[two].clone().twin(10.0, 10.0) };
+        assert!(!copy.kit && !copy.mine);
+        s.els.push(copy);
+        let box_ = s.els.iter().position(|e| e.t == T::Box).unwrap();
+        (s.els[box_].c, s.els[box_].mine) = ("x".into(), true);
+        let says = |s: &Slide, t: &str| s.els.iter().filter(|e| e.runs == [Run::word(t)]).count();
+
+        // Jenis yang sama: tidak ada yang jadi dua.
+        let again = d.change(&s, kind("Points"));
+        assert_eq!((says(&again, "1"), says(&again, "2"), says(&again, "3")), (1, 0, 1));
+        // Salinannya tulisan biasa, jadi mengisi judul yang masih kosong.
+        assert_eq!((says(&again, "B"), again.els.len()), (2, s.els.len() - 1));
+        assert!(again.els[0].c == "x" && again.els[0].kit);
+
+        // Jenis lain: yang diubah dan salinannya tetap ada, sisanya dilepas.
+        let other = d.change(&s, kind("Table"));
+        assert_eq!((says(&other, "1"), says(&other, "3")), (0, 0));
+        assert_eq!(says(&other, "B"), 2);
+        assert_eq!((other.els[0].t, other.els[0].c.as_str(), other.els[0].kit), (T::Box, "x", false));
+        assert!(other.els.iter().all(|e| e.t != T::Art));
+    }
+
+    fn boxes(l: &[(&str, f64, f64, &str)]) -> Vec<El> {
+        l.iter().map(|(id, x, w, g)| El { id: id.to_string(), t: T::Box, x: *x, y: *x, w: *w, h: *w, g: g.to_string(), ..El::default() }).collect()
+    }
+    #[test]
+    fn items_line_up_with_the_edges_of_the_selection() {
+        let all = boxes(&[("a", 10.0, 20.0, ""), ("b", 50.0, 50.0, ""), ("c", 30.0, 10.0, "")]);
+        let xs = |l: Vec<Put>| l.iter().map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(xs(align(&all, true, -1)), [10.0, 10.0, 10.0]);
+        assert_eq!(xs(align(&all, true, 0)), [45.0, 30.0, 50.0]);
+        assert_eq!(xs(align(&all, true, 1)), [80.0, 50.0, 90.0]);
+        // Mendatar: hanya atasnya yang berubah.
+        assert_eq!(align(&all, false, -1)[1], ("b".into(), 50.0, 10.0));
+        assert!(align(&[], true, 0).is_empty());
+    }
+    #[test]
+    fn gaps_become_equal_and_the_outer_items_stay() {
+        let all = boxes(&[("c", 90.0, 10.0, ""), ("a", 0.0, 20.0, ""), ("b", 22.0, 30.0, "")]);
+        assert_eq!(spread(&all, true), [("a".into(), 0.0, 0.0), ("b".into(), 40.0, 22.0), ("c".into(), 90.0, 90.0)]);
+        assert!(spread(&all[..2], true).is_empty());
+    }
+    #[test]
+    fn a_group_moves_as_one_unless_it_is_all_there_is() {
+        let all = boxes(&[("a", 10.0, 10.0, "g"), ("b", 30.0, 10.0, "g"), ("c", 100.0, 10.0, "")]);
+        // Jarak di dalam kelompoknya tetap.
+        assert_eq!(align(&all, true, 1).iter().map(|p| p.1).collect::<Vec<_>>(), [80.0, 100.0, 100.0]);
+        assert_eq!(align(&all[..2], true, -1).iter().map(|p| p.1).collect::<Vec<_>>(), [10.0, 10.0]);
+    }
+    #[test]
+    fn a_group_stays_together_and_copies_get_their_own() {
+        let mut l = boxes(&[("a", 0.0, 1.0, ""), ("b", 0.0, 1.0, ""), ("c", 0.0, 1.0, ""), ("d", 0.0, 1.0, "")]);
+        bundle(&mut l, &["a".into(), "c".into()], "g1");
+        assert_eq!(l.iter().map(|e| &*e.id).collect::<String>(), "bacd");
+        assert_eq!(mates(&l, "c"), ["a", "c"]);
+        assert_eq!(mates(&l, "d"), ["d"]);
+
+        let mut d = Deck { seq: 4, ..Deck::default() };
+        let mut two: Vec<El> = l.iter().filter(|e| !e.g.is_empty()).cloned().collect();
+        d.regroup(&mut two);
+        assert!(two[0].g == two[1].g && !two[0].g.is_empty() && two[0].g != "g1");
+        // Satu anggota yang disalin sendirian bukan kelompok lagi.
+        let mut one = vec![l[1].clone()];
+        d.regroup(&mut one);
+        assert_eq!(one[0].g, "");
+    }
+    #[test]
+    fn mixed_choices_are_not_shown_as_one() {
+        let one = |s: f64, c: &str| El { t: T::Text, s, c: c.into(), ..El::default() };
+        let e = blend(&[one(20.0, ""), one(20.0, "ink")]);
+        assert_eq!((e.s, &*e.c, &*e.a), (20.0, "ink", ""));
+        let e = blend(&[one(20.0, ""), El { a: "mid".into(), b: 700, ..one(30.0, "p") }]);
+        assert!(e.s.is_nan() && e.c.is_empty() && e.a == "-" && e.b == 0);
+    }
+
+    #[test]
+    fn a_new_slide_follows_the_open_one() {
+        let dress = Dress::tilik("nila");
+        assert_eq!(dress.after("Points").unwrap().id, "Points");
+        assert_eq!(dress.after("Cover").unwrap().id, "Chart");
+        assert_eq!(dress.after("gone").unwrap().id, "Chart");
+        assert!(Dress { kinds: Rc::default(), ..dress }.after("Cover").is_none());
+    }
+
+    #[test]
+    fn layers_move_one_step_at_a_time() {
+        let els = |l: &[(&str, bool)]| l.iter().map(|(id, under)| El { id: id.to_string(), under: *under, ..El::default() }).collect::<Vec<_>>();
+        let run = |l: &[(&str, bool)], ids: &[&str], up: bool, every: bool| {
+            let mut l = els(l);
+            nudge_order(&mut l, &ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(), up, every);
+            l.iter().map(|e| format!("{}{}", e.id, if e.under { "_" } else { "" })).collect::<Vec<_>>().join(" ")
+        };
+        let abc = [("a", false), ("b", false), ("c", false)];
+        assert_eq!(run(&abc, &["a"], true, false), "b a c");
+        assert_eq!(run(&abc, &["c"], false, false), "a c b");
+        assert_eq!(run(&abc, &["a", "b"], true, false), "c a b");
+        // Yang sudah di ujung tidak saling bertukar.
+        assert_eq!(run(&abc, &["b", "c"], true, false), "a b c");
+        assert_eq!(run(&abc, &["a", "b"], false, false), "a b c");
+        // Yang tampil di semua slide melewati isi slide.
+        let mixed = [("a", true), ("b", true), ("c", false)];
+        assert_eq!(run(&mixed, &["a"], true, true), "b_ a_ c");
+        assert_eq!(run(&mixed, &["a", "b"], true, true), "a b c");
+        assert_eq!(run(&mixed, &["c"], false, true), "a_ b_ c_");
+        assert_eq!(run(&mixed, &["c"], true, true), "a_ b_ c");
+    }
+
+    #[test]
+    fn plain_text_is_saved_as_before_and_styled_text_comes_back() {
+        let look = Flair { b: Some(true), c: "p~40".into(), ..Flair::default() };
+        let e = El { t: T::Text, runs: vec![Run::word("Up "), Run::part("a lot", look.clone()), Run::live(Link { card: 3, ..Link::default() }, "12").dressed(Flair { i: true, ..Flair::default() })], li: vec![Par { k: Sign::Num, lv: 1 }], ..El::default() };
+        let v = json!(e);
+        assert_eq!(v["runs"][0], "Up ");
+        assert_eq!(v["runs"][1], json!({ "w": "a lot", "b": true, "c": "p~40" }));
+        assert_eq!(v["li"], json!([{ "k": "num", "lv": 1 }]));
+        assert_eq!(serde_json::from_value::<El>(v).unwrap(), e);
+        // Yang tersimpan sebelum ada gaya per kata.
+        let old: El = serde_json::from_value(json!({ "t": "text", "runs": ["Up ", { "live": { "card": 3 }, "s": "12" }] })).unwrap();
+        assert_eq!(old.runs, [Run::word("Up "), Run::live(Link { card: 3, ..Link::default() }, "12")]);
+        assert!(json!(old).get("li").is_none());
+    }
+    #[test]
+    fn numbers_in_a_list_count_per_level() {
+        let par = |c: char| match c {
+            '.' => Par { k: Sign::Dot, lv: 0 },
+            '-' => Par::default(),
+            c => Par { k: Sign::Num, lv: c as u8 - b'0' },
+        };
+        let run = |s: &str, lines: &str| labels(&s.chars().map(par).collect::<Vec<_>>(), lines.split('|')).join(" ");
+        assert_eq!(run("0011200", "a|b|c|d|e|f|g"), "1. 2. a. b. i. 3. 4.");
+        assert_eq!(run("0-0", "a|b|c"), "1.  1.");
+        assert_eq!(run("0.0", "a|b|c"), "1. \u{2022} 1.");
+        // Baris yang kosong tidak memakan nomor.
+        assert_eq!(run("000", "a||c"), "1. 2. 2.");
+        assert_eq!((letters(27), roman(14)), ("aa".into(), "xiv".into()));
+    }
+    #[test]
+    fn styles_stay_on_their_words_and_numbers_stay_linked() {
+        let red = Flair { c: "#ff0000".into(), ..Flair::default() };
+        let mut t = Told::from("Up ");
+        t.push("12\nmore", red.clone());
+        assert_eq!(t.looks, [(3, 5, red.clone()), (6, 10, red.clone())]);
+        let live = Run::live(Link { card: 1, ..Link::default() }, "12");
+        assert_eq!(tint(vec![Run::word("Up "), live.clone(), Run::word("\nmore")], &t), [Run::word("Up "), live.dressed(red.clone()), Run::word("\n"), Run::part("more", red)]);
+    }
+    #[test]
+    fn an_empty_spot_passes_its_bullets_on() {
+        let dot = Par { k: Sign::Dot, lv: 0 };
+        let mut e = El { ph: true, li: vec![dot], ..text("", false) };
+        e.fill(vec![Run::word("One\nTwo")]);
+        assert_eq!((e.ph, &e.li[..]), (false, &[dot, dot][..]));
+        // Yang sudah berisi mengikuti isinya sendiri.
+        e.fill(vec![Run::word("One\nTwo\nThree")]);
+        assert_eq!(e.li, [dot, dot]);
+        e.mark(|p| p.step(1));
+        assert_eq!(e.li, [Par { lv: 1, ..dot }, Par { lv: 1, ..dot }]);
+        e.mark(|p| p.sign(Sign::None));
+        assert!(e.li.is_empty());
+    }
+    #[test]
+    fn several_texts_are_bold_only_when_all_of_them_are() {
+        let bold = El { runs: vec![Run::part("One", Flair { b: Some(true), ..Flair::default() }), Run::word("\n")], ..text("", false) };
+        assert!(bold.bold() && !text("Two", false).bold());
+        assert!(blend(&[bold.clone(), El { b: 700, ..text("Two", false) }]).bold());
+        assert!(!blend(&[bold.clone(), text("Two", false)]).bold());
+        assert_eq!(blend(&[bold.clone(), text("Two", false)]).sign(), Some(Sign::None));
+        let mut dots = bold.clone();
+        dots.mark(|p| p.sign(Sign::Dot));
+        assert_eq!((dots.sign(), blend(&[dots.clone(), bold]).sign()), (Some(Sign::Dot), None));
+    }
+
+    #[test]
     fn typing_keeps_the_numbers_that_were_not_touched() {
-        let live = |card: i64, s: &str| Run::Live { live: Link { card, ..Link::default() }, s: s.into() };
+        let live = |card: i64, s: &str| Run::live(Link { card, ..Link::default() }, s);
         let old = [Run::word("Revenue "), live(1, "10"), Run::word(" of "), live(2, "20")];
         let now = |l: &Link| (l.card == 1).then(|| "12".to_string());
-        assert_eq!(told(&old, now), ("Revenue 12 of 20".into(), vec![(8, 10), (14, 16)]));
+        assert_eq!(told(&old, now), Told { nums: vec![(8, 10), (14, 16)], ..Told::from("Revenue 12 of 20") });
         assert_eq!(split(&old, now, "Up to 12 from 20!"), [Run::word("Up to "), live(1, "12"), Run::word(" from "), live(2, "20"), Run::word("!")]);
         assert_eq!(split(&old, now, "Up to 13 from 20"), [Run::word("Up to 13 from "), live(2, "20")]);
         assert!(split(&old, now, "").is_empty());

@@ -107,11 +107,12 @@ pub fn strokes(g: &Sketch) -> Vec<Value> {
         }
         Op::Tight { s, x, y, size, gap, color } => json!({ "k": "text", "s": s, "x": x, "y": y, "w": crate::sketch::tight_wide(s, *size, *gap), "b": 700, "z": size, "c": ink(*color), "font": SANS, "gap": gap * size }),
         Op::Word { s, x, y, font, color } => {
-            // Ditulis Type::css, jadi bentuknya selalu "500 20.00px 'Nama'".
-            let mut p = font.splitn(3, ' ');
+            // Ditulis Type::css, jadi bentuknya selalu "500 20.00px 'Nama'", dengan "italic " di depannya kalau miring.
+            let upright = font.strip_prefix("italic ");
+            let mut p = upright.unwrap_or(font).splitn(3, ' ');
             let weight: u16 = p.next().and_then(|v| v.parse().ok()).unwrap_or(500);
             let size: f64 = p.next().and_then(|v| v.trim_end_matches("px").parse().ok()).unwrap_or(20.0);
-            json!({ "k": "text", "s": s, "x": x, "y": y, "b": weight, "z": size, "c": ink(*color), "font": p.next().unwrap_or_default().trim_matches('\'') })
+            json!({ "k": "text", "s": s, "x": x, "y": y, "b": weight, "i": upright.is_some(), "z": size, "c": ink(*color), "font": p.next().unwrap_or_default().trim_matches('\'') })
         }
         Op::Turn { x, y, angle } => json!({ "k": "turn", "x": x, "y": y, "a": angle }),
         Op::Grow { x, y, by } => json!({ "k": "grow", "x": x, "y": y, "by": by }),

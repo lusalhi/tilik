@@ -52,7 +52,7 @@ fn kind_of(dress: &Dress, name: &str) -> Sort {
 /// Isi tulisan pertama yang masih kosong dan cocok.
 fn write(s: &mut Slide, only: impl Fn(&El) -> bool, runs: Vec<Run>) {
     if let Some(e) = s.els.iter_mut().find(|e| e.ph && only(e)) {
-        (e.ph, e.runs) = (false, runs);
+        e.fill(runs);
     }
 }
 /// Satu slide dari satu kartu dashboard, atau dari beberapa kartu angka sekaligus.
@@ -104,7 +104,7 @@ pub fn slide_of(d: &mut Deck, dress: &Dress, tiles: &[Tile]) -> Option<Slide> {
     }
     for (i, t) in tiles.iter().enumerate() {
         let tag = i as u8 + 1;
-        let live = Run::Live { live: Link { card: t.card_id?, what: String::new(), how: "short".into() }, s: "\u{2026}".into() };
+        let live = Run::live(Link { card: t.card_id?, what: String::new(), how: "short".into() }, "\u{2026}");
         write(&mut s, |e| e.num && e.tag == tag, vec![live]);
         write(&mut s, |e| !e.num && e.tag == tag, vec![Run::word(&title_of(t))]);
     }

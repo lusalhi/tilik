@@ -1,17 +1,19 @@
 //! Halaman presentasi: bilah alatnya, daftar slide, catatan, dan tampilan layar penuh.
 use crate::app::{Page, Shell};
 use crate::ask::old_bar;
+use crate::clip;
 use crate::data::{Card, Fail, get, post};
-use crate::deck::{Dress, Slide, Template, W, H};
+use crate::deck::{Dress, El, Sign, Slide, T, Template, W, H};
 use crate::easel::easel;
 use crate::format::{ago, count};
 use crate::look::*;
 use crate::over::{Row, groups, item, risky};
 use crate::pane::pane;
 use crate::picks;
+use crate::quill::Wear;
 use crate::saves::{Meta, history, save_form, work};
 use crate::sketch::Sketch;
-use crate::slides::{File, Show};
+use crate::slides::{File, Show, Zone};
 use crate::soft::*;
 use crate::stage::sized;
 use crate::ui::*;
@@ -78,8 +80,14 @@ pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>,
     cleanup(move || sh.full.set(false));
     keys(s);
     let tight = computed(crate::app::slim);
+    // Setelah memakai bagian lain, Delete tidak lagi menghapus slide. Klik di sebuah tombol tidak selalu memindahkan fokus, jadi tetikusnya ikut dilihat.
+    let left = move |_: &MouseEvent| s.zone.set(Zone::Other);
+    let (top, low, right) = (element_ref(), element_ref(), element_ref());
+    for me in [&top, &low, &right] {
+        me.on_focus_in(move || s.zone.set(Zone::Other));
+    }
     view().flex_1().min_h(p(0.0))
-        .child(head(s))
+        .child(head(s).element_ref(&top).on_mouse_up(left))
         .child(dynamic(move || {
             let o = s.old.get()?;
             Some(view().px(p(18.0)).py(p(8.0)).flex_none().border_b(p(1.0)).border_b_color(LINE).child(old_bar(&o.at, "", move || s.leave_old())))
@@ -89,8 +97,8 @@ pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>,
                 let w = if tight.get() { SMALL * 0.6 } else { SMALL };
                 untracked(|| rail(s, w.round()))
             }))
-            .child(view().flex_1().min_w(p(0.0)).child(easel(s)).child(foot(s)))
-            .child(pane(s)))
+            .child(view().flex_1().min_w(p(0.0)).child(easel(s)).child(foot(s).element_ref(&low).on_mouse_up(left)))
+            .child(pane(s).element_ref(&right).on_mouse_up(left)))
         .child(when(move || s.playing.get(), move || play(s)))
 }
 
@@ -109,15 +117,61 @@ fn keys(s: Show) {
     if !apple() {
         on("mod+y", calm(), |s| s.redo());
     }
-    on("delete", calm(), |s| s.remove());
-    on("backspace", calm(), |s| s.remove());
+    for key in ["delete", "backspace"] {
+        on(key, calm(), |s| if s.sel.with_untracked(|l| l.is_empty()) && s.zone.get_untracked() == Zone::Rail {
+            drop_open(s);
+        } else {
+            s.remove();
+        });
+    }
+    on("ctrl+m", calm(), |s| if s.tpl {
+        crate::maker::new_kind(s);
+    } else if let Some(k) = s.dress.with_untracked(|d| d.after(&s.here.with_untracked(|h| h.kind.clone())).cloned()) {
+        s.new_slide(&k);
+    });
+    if !s.tpl {
+        on("f5", always(), |s| {
+            s.finish();
+            s.step(-10000);
+            present(s);
+        });
+        on("shift+f5", always(), present);
+    }
+    on("mod+]", hold(), |s| s.shift(true));
+    on("mod+[", hold(), |s| s.shift(false));
+    on("mod+shift+]", calm(), |s| s.stack(true));
+    on("mod+shift+[", calm(), |s| s.stack(false));
+    // Tab berpindah elemen selama kanvas yang dipakai. Di elemen terakhir Tab kembali seperti biasa, supaya tidak ada yang terjebak.
+    for (key, by) in [("tab", 1), ("shift+tab", -1)] {
+        let to = computed(move || if s.zone.get() == Zone::Canvas && s.typing.with(Option::is_none) { s.beside(by) } else { None });
+        effect(move || if let Some(id) = to.get() {
+            on_key_with(key, KeyOptions { over_focused: OverFocused::Always, ..hold() }, move |_| if free() {
+                s.pick(s.whole(std::slice::from_ref(&id)));
+            });
+        });
+    }
+    // Selama mengetik, tombol yang sama diurus penyuntingnya untuk bagian yang ditandai.
+    on("mod+b", calm(), |s| style(s, El::bold, Wear::Bold));
+    on("mod+i", calm(), |s| style(s, El::slant, Wear::Italic));
+    on("mod+u", calm(), |s| style(s, El::line, Wear::Line));
+    on("mod+shift+7", calm(), |s| dots(s, Sign::Num));
+    on("mod+shift+8", calm(), |s| dots(s, Sign::Dot));
     on("mod+d", calm(), |s| s.twin());
-    on("mod+c", calm(), |s| s.copy());
+    on("mod+c", calm(), clip::copy);
     on("mod+x", calm(), |s| {
-        s.copy();
+        clip::copy(s);
         s.remove();
     });
-    on("mod+v", calm(), |s| s.paste());
+    if cfg!(target_arch = "wasm32") {
+        // Di browser tombolnya dibiarkan, supaya halamannya menerima isi papan klip tanpa menanyakan izin.
+        on_host_event("paste", move |v| if free() {
+            clip::handed(s, v);
+        });
+    } else {
+        on("mod+v", calm(), clip::paste);
+    }
+    on("mod+g", calm(), |s| s.group());
+    on("mod+shift+g", calm(), |s| s.ungroup());
     on("mod+a", calm(), |s| {
         let ids = s.here.with_untracked(|h| h.els.iter().map(|e| e.id.clone()).collect());
         s.pick(ids);
@@ -135,11 +189,24 @@ fn keys(s: Show) {
                     // Tanpa yang dipilih, panah berpindah slide.
                     s.step((x + y) as isize);
                 } else {
-                    s.change_sel("nudge", |e| (e.x, e.y) = (e.x + x * by, e.y + y * by));
+                    s.nudge(x * by, y * by);
                 }
             });
         }
     }
+}
+
+/// Nyalakan atau matikan gaya semua tulisan yang dipilih.
+fn style(s: Show, now: fn(&El) -> bool, make: fn(bool) -> Wear) {
+    let one = crate::deck::blend(&words(s));
+    s.wear("", &make(!now(&one)));
+}
+fn dots(s: Show, k: Sign) {
+    let on = crate::deck::blend(&words(s)).sign() == Some(k);
+    s.mark(|p| p.sign(if on { Sign::None } else { k }));
+}
+fn words(s: Show) -> Vec<El> {
+    s.chosen().into_iter().filter(|e| e.t == T::Text).collect()
 }
 
 /// Tombol di bilah atas. Di jendela yang sempit tinggal ikonnya.
@@ -263,7 +330,10 @@ fn rail(s: Show, small: f64) -> View {
         view().flex_row().items_start().gap(p(8.0)).h(p(step)).flex_none().pb(p(10.0)).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(move || SharedString::from(format!("Slide {}", n.get() + 1)))
             .opacity(move || if carry.with(|c| c.as_ref().is_some_and(|c| c.0 == b)) { 0.5f32 } else { 1.0 })
             .claim_touches(TouchClaim::on_start())
-            .on_press(move || s.go(&c))
+            .on_press(move || {
+                s.go(&c);
+                s.zone.set(Zone::Rail);
+            })
             .on_responder_move(move |e: &ResponderEvent| {
                 let by = e.gesture.delta.y.0 as f64;
                 if by.abs() < 5.0 && carry.with_untracked(Option::is_none) {
@@ -303,6 +373,18 @@ fn rail(s: Show, small: f64) -> View {
                 .child(icon("plus", 14.0)).child(say(if s.tpl { "Kind" } else { "Slide" }, 600, 13.5, 20.0))
                 .on_press(move || if s.tpl { crate::maker::new_kind(s) } else { picks::kinds(s, &me, true) })
         })
+}
+/// Hapus slide yang terbuka lewat tombol papan ketik. Bisa langsung diurungkan dari pemberitahuannya.
+fn drop_open(s: Show) {
+    let all = s.now.with_untracked(|f| f.deck.slides.len());
+    s.drop_slide(&s.at.get_untracked());
+    let now = s.now.get_untracked();
+    if now.deck.slides.len() < all {
+        // Yang diurungkan hanya penghapusan ini, bukan suntingan sesudahnya.
+        s.sh.toast(if s.tpl { "Kind of slide deleted." } else { "Slide deleted." }, false, Some(("Undo", Rc::new(move || if s.home.is_live() && s.now.with_untracked(|n| Rc::ptr_eq(n, &now)) {
+            s.undo();
+        }))));
+    }
 }
 fn slide_menu(s: Show, id: String) -> Vec<Row> {
     let (a, b, c, d) = (id.clone(), id.clone(), id.clone(), id);

@@ -137,7 +137,7 @@ fn flat(x: &Item) -> bool {
 
 // Menambah isi
 
-fn fresh(s: Show, e: El) -> El {
+pub fn fresh(s: Show, e: El) -> El {
     // Di pembuat template, yang ditambahkan sendiri terkunci di tempatnya.
     El { fix: s.tpl, ..e }
 }
@@ -183,7 +183,7 @@ fn put_card(s: Show, id: i64, spot: Option<El>) {
 /// Judul slide yang masih kosong memakai nama datanya.
 fn title(l: &mut Slide, name: &str) {
     if let Some(e) = l.els.iter_mut().find(|e| e.t == T::Text && e.f && !e.num && e.ph) {
-        (e.ph, e.runs) = (false, vec![Run::word(name)]);
+        e.fill(vec![Run::word(name)]);
     }
 }
 /// Daftar pertanyaan tersimpan.
@@ -323,7 +323,7 @@ fn numbers(s: Show, take: TakeFact) -> View {
 }
 /// Angka baru sebagai tulisan besar, dengan namanya di bawah.
 fn put_number(s: Show, l: Link, f: &Fact, _: &str) {
-    let big = El { t: T::Text, f: true, s: 96.0, x: 240.0, y: 190.0, w: 480.0, h: 100.0, a: "mid".into(), runs: vec![Run::Live { live: l, s: f.short.clone() }], ..El::default() };
+    let big = El { t: T::Text, f: true, s: 96.0, x: 240.0, y: 190.0, w: 480.0, h: 100.0, a: "mid".into(), runs: vec![Run::live(l, f.short.clone())], ..El::default() };
     let name = El { t: T::Text, s: 24.0, b: 600, x: 240.0, y: 300.0, w: 480.0, h: 33.0, a: "mid".into(), runs: vec![Run::word(&f.name)], ..El::default() };
     s.add(vec![big, name]);
 }
@@ -347,6 +347,14 @@ pub fn fill_by(s: Show, e: &El, me: &ElementRef) {
     let e = e.clone();
     s.sh.panel_by(me, if e.num { 356.0 } else { 264.0 }, move || filler(s, &e));
 }
+/// Isi tempat kosong untuk gambar di slide ini.
+pub fn hang(s: Show, at: &str, id: &str, x: &Picture) {
+    s.edit("", |d| for o in d.slides.iter_mut().flat_map(|l| &mut l.els).filter(|o| o.id == id) {
+        (o.t, o.want) = (T::Pic, String::new());
+        wear(o, x);
+    });
+    s.pick_on(at, vec![id.into()]);
+}
 fn filler(s: Show, e: &El) -> View {
     let (sh, e) = (s.sh, e.clone());
     if e.num {
@@ -356,10 +364,10 @@ fn filler(s: Show, e: &El) -> View {
             s.edit("", |d| if let Some(one) = d.slides.iter_mut().find(|x| x.id == at) {
                 for x in &mut one.els {
                     if x.id == e.id {
-                        (x.ph, x.runs) = (false, vec![Run::Live { live: l.clone(), s: f.short.clone() }]);
+                        (x.ph, x.runs) = (false, vec![Run::live(l.clone(), f.short.clone())]);
                     } else if x.tag == e.tag && e.tag > 0 && x.ph && !x.num {
                         // Namanya ikut terisi.
-                        (x.ph, x.runs) = (false, vec![Run::word(&f.name)]);
+                        x.fill(vec![Run::word(&f.name)]);
                     }
                 }
             });
@@ -367,13 +375,7 @@ fn filler(s: Show, e: &El) -> View {
     }
     if e.want == "picture" {
         let at = s.at.get_untracked();
-        return album(s, Rc::new(move |x| {
-            s.edit("", |d| for o in d.slides.iter_mut().flat_map(|l| &mut l.els).filter(|o| o.id == e.id) {
-                (o.t, o.want) = (T::Pic, String::new());
-                wear(o, &x);
-            });
-            s.pick_on(&at, vec![e.id.clone()]);
-        }));
+        return album(s, Rc::new(move |x| hang(s, &at, &e.id, &x)));
     }
     let want = e.want.clone();
     asked(s, &want, Rc::new(move |id| {
@@ -384,12 +386,13 @@ fn filler(s: Show, e: &El) -> View {
 /// Cara menulis satu angka yang mengikuti data, atau ganti angkanya.
 pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
     let Some((_, e)) = s.find(id) else { return };
-    let Some(Run::Live { live, s: was }) = e.runs.get(nth).cloned() else { return };
+    let Some(Run::Live { live, s: was, .. }) = e.runs.get(nth).cloned() else { return };
     let fact = untracked(|| facts_of(s, live.card)).and_then(|all| all.into_iter().find(|f| f.id == live.what || live.what.is_empty()));
     let put = {
         let id = id.to_string();
         move |r: Run| s.change("", std::slice::from_ref(&id), |e| if let Some(x) = e.runs.get_mut(nth) {
-            *x = r.clone();
+            // Gayanya tetap.
+            *x = r.clone().dressed(x.look());
         })
     };
     let mut rows = Vec::new();
@@ -399,7 +402,7 @@ pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
             for (how, t) in [("short", f.short.clone()), ("", f.full.clone())] {
                 let (put, l) = (put.clone(), Link { how: how.into(), ..live.clone() });
                 let shown = t.clone();
-                rows.push(choice(t, live.how == how, move || put(Run::Live { live: l.clone(), s: shown.clone() })));
+                rows.push(choice(t, live.how == how, move || put(Run::live(l.clone(), shown.clone()))));
             }
             rows.push(Row::Line);
         }
@@ -413,7 +416,7 @@ pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
                 let again = again.clone();
                 numbers(s, Rc::new(move |l, f, _| {
                     sh.shut();
-                    again(Run::Live { live: l, s: f.short.clone() });
+                    again(Run::live(l, f.short.clone()));
                 }))
             });
         }),
@@ -441,13 +444,23 @@ impl Picture {
 pub fn wear(e: &mut El, x: &Picture) {
     (e.pic, e.pw, e.tall, e.alt) = (Some(x.id), x.w, x.h, x.name.clone());
 }
+/// Letak ini, atau sedikit di sampingnya kalau sudah ada elemen yang persis di sana.
+pub fn beside(s: Show, on: &str, (mut x, mut y): (f64, f64)) -> (f64, f64) {
+    s.now.with_untracked(|f| if let Some(l) = f.deck.slides.iter().find(|l| l.id == on) {
+        while x < W - 40.0 && y < H - 40.0 && l.els.iter().any(|e| (e.x, e.y) == (x, y)) {
+            (x, y) = (x + 16.0, y + 16.0);
+        }
+    });
+    (x, y)
+}
 /// on: slide tempat gambarnya ditaruh, karena yang terbuka bisa berganti selama gambarnya dikirim.
-fn put_picture(s: Show, on: &str, x: &Picture, at: Option<(f64, f64)>) {
+pub fn put_picture(s: Show, on: &str, x: &Picture, at: Option<(f64, f64)>) {
     let (mut left, mut top, w, h) = fitted(x.w, x.h);
     if let Some((x, y)) = at.filter(|(x, y)| (0.0..=W).contains(x) && (0.0..=H).contains(y)) {
         // Tengahnya di titik itu, tapi tidak keluar dari slidenya.
         (left, top) = ((x - w / 2.0).clamp(0.0, W - w).round(), (y - h / 2.0).clamp(0.0, H - h).round());
     }
+    (left, top) = beside(s, on, (left, top));
     let mut e = fresh(s, El { t: T::Pic, x: left, y: top, w, h, ..El::default() });
     wear(&mut e, x);
     s.add_to(on, vec![e]);
@@ -708,7 +721,7 @@ fn branch(d: &mut Deck, from: &Slide, id: &str, v: &Value) -> Slide {
     x.picked.insert(id.into(), json!({ "op": "=", "args": [v] }));
     if let Some(e) = x.els.iter_mut().find(|e| e.t == T::Text && e.f && !e.num && !e.kit) {
         if e.ph {
-            (e.ph, e.runs) = (false, vec![Run::word(&name)]);
+            e.fill(vec![Run::word(&name)]);
         } else {
             e.runs.insert(0, Run::word(&format!("{name}: ")));
         }

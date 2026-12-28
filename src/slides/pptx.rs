@@ -2,7 +2,7 @@
 //! ikut jadi tata letak.
 use super::draw::{Move, Room, Step, meet, room, steps};
 use super::faces::{CARRIED, eot};
-use super::{Added, Ask, At, Cell, Edge, H, Ink, Item, Look, Op, Page, Paint, Photo, Photos, Table, Text, W, Word, graph};
+use super::{Added, Ask, At, Bit, Cell, Edge, H, Ink, Item, Look, Op, Page, Paint, Par, Photo, Photos, Table, Text, W, Word, graph};
 use crate::types::{Fail, Res};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -244,8 +244,9 @@ impl Canvas<'_, '_> {
         Ok(())
     }
     /// Cara menulis hurufnya. Dipakai untuk tulisannya sendiri dan untuk contoh di jenis slide.
-    fn letters(&self, tag: &str, t: &Text, dim: f64) -> String {
-        format!(r#"<{tag} sz="{:.0}" b="{}" i="0" dirty="0">{}<a:latin typeface="{}"/></{tag}>"#, (t.size * 100.0).round().clamp(100.0, 400_000.0), t.bold as u8, self.book.dyes.solid(t.c.dim(dim)), if t.head { "+mj-lt" } else { "+mn-lt" })
+    fn letters(&self, tag: &str, t: &Text, r: &Bit, dim: f64) -> String {
+        let under = if r.u { r#" u="sng""# } else { "" };
+        format!(r#"<{tag} sz="{:.0}" b="{}" i="{}"{under} dirty="0">{}<a:latin typeface="{}"/></{tag}>"#, (t.size * 100.0).round().clamp(100.0, 400_000.0), r.b as u8, r.i as u8, self.book.dyes.solid(r.c.dim(dim)), if t.head { "+mj-lt" } else { "+mn-lt" })
     }
     fn text(&mut self, at: &At, t: &Text) {
         let dim = at.dim.unwrap_or(1.0);
@@ -260,21 +261,36 @@ impl Canvas<'_, '_> {
             Some(n) => (r#"<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>"#, format!(r#"<p:nvPr><p:ph type="body" sz="quarter" idx="{n}"/></p:nvPr>"#)),
             None => (r#"<p:cNvSpPr txBox="1"/>"#, if self.place == Place::Slide { "<p:nvPr/>" } else { r#"<p:nvPr userDrawn="1"/>"# }.to_string()),
         };
-        let para = |tag: &str, more: &str| {
+        let bare = Bit { b: t.bold, c: t.c, ..Bit::default() };
+        let same: Vec<Par> = if t.pars.is_empty() { t.s.split('\n').map(|l| Par { runs: vec![Bit { s: l.into(), ..bare.clone() }], ..Par::default() }).collect() } else { Vec::new() };
+        let pars = if t.pars.is_empty() { &same } else { &t.pars };
+        let para = |tag: &str, p: &Par, more: &str| {
             let side = ["l", "ctr", "r"][t.a.min(2) as usize];
-            format!(r#"<{tag} marL="0" indent="0" algn="{side}"><a:lnSpc><a:spcPct val="{:.0}"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:buNone/>{more}</{tag}>"#, t.line * 100_000.0)
+            let sign = match (p.li.as_str(), p.lv % 3) {
+                ("dot", _) => r#"<a:buFont typeface="Arial"/><a:buChar char="&#8226;"/>"#,
+                ("num", 0) => r#"<a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod"/>"#,
+                ("num", 1) => r#"<a:buFont typeface="+mj-lt"/><a:buAutoNum type="alphaLcPeriod"/>"#,
+                ("num", _) => r#"<a:buFont typeface="+mj-lt"/><a:buAutoNum type="romanLcPeriod"/>"#,
+                _ => "<a:buNone/>",
+            };
+            let (lv, step) = if p.li.is_empty() { (0, 0) } else { (p.lv.min(8) as i64, emu(t.step)) };
+            // Tingkatnya hanya untuk isi tulisannya. Contoh gaya di jenis slide sudah bernama menurut tingkatnya.
+            let level = if lv > 0 && tag == "a:pPr" { format!(r#" lvl="{lv}""#) } else { String::new() };
+            format!(r#"<{tag} marL="{}" indent="{}"{level} algn="{side}"><a:lnSpc><a:spcPct val="{:.0}"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef>{sign}{more}</{tag}>"#, step * (lv + 1), -step, t.line * 100_000.0)
         };
-        let letters = self.letters("a:rPr", t, dim);
         // Contoh di jenis slide menentukan gaya tulisan yang nanti diketik di tempat itu.
-        let style = if spot.is_some() && self.place == Place::Kind { para("a:lvl1pPr", &self.letters("a:defRPr", t, dim)) } else { String::new() };
+        let style = if spot.is_some() && self.place == Place::Kind { para("a:lvl1pPr", &pars[0], &self.letters("a:defRPr", t, &bare, dim)) } else { String::new() };
         let _ = write!(self.x, r#"<p:sp><p:nvSpPr>{id}{locks}{hold}</p:nvSpPr><p:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="t">{}</a:bodyPr><a:lstStyle>{style}</a:lstStyle>"#,
             frame("a:xfrm", 0.0, (at.x, at.y, at.w, at.h)), if t.fit { "<a:normAutofit/>" } else { "<a:spAutoFit/>" });
-        for l in t.s.split('\n') {
-            let _ = write!(self.x, "<a:p>{}", para("a:pPr", ""));
-            if l.is_empty() {
-                self.x += &self.letters("a:endParaRPr", t, dim);
-            } else {
-                let _ = write!(self.x, "<a:r>{letters}<a:t>{}</a:t></a:r>", esc(l));
+        for p in pars {
+            let _ = write!(self.x, "<a:p>{}", para("a:pPr", p, ""));
+            let mut any = false;
+            for r in p.runs.iter().filter(|r| !r.s.is_empty()) {
+                any = true;
+                let _ = write!(self.x, "<a:r>{}<a:t>{}</a:t></a:r>", self.letters("a:rPr", t, r, dim), esc(&r.s));
+            }
+            if !any {
+                self.x += &self.letters("a:endParaRPr", t, &bare, dim);
             }
             self.x += "</a:p>";
         }
@@ -401,7 +417,8 @@ impl Canvas<'_, '_> {
         let (cx, cy) = m.at(x + w / 2.0, t.y - RISE * t.z + h / 2.0);
         let (w, h) = (w * m.by, h * m.by);
         let gap = if t.gap == 0.0 { String::new() } else { format!(r#" spc="{:.0}""#, t.gap * m.by * 100.0) };
-        let _ = write!(out, r#"<p:sp><p:nvSpPr>{id}<p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="t"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="{}"/><a:r><a:rPr sz="{:.0}" b="{}"{gap} dirty="0">{}<a:latin typeface="+mn-lt"/></a:rPr><a:t>{}</a:t></a:r></a:p></p:txBody></p:sp>"#,
+        let slant = if t.i { r#" i="1""# } else { "" };
+        let _ = write!(out, r#"<p:sp><p:nvSpPr>{id}<p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>{}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="t"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:pPr algn="{}"/><a:r><a:rPr sz="{:.0}" b="{}"{gap}{slant} dirty="0">{}<a:latin typeface="+mn-lt"/></a:rPr><a:t>{}</a:t></a:r></a:p></p:txBody></p:sp>"#,
             frame("a:xfrm", m.turn, (cx - w / 2.0, cy - h / 2.0, w, h)), ["l", "ctr", "r"][t.a.min(2) as usize], (t.z * m.by * 100.0).round().max(100.0), (t.b >= 600) as u8, self.book.dyes.solid(t.c.dim(dim)), esc(&t.s));
     }
 }
@@ -641,6 +658,28 @@ mod tests {
             if p == ".." { _ = at.pop() } else { at.push(p) }
         }
         at.join("/")
+    }
+
+    #[test]
+    fn bullets_and_styled_words_stay_editable() {
+        let mut ask = sample();
+        ask.slides[0].items = vec![serde_json::from_value(json!({ "t": "text", "x": 0, "y": 0, "w": 400, "h": 90, "s": "One big\nTwo\n", "size": 20, "bold": false, "c": "#111111", "a": 0, "line": 1.1, "step": 26, "pars": [
+            { "li": "dot", "lv": 0, "runs": [{ "s": "One ", "c": "#111111" }, { "s": "big", "b": true, "i": true, "u": true, "c": "#ff0000" }] },
+            { "li": "num", "lv": 1, "runs": [{ "s": "Two", "c": "#111111" }] },
+            { "li": "", "lv": 0, "runs": [] }] })).unwrap()];
+        let all = files(&ask);
+        let xml = said(&all, "ppt/slides/slide1.xml");
+        let d = Document::parse(&xml).unwrap();
+        let named = |n: &str| d.descendants().filter(|x| x.tag_name().name() == n).collect::<Vec<_>>();
+        let pars = named("pPr");
+        let of = |i: usize, k: &str| pars[i].attribute(k).map(str::to_string);
+        assert_eq!((of(0, "marL"), of(0, "indent"), of(0, "lvl")), (Some("330200".into()), Some("-330200".into()), None));
+        assert_eq!((of(1, "marL"), of(1, "indent"), of(1, "lvl")), (Some("660400".into()), Some("-330200".into()), Some("1".into())));
+        assert_eq!((of(2, "marL"), of(2, "indent")), (Some("0".into()), Some("0".into())));
+        assert_eq!((named("buChar")[0].attribute("char"), named("buAutoNum")[0].attribute("type"), named("buNone").len()), (Some("\u{2022}"), Some("alphaLcPeriod"), 1));
+        let run = |i: usize, k: &str| named("rPr")[i].attribute(k).map(str::to_string);
+        assert_eq!((run(0, "b"), run(0, "i"), run(0, "u")), (Some("0".into()), Some("0".into()), None));
+        assert_eq!((run(1, "b"), run(1, "i"), run(1, "u")), (Some("1".into()), Some("1".into()), Some("sng".into())));
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub struct Word {
     /// Rata: 0 kiri, 1 tengah, 2 kanan.
     pub a: u8,
     pub b: u16,
+    /// Miring.
+    pub i: bool,
     pub z: f64,
     pub c: Ink,
     pub font: String,
@@ -123,6 +125,27 @@ pub struct Text {
     pub fit: bool,
     /// Tempatnya di jenis slidenya: 0 untuk judul, selain itu nomornya.
     pub spot: Option<u32>,
+    /// Isinya per paragraf, kalau ada poin atau kata yang bergaya sendiri. Kosong: semuanya sama, seperti di `s`.
+    pub pars: Vec<Par>,
+    /// Lebar satu tingkat poin.
+    pub step: f64,
+}
+/// Satu paragraf. li: "" biasa, "dot" poin, "num" bernomor.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Par {
+    pub li: String,
+    pub lv: u8,
+    pub runs: Vec<Bit>,
+}
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Bit {
+    pub s: String,
+    pub b: bool,
+    pub i: bool,
+    pub u: bool,
+    pub c: Ink,
 }
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
