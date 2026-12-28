@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Taruh paket rilis di tempat cadangan, https://tilik.lusalhi.dev, untuk orang yang jaringannya memblokir GitHub.
 
-Pakai: mirror.py --check     pastikan semua rahasianya ada, dan kuncinya cocok dengan update-key.txt
+Pakai: mirror.py --check     pastikan kuncinya cocok dengan update-key.txt, dan berkas kecil bisa diunggah lalu diunduh lagi
        mirror.py <folder>    unggah paket di folder itu, lalu pastikan bisa diunduh lagi
 
 Isinya bucket R2: paket di <versi>/, dan latest.txt yang menyebut versi terbaru. Baris pertamanya tanda tangan Ed25519 untuk sisanya.
 Yang membacanya src/update.rs. Rahasianya dari lingkungan: UPDATE_KEY (kunci PEM), R2_ACCOUNT_ID, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY.
 """
-import hashlib, json, os, subprocess, sys, tempfile, time, urllib.request
+import hashlib, json, os, secrets, subprocess, sys, tempfile, time, urllib.request
 
 SINI = os.path.dirname(os.path.abspath(__file__))
 ALAMAT = "https://tilik.lusalhi.dev"
@@ -64,12 +64,32 @@ def unduh(jalur):
         return r.read()
 
 
+def tulis(isi, ke):
+    """Unggah teks yang sering berganti, lalu tunggu sampai alamat umumnya menampilkannya."""
+    with tempfile.TemporaryDirectory() as t:
+        p = os.path.join(t, "isi.txt")
+        with open(p, "w", newline="\n") as f:
+            f.write(isi)
+        unggah(p, ke, "no-cache")
+    for i in range(12):
+        if i:
+            time.sleep(10)
+        try:
+            if unduh(ke) == isi.encode():
+                return
+        except OSError as e:
+            print(f"{ALAMAT}/{ke}: {e}", file=sys.stderr)
+    sys.exit(f"::error::{ALAMAT}/{ke} doesn't show what was uploaded")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     periksa()
     if sys.argv[1] == "--check":
-        return
+        # Dicoba sungguhan sebelum rilisnya terbit: isi rahasia yang salah baru ketahuan saat dipakai.
+        tulis(f"{secrets.token_hex(16)}\n", "check.txt")
+        return print(f"{ALAMAT} can be updated")
     folder = sys.argv[1]
     versi = subprocess.run([sys.executable, os.path.join(SINI, "notes.py"), "--version"], check=True, capture_output=True, text=True).stdout.strip()
     paket = [f"Tilik-{versi}-{ujung}" for ujung in ("Windows.zip", "Linux.tar.gz", "Mac.zip")]
@@ -80,16 +100,8 @@ def main():
     for n in paket:
         if hashlib.sha256(unduh(f"{versi}/{n}")).hexdigest() != berkas[n]["sha256"]:
             sys.exit(f"::error::{ALAMAT}/{versi}/{n} is not the package that was uploaded")
-    with tempfile.TemporaryDirectory() as t:
-        p = os.path.join(t, "latest.txt")
-        with open(p, "w", newline="\n") as f:
-            f.write(isi)
-        unggah(p, "latest.txt", "no-cache")
-    for _ in range(12):
-        if unduh("latest.txt").decode() == isi:
-            return print(f"{ALAMAT} has Tilik {versi}")
-        time.sleep(10)
-    sys.exit(f"::error::{ALAMAT}/latest.txt still shows another version")
+    tulis(isi, "latest.txt")
+    print(f"{ALAMAT} has Tilik {versi}")
 
 
 if __name__ == "__main__":
