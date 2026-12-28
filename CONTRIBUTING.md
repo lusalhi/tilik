@@ -67,4 +67,4 @@ The results go to `dist/`. To build only one, add `windows`, `linux` or `macos` 
 
 ## Release a new version
 
-Raise the number in the three `Cargo.toml` files, run `cargo update --workspace` next to each of them so that `Cargo.lock` follows, and write its notes in `CHANGES.md`. Tilik shows the same notes after the update. Once that is on `main`, start the **Release** workflow there from the Actions tab, with **Publish the release** on. It builds all three packages, tries the Windows and Linux ones, and publishes them.
+Raise the number in the three `Cargo.toml` files, run `cargo update --workspace` next to each of them so that `Cargo.lock` follows, and write its notes in `CHANGES.md`. Tilik shows the same notes after the update. Once that is on `main`, start the **Release** workflow there from the Actions tab, with **Publish the release** on. It builds all three packages, tries them, and publishes them. A Mac package that could not be tried does not stop the release, so check that one yourself.

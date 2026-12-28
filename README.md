@@ -37,7 +37,7 @@ Most analytics tools are servers: someone has to host them, create accounts and 
 *Tilik* is Indonesian for taking a close look.
 
 > [!NOTE]
-> Tilik is at version 0.8 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. Nobody has tried the macOS package by hand on a real Mac yet, so reports from Mac users are very welcome.
+> Tilik is at version 0.9 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. Nobody has tried the macOS package by hand on a real Mac yet, so reports from Mac users are very welcome.
 
 ## Install
 

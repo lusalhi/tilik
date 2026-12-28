@@ -4,6 +4,28 @@ The notes of each release. `tools/package/notes.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
+## 0.9.0
+
+**The same light window everywhere.** Tilik now draws its own window on macOS and Linux too, as it already did on Windows, instead of showing a web page inside one. On Windows, the download is now a zip file.
+
+**This is a pre-release.** Automated tests install, update and remove the Windows package on Windows, start and update the Linux package, and open the Mac package on macOS 26 with Apple silicon. Each of them opens a dashboard in Tilik's window. Nobody has tried the new window by hand on a Mac yet, and Macs with an Intel processor and macOS 14 and 15 were not tested. Please open an issue if something does not work.
+
+### Update from 0.8.0
+
+- **Windows:** version 0.8.0 looks for an `.exe` file, so it won't find this version by itself. Download the zip file below, extract it, and run the installer inside once. Your data stays. After this, Tilik updates itself again.
+- **Linux:** Tilik gets this version by itself. Press **Restart to update** when it appears.
+- **macOS:** this version needs macOS 14 or newer. Download the new app and put it in place of the old one. On an older macOS, stay on 0.8.0.
+
+### New in 0.9.0
+
+**Window**
+- On macOS and Linux, Tilik no longer needs the web engine of your system. The window works the same on every system.
+- On Linux, the window needs GTK 4.14 or newer, for example Ubuntu 24.04 or Debian 13. Without it, Tilik opens in your browser, and everything works there too. WebKitGTK is no longer used.
+
+**Windows download**
+- The installer now comes in a zip file, because some browsers, antivirus programs and networks hold back `.exe` downloads. Updates use the zip file too.
+- If your updates come from a folder, put the zip file there without renaming it.
+
 ## 0.8.0
 
 **Local data analytics, built in Rust.** Connect a database or drop in a spreadsheet, take a peek without writing SQL, and put what you find on a dashboard. Tilik opens in its own window, runs on your own computer, and needs no account. New in this version: share a dashboard with people on your network.
