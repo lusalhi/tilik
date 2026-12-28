@@ -77,9 +77,33 @@ pub fn limit_memory() {
     }
 }
 
-/// Kembalikan memori bekas ke sistem setelah pekerjaan besar selesai. Tanpa ini, glibc di Linux
+/// Kembalikan memori bekas ke sistem setelah pekerjaan besar selesai. Tanpa ini, glibc di Linux dan heap di Windows
 /// menyimpannya untuk dipakai lagi, jadi Tilik terlihat tetap besar.
 pub fn release_memory() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation};
+        // Susunan HEAP_OPTIMIZE_RESOURCES_INFORMATION: versinya 1, tanpa pilihan lain.
+        let how: [u32; 2] = [1, 0];
+        // SAFETY: boleh dipanggil dari utas mana pun, dan hanya menyentuh memori yang sudah dilepas. Tanpa heap yang
+        // disebut, HeapSetInformation mengosongkan simpanan di semua heap. HeapCompact hanya untuk heap utama, karena
+        // heap milik pustaka lain belum tentu boleh disentuh dari utas ini.
+        let mode: u8 = std::env::var("TILIK_TRIM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        unsafe extern "C" {
+            fn _heapmin() -> std::ffi::c_int;
+        }
+        unsafe {
+            if mode >= 1 {
+                HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, how.as_ptr().cast(), size_of_val(&how));
+            }
+            if mode >= 2 {
+                HeapCompact(GetProcessHeap(), 0);
+            }
+            if mode >= 3 {
+                _heapmin();
+            }
+        }
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: boleh dipanggil dari utas mana pun, dan hanya menyentuh memori yang sudah dilepas.
     unsafe {
