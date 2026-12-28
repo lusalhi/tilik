@@ -9,7 +9,7 @@
 
 **Local data analytics, built in Rust.**
 
-*Tilik* is Indonesian for taking a close look.
+**ti·lik** &nbsp;*Indonesian* &nbsp;a close, careful look
 
 Connect a database or drop in a spreadsheet, take a peek without writing SQL, and put what you find on a dashboard. Tilik is open source and runs on your own computer.
 
