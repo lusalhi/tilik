@@ -12,7 +12,7 @@ from pathlib import Path
 from start import tunggu
 
 BARIS, KALI = 1_000_000, 5
-LEBIH = 40  # MB di atas keadaan awal yang masih wajar
+LEBIH = 15  # MB di atas keadaan awal yang masih wajar. Tanpa `release_memory`, lebihnya 20 sampai 60 MB.
 
 
 def memori(proses):

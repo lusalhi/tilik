@@ -120,6 +120,10 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 tools/test/move.py target/debug/tilik
 
+      - name: Update a copy many times without keeping its memory
+        if: runner.os == 'Linux'
+        run: python3 tools/test/memory.py target/debug/tilik
+
       - name: Open in the browser when the window can't be opened
         if: runner.os == 'Linux'
         run: python3 tools/test/without_gtk.py target/debug/tilik
@@ -193,7 +197,7 @@ jobs:
     name: Windows package on Windows
     needs: package
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -214,14 +218,15 @@ jobs:
       - name: Install it
         run: python3 tools/test/install.py Tilik-*-Windows.zip --foto pasang.png
 
-      - name: Measure memory
-        run: PYTHONPATH=tools/test python3 tools/test/ukur.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" 4 3
-
       - name: Start Tilik and use it
         run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
 
       - name: Open Tilik's window
         run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --jendela --foto jendela.png
+
+      - name: Update a copy many times without keeping its memory
+        if: ${{ !cancelled() }}
+        run: python3 tools/test/memory.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
 
       - name: Update it to a newer version, and back when it is broken
         if: ${{ !cancelled() }}

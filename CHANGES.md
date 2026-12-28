@@ -11,6 +11,10 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 - Counting rows and finding the lowest and highest values no longer runs on views in those databases, because that can put a heavy load on the server.
 - Choose which schemas to read on PostgreSQL and Oracle, under **Schemas** when you connect or in **Edit connection**.
 
+**Memory**
+- Tilik gives memory back after you update a copy. It used to keep tens of MB, and on Windows that could grow with each update.
+- On Windows, it now also gives memory back after importing a file.
+
 ## 0.9.0
 
 **The same light window everywhere.** Tilik now draws its own window on macOS and Linux too, as it already did on Windows, instead of showing a web page inside one. On Windows, the download is now a zip file.
