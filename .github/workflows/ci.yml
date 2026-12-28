@@ -193,7 +193,7 @@ jobs:
     name: Windows package on Windows
     needs: package
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -215,10 +215,7 @@ jobs:
         run: python3 tools/test/install.py Tilik-*-Windows.zip --foto pasang.png
 
       - name: Measure memory
-        run: |
-          for m in 0 1 2 3; do echo "== cara $m"; TILIK_TRIM=$m python3 tools/test/memory.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" --catat 2>&1 | tee -a memori.txt || true; done
-          python3 -c "
-          for b in open('memori.txt', encoding='utf-8', errors='replace').read().split('terpakai / ')[1:]: print('::notice::' + b.strip().replace('\n', '%0A'))"
+        run: PYTHONPATH=tools/test python3 tools/test/ukur.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe" 4 3
 
       - name: Start Tilik and use it
         run: python3 tools/test/start.py "$LOCALAPPDATA/Programs/Tilik/Tilik.exe"
