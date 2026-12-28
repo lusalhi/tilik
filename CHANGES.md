@@ -14,6 +14,9 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 - Two windows with the same slides now follow each other while you type and move things. Undo takes back only your own changes.
 - Tilik saves every change to your slides right away, so there is no save button anymore. The version history keeps a version about every ten minutes while you edit.
 
+**Updates**
+- If your network blocks GitHub, Tilik now gets new versions from its own backup server. On such a network, install this version yourself once. After that it works by itself.
+
 **Connected databases**
 - Connecting PostgreSQL, MySQL or Oracle is much faster. Tilik used to read rows from every table and view first. Now it only reads the names of tables and columns, and looks at what is inside a table when you first use it.
 - Counting rows and finding the lowest and highest values no longer runs on views in those databases, because that can put a heavy load on the server.

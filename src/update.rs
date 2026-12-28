@@ -26,6 +26,10 @@ const ABLE: bool = cfg!(all(any(windows, target_os = "linux"), target_arch = "x8
 pub const DEFAULT: &str = if cfg!(debug_assertions) { "off" } else { "github" };
 const DAY: i64 = 86_400;
 const MOST: u64 = 500 << 20;
+/// Tempat cadangan kalau GitHub tidak bisa dibuka, misalnya karena diblokir jaringan kantor. Diisi tools/package/mirror.py setiap rilis.
+const SPARE: &str = "https://tilik.lusalhi.dev";
+/// Kunci publik Ed25519 untuk daftar di tempat cadangan. Kosong: tempat cadangannya tidak dipakai.
+const KEY: &str = include_str!("../tools/package/update-key.txt");
 /// Salinan data sebelum versi baru membukanya.
 pub const KEPT: &str = "tilik-before-update.db";
 
@@ -106,20 +110,84 @@ fn from_folder(dir: &Path) -> Res<Option<(Version, At)>> {
     }).max_by_key(|x| x.0))
 }
 
+/// Isi daftar di tempat cadangan: tanda tangan di baris pertama, lalu versinya dan sidik jari paketnya. None: ini bukan daftarnya, misalnya
+/// halaman pemberitahuan dari jaringan yang memblokir. Alamatnya disusun sendiri, seperti untuk GitHub.
+fn from_spare(text: &str, key: &str, site: &str) -> Option<Res<Option<(Version, At)>>> {
+    let (sign, list) = text.split_once('\n')?;
+    let (sign, key) = (unhex(sign.trim()).filter(|s| s.len() == 64)?, unhex(key.trim())?);
+    if ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(list.as_bytes(), &sign).is_err() {
+        return Some(Err(Fail::new("The update on the backup server could not be verified, so it was not used.")));
+    }
+    let all: Value = serde_json::from_str(list).ok()?;
+    let v = version(all["version"].as_str()?)?;
+    let name = format!("Tilik-{}{PACK}", self::text(v));
+    let f = &all["files"][&name];
+    Some(Ok(f["sha256"].as_str().zip(f["size"].as_u64()).map(|(sha, size)| (v, At::Web { url: format!("{site}/{}/{name}", self::text(v)), sha: sha.to_ascii_lowercase(), size }))))
+}
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let half = |c: u8| (c as char).to_digit(16).map(|n| n as u8);
+    s.as_bytes().chunks(2).map(|c| Some(half(c[0])? << 4 | half(*c.get(1)?)?)).collect()
+}
+
+/// Kenapa versi barunya tidak jadi disiapkan.
+#[derive(Debug)]
+enum Stop {
+    /// Tidak bisa diambil dari sini. Dari tempat lain mungkin bisa.
+    Lost(Fail),
+    Other(Fail),
+}
+impl From<Fail> for Stop {
+    fn from(e: Fail) -> Stop {
+        Stop::Other(e)
+    }
+}
+impl From<std::io::Error> for Stop {
+    fn from(e: std::io::Error) -> Stop {
+        Stop::Other(e.into())
+    }
+}
+impl From<Stop> for Fail {
+    fn from(s: Stop) -> Fail {
+        let (Stop::Lost(e) | Stop::Other(e)) = s;
+        e
+    }
+}
+
 struct Hub {
     api: String,
     site: String,
+    /// Tempat cadangan dan kuncinya.
+    spare: String,
+    key: String,
     web: ureq::Agent,
 }
 impl Hub {
     fn new(api: &str, site: &str) -> Hub {
         let web = ureq::Agent::config_builder().https_only(api.starts_with("https:")).user_agent("Tilik").timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(3600))).build().into();
-        Hub { api: api.into(), site: site.into(), web }
+        Hub { api: api.into(), site: site.into(), spare: SPARE.into(), key: KEY.trim().into(), web }
     }
     fn newest(&self) -> Res<Option<(Version, At)>> {
         let no = |e: ureq::Error| Fail::with("GitHub could not be reached.", e);
         let body = self.web.get(format!("{}/repos/{REPO}/releases?per_page=30", self.api)).header("Accept", "application/vnd.github+json").call().map_err(no)?.body_mut().with_config().limit(8 << 20).read_to_vec().map_err(no)?;
         Ok(from_releases(&serde_json::from_slice(&body)?, &self.site))
+    }
+    fn spared(&self) -> Result<Option<(Version, At)>, Stop> {
+        let lost = |e: ureq::Error| Stop::Lost(Fail::with("The backup server could not be reached.", e));
+        let body = self.web.get(format!("{}/latest.txt", self.spare)).call().map_err(lost)?.body_mut().with_config().limit(1 << 20).read_to_string().map_err(lost)?;
+        Ok(from_spare(&body, &self.key, &self.spare).ok_or_else(|| Stop::Lost(Fail::new("The backup server did not answer with a list of updates.")))??)
+    }
+    /// Siapkan dengan `go` dari GitHub, atau dari tempat cadangan kalau dari GitHub tidak bisa diambil. Benar kalau dari tempat cadangan.
+    fn from_either<T>(&self, go: &dyn Fn(Option<(Version, At)>) -> Result<T, Stop>) -> Res<(T, bool)> {
+        let first = match self.newest().map_err(Stop::Lost).and_then(go) {
+            Ok(x) => return Ok((x, false)),
+            Err(Stop::Lost(e)) if !self.key.is_empty() => e,
+            Err(e) => return Err(e.into()),
+        };
+        match self.spared().and_then(go) {
+            Ok(x) => Ok((x, true)),
+            Err(Stop::Lost(e)) => Err(Fail::with("Tilik could not get updates from GitHub or from its backup server. Check your connection, or choose a folder below.", format!("{first} {e}"))),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -271,7 +339,7 @@ fn replaceable() -> bool {
 
 /// Unduh atau salin paketnya, periksa, lalu simpan programnya sampai Tilik dinyalakan lagi.
 /// wanted: masih diinginkan. Pengaturannya bisa diganti selama paketnya diunduh.
-fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64), wanted: &dyn Fn() -> bool) -> Res<()> {
+fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64), wanted: &dyn Fn() -> bool) -> Result<(), Stop> {
     let (part, to) = (room(dir).join("part"), stage(dir, v));
     // Nama sementaranya tetap berakhiran .exe, karena di Windows programnya dijalankan dulu untuk diperiksa.
     let raw = room(dir).join(format!("tilik-new{}", std::env::consts::EXE_SUFFIX));
@@ -279,9 +347,9 @@ fn prepare(dir: &Path, v: Version, at: &At, web: &ureq::Agent, tell: &dyn Fn(u64
     let made = (|| {
         match at {
             At::Web { url, sha, size } => {
-                let mut r = web.get(url).call().map_err(|e| Fail::with("The update could not be downloaded.", e))?;
-                if copy(&mut r.body_mut().as_reader(), &part, *size, tell)? != *sha {
-                    return Err(Fail::new("The downloaded update is damaged, so it was not used."));
+                let mut r = web.get(url).call().map_err(|e| Stop::Lost(Fail::with("The update could not be downloaded.", e)))?;
+                if copy(&mut r.body_mut().as_reader(), &part, *size, tell).map_err(Stop::Lost)? != *sha {
+                    return Err(Stop::Lost(Fail::new("The downloaded update is damaged, so it was not used.")));
                 }
             }
             At::File(p) => {
@@ -329,11 +397,17 @@ pub fn state(a: &App) -> Value {
 
 fn look(a: &App, from: &(String, Option<String>)) -> Res<Phase> {
     let hub = Hub::new("https://api.github.com", "https://github.com");
-    let got = match from {
-        (_, Some(folder)) => from_folder(Path::new(folder))?,
+    let go = |got| ready(a, from, &hub.web, got);
+    let (phase, spare) = match from {
+        (_, Some(folder)) => (go(from_folder(Path::new(folder))?)?, false),
         (s, _) if s == "folder" => return Err(Fail::new("Choose the update folder first.")),
-        _ => hub.newest()?,
+        _ => hub.from_either(&go)?,
     };
+    let _ = a.store.set_setting("update_spare", if spare { "1" } else { "" });
+    Ok(phase)
+}
+/// Siapkan yang ditemukan, kalau memang lebih baru.
+fn ready(a: &App, from: &(String, Option<String>), web: &ureq::Agent, got: Option<(Version, At)>) -> Result<Phase, Stop> {
     let Some((v, at)) = got.filter(|(v, _)| *v > mine() && Some(*v) != failed(&a.place.home)) else {
         clear(&a.place.home, None);
         return Ok(Phase::Idle);
@@ -345,7 +419,7 @@ fn look(a: &App, from: &(String, Option<String>)) -> Res<Phase> {
     if !stage(&a.place.home, v).is_file() {
         let tell = |percent| a.update.set(Phase::Getting { version: version.clone(), percent });
         tell(0);
-        prepare(&a.place.home, v, &at, &hub.web, &tell, &|| origin(a) == *from)?;
+        prepare(&a.place.home, v, &at, web, &tell, &|| origin(a) == *from)?;
     }
     Ok(Phase::Ready { version })
 }
@@ -410,6 +484,10 @@ pub fn show(a: &App) -> Res<()> {
     let Phase::Found { version } = a.update.phase() else { return Err(Fail::not_found("The update")) };
     if source(a) == "folder" {
         return desk::reveal(&PathBuf::from(a.store.setting("update_folder").unwrap_or_default()).join(format!("Tilik-{version}{PACK}")));
+    }
+    // Halaman rilisnya juga tidak bisa dibuka di sini, jadi langsung ke paketnya.
+    if a.store.setting("update_spare").is_some_and(|s| s == "1") {
+        return Ok(open::that_detached(format!("{SPARE}/{version}/Tilik-{version}{PACK}"))?);
     }
     Ok(open::that_detached(format!("https://github.com/{REPO}/releases/tag/v{version}"))?)
 }
@@ -672,6 +750,86 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// Daftar bertanda tangan, dan kunci publiknya.
+    fn signed(list: &str) -> (String, String) {
+        use ring::signature::KeyPair;
+        let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let k = ring::signature::Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+        (format!("{}\n{list}", hex(k.sign(list.as_bytes()).as_ref())), hex(k.public_key().as_ref()))
+    }
+
+    #[test]
+    fn only_a_list_signed_by_tilik_is_used() {
+        let list = json!({ "version": "0.10.0", "files": { (format!("Tilik-0.10.0{PACK}")): { "size": 4, "sha256": "CC" }, "Tilik-0.10.0-Other.zip": { "size": 5, "sha256": "dd" } } }).to_string();
+        let (text, key) = signed(&list);
+        let at = At::Web { url: format!("https://x.id/0.10.0/Tilik-0.10.0{PACK}"), sha: "cc".into(), size: 4 };
+        assert_eq!(from_spare(&text, &key, "https://x.id").unwrap().unwrap(), Some(((0, 10, 0), at)));
+        assert!(from_spare(&text.replace("0.10.0", "0.99.0"), &key, "").unwrap().is_err());
+        assert!(from_spare(&text, &"0".repeat(64), "").unwrap().is_err());
+        for page in ["", "<html>\nThis site is blocked", &list, &text.replacen('\n', "", 1)] {
+            assert!(from_spare(page, &key, "").is_none(), "{page}");
+        }
+        assert!(KEY.trim().is_empty() || unhex(KEY.trim()).is_some_and(|k| k.len() == 32));
+    }
+
+    #[test]
+    fn the_list_made_for_a_release_can_be_read() {
+        // Git di Windows bisa mengganti akhir barisnya.
+        let all = include_str!("../tools/test/update-list.txt").replace('\r', "");
+        let (key, text) = all.split_once('\n').unwrap();
+        let (v, at) = from_spare(text, key, SPARE).unwrap().unwrap().unwrap();
+        assert_eq!(v, (9, 8, 7));
+        assert!(matches!(at, At::Web { size: 5, .. }), "{at:?}");
+    }
+
+    #[test]
+    fn the_backup_is_used_only_when_github_cannot_be_reached() {
+        // Jawaban untuk setiap permintaan, menurut awal alamatnya. Yang tidak ada dijawab 403, seperti jaringan yang memblokir.
+        let serve = |answers: Vec<(&'static str, String)>| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let site = format!("http://{}", l.local_addr().unwrap());
+            std::thread::spawn(move || {
+                while let Ok((mut s, _)) = l.accept() {
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        let mut b = [0];
+                        s.read_exact(&mut b).unwrap();
+                        head.push(b[0]);
+                    }
+                    let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap().to_string();
+                    let (code, body) = answers.iter().find(|a| path.starts_with(a.0)).map_or(("403 Forbidden", "blocked"), |a| ("200 OK", a.1.as_str()));
+                    write!(s, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            site
+        };
+        let d = dir("either");
+        let releases = |sha: &str| ("/repos", json!([release("v99.0.0", sha)]).to_string());
+        let sum = |b: &[u8]| ring::digest::digest(&ring::digest::SHA256, b).as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let (list, key) = signed(&json!({ "version": "99.0.0", "files": { (format!("Tilik-99.0.0{PACK}")): { "size": 4, "sha256": sum(b"pack") } } }).to_string());
+        let spare = serve(vec![("/latest.txt", list.clone()), ("/99.0.0/", "pack".into())]);
+        let try_it = |github: &str, spare: &str, key: &str| {
+            let mut hub = Hub::new(github, github);
+            (hub.spare, hub.key, hub.web) = (spare.into(), key.into(), ureq::Agent::config_builder().proxy(None).build().into());
+            // Paketnya hanya diambil dan dicocokkan. Isinya bukan paket sungguhan, jadi berhenti saat dibuka.
+            hub.from_either(&|got| match got.map(|(v, at)| prepare(&d, v, &at, &hub.web, &|_| (), &|| true)) {
+                Some(Err(Stop::Other(e))) => Ok(e.message),
+                Some(Err(e)) => Err(e),
+                _ => Ok("nothing".into()),
+            })
+        };
+        let opened = |r: Res<(String, bool)>| r.map(|(m, spare)| (m.contains("package is damaged"), spare)).map_err(|e| e.message);
+        assert_eq!(opened(try_it(&serve(vec![releases(&sum(b"pack")), ("/lusalhi", "pack".into())]), &spare, &key)), Ok((true, false)));
+        // Diblokir seluruhnya, hanya unduhannya, atau unduhannya diganti halaman lain.
+        for github in [vec![], vec![releases(&sum(b"pack"))], vec![releases(&sum(b"pack")), ("/lusalhi", "blocked".into())], vec![("/repos", "<html>".into())]] {
+            assert_eq!(opened(try_it(&serve(github), &spare, &key)), Ok((true, true)));
+        }
+        assert!(try_it(&serve(vec![]), &serve(vec![]), &key).unwrap_err().message.contains("backup server"));
+        assert!(try_it(&serve(vec![]), &serve(vec![("/latest.txt", list.replace("99.0.0", "99.0.1"))]), &key).unwrap_err().message.contains("verified"));
+        assert_eq!(try_it(&serve(vec![]), &spare, "").unwrap_err().message, "GitHub could not be reached.");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_damaged_download_is_refused() {
         let d = dir("damaged");
@@ -693,7 +851,7 @@ mod tests {
         let mut hub = Hub::new(&site, &site);
         hub.web = ureq::Agent::config_builder().proxy(None).build().into();
         let (v, at) = hub.newest().unwrap().unwrap();
-        let e = prepare(&d, v, &at, &hub.web, &|_| (), &|| true).unwrap_err();
+        let e: Fail = prepare(&d, v, &at, &hub.web, &|_| (), &|| true).unwrap_err().into();
         assert!(e.message.contains("damaged"), "{e}");
         assert_eq!(fs::read_dir(room(&d)).unwrap().count(), 0, "nothing may be left behind");
         fs::remove_dir_all(&d).unwrap();
