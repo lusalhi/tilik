@@ -8,6 +8,7 @@ What the [README](../README.md) leaves out: how things work, what they can't do,
 - [Combine a database with your own files](#combine-a-database-with-your-own-files)
 - [Share a dashboard with a link](#share-a-dashboard-with-a-link)
 - [Slides](#slides)
+- [Edit slides together](#edit-slides-together)
 - [Supported data](#supported-data)
 - [Privacy and security](#privacy-and-security)
 - [The data folder](#the-data-folder)
@@ -33,7 +34,7 @@ Build on a peek you already saved: pick it from the Peeks tab, or type `{{#` and
 - **From one dashboard to another:** a click on a card can open another dashboard, with the clicked value and the current filters already filled in.
 - **Quick to open:** a dashboard shows its last results right away, then updates them. If the database can't be reached, the last results stay visible, marked with their age. Point at the status next to the title to see which cards are still updating or could not be updated.
 - **Automatic summaries:** one click turns a table into a dashboard.
-- **Version history:** look at earlier versions of a peek, dashboard or slides, and go back to one. Tilik keeps up to 50 of each.
+- **Version history:** look at earlier versions of a peek, dashboard or slides, and go back to one. Tilik keeps up to 50 of each. While you edit slides, it keeps one about every ten minutes.
 - **Copy as image:** one click puts a chart, a table or a whole dashboard on the clipboard, ready to paste into a chat or a slide.
 - **Export:** results as Excel, CSV or JSON.
 - **Library:** folders, stars, search and a trash you can restore from.
@@ -75,6 +76,7 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 - **Work on several items at once.** Select them with `Shift` or by dragging a box around them. Then line them up, space them evenly, group them, or change their font, color and shadow together. Click an item in a selected group to change only that one. In PowerPoint the items of a group are separate.
 - **Paste from other apps.** Paste a picture, a screenshot or text straight onto a slide. If an empty spot for it is selected, it goes there.
 - **Present full screen,** with your notes kept out of view.
+- **Saved as you go.** Once slides have a name, Tilik saves every change right away. Undo takes back only your own changes. To go back further, use the version history.
 
 | Keys | What they do |
 | --- | --- |
@@ -89,6 +91,16 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 | `Ctrl` `Shift` `]`, `Ctrl` `Shift` `[` | Bring it to the front, or send it to the back |
 
 On a Mac, use `Command` instead of `Ctrl`, except for `Ctrl` `M`.
+
+## Edit slides together
+
+Open the same slides in two windows, and each one follows the other while you type and move things. To let other people join, choose **Edit together** in the menu of the slides and send them the address. They open it in their browser, on the same network, without installing Tilik.
+
+- **You decide who gets in.** People enter their name first, and Tilik asks you to let them in. Until then they see only the name of the presentation. Remove someone at any time in the same dialog, or turn off the link to remove everyone. After Tilik restarts, people have to ask again.
+- **What they can change:** text, layout, colors, notes, and the slides themselves. They can move and copy the charts that are already there, and add pictures from their own computer, up to 20 MB each. They don't see your other pictures, and they can't change the template or open the rest of Tilik.
+- **Your peeks:** people you let in can add charts, tables and numbers from your saved peeks, and see the names of all of them. They can also change the filters you set up, but not add new ones. To keep them to what is already on the slides, turn off **Let them add your peeks**, before or after you create the link. What they already added stays.
+- **Who is where.** A colored dot shows which slide someone is on, and an outline shows what they selected. While someone types in a text, others can't change it. Everything else follows the last change.
+- **It works while Tilik is open on your computer,** because that is where the slides are saved. If the link doesn't open for others, see [the notes on dashboard links](#share-a-dashboard-with-a-link).
 
 ## Supported data
 
@@ -109,9 +121,10 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 
 ## Privacy and security
 
-- **Local only, unless you share a dashboard.** Tilik listens on `127.0.0.1`, so other computers cannot reach it.
-- **A shared dashboard has its own door.** While at least one dashboard is shared with a link, Tilik also answers other computers on your network, on port 7400 or the next free one. That door knows only the shared dashboards, and closes when you turn off the last link. Visitors send only filter values, never SQL.
+- **Local only, unless you share something.** Tilik listens on `127.0.0.1`, so other computers cannot reach it.
+- **Links have their own door.** While at least one dashboard or presentation is shared with a link, Tilik also answers other computers on your network, on port 7400 or the next free one. That door knows only what you shared, and closes when you turn off the last link. Visitors send only filter values and changes to the slides, never SQL.
 - **Anyone with the link can see the dashboard.** There is no password. Besides what is drawn, they can read the full results behind its cards, including columns that a chart doesn't show. Columns that you hid in a table are left out. The connection is not encrypted, so others on an untrusted network, such as public Wi-Fi, could read along.
+- **Slides open only for the people you let in.** They can read the slides, the notes, and the full results behind the charts, but not the queries or your databases. While **Let them add your peeks** is on, that goes for the results of all your saved peeks, not only the ones on the slides, and for the values in the columns that your filters use. This connection is not encrypted either: someone who listens in on the network could read along, or take over the place of a person you let in.
 - **Only for your account.** Every time it starts, Tilik makes a new random key and gives it only to its own window and to the browser pages it opens itself. Websites and other accounts on the same computer don't have that key, so Tilik refuses them.
 - **Updates use the internet.** Unless you choose a folder or turn updates off in **Settings > Updates**, Tilik asks GitHub for new versions once a day. On Windows and Linux it also downloads them from there. None of your data is sent. Like any website, GitHub sees your IP address, and that the request comes from Tilik.
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
@@ -119,7 +132,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **Connections to your databases.** For PostgreSQL and MySQL, Tilik uses encryption when the server supports it, but doesn't check the server's certificate. Oracle connections are not encrypted. On a network you don't fully trust, choose **Require, and verify the certificate** when you add the database.
 - **Dashboard results are kept.** To open dashboards quickly, Tilik keeps the last results of their cards in `results.db`, in the data folder, until they have not been used for 30 days. You can turn this off in Settings, which also deletes them.
 - **Copies are kept on this computer.** Tilik copies a peek only when you ask for it. The copy stays in `my-files.duckdb`, which is not encrypted, until you delete it, permanently delete the peek, or remove its data source.
-- **A sent file holds only what it shows.** A PowerPoint or PDF file carries the numbers on its slides, not the rows behind them. Pictures and fonts that you add to slides are copied into the data folder.
+- **A sent file holds only what it shows.** A PowerPoint or PDF file carries the numbers on its slides, not the rows behind them. Pictures and fonts that you, or people you let in, add to slides are copied into the data folder.
 - **Passwords are not encrypted.** Database passwords are saved as plain text in the data folder. Protect that folder like any other secret.
 
 Found a security problem? Please report it in private, as described in [SECURITY.md](../SECURITY.md).

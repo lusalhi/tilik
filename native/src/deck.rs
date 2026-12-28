@@ -433,6 +433,9 @@ pub struct Deck {
     pub every: Vec<El>,
     /// Nomor terakhir yang dipakai untuk pengenal.
     pub seq: u32,
+    /// Awalan pengenal buatan halaman ini, dari mesinnya. Dua orang yang menambah elemen bersamaan tidak boleh mendapat pengenal yang sama.
+    #[serde(skip)]
+    pub mark: String,
 }
 
 /// Template yang siap dipakai.
@@ -523,10 +526,18 @@ pub fn kind_layers<'a>(every: &'a [El], k: &'a Kind) -> Vec<Layer<'a>> {
     stack(&k.back, all)
 }
 
+/// Isinya terbaca sebagai presentasi, dan angkanya wajar. Diperiksa mesinnya sebelum menyimpan kiriman orang lain.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fits(d: &serde_json::Map<String, Value>) -> bool {
+    let near = |e: &El| [e.x, e.y, e.w, e.h, e.s, e.r].iter().all(|v| v.abs() <= 20_000.0) && e.w >= 0.0 && e.h >= 0.0;
+    let Ok(d) = serde_json::from_value::<Deck>(d.clone().into()) else { return false };
+    d.slides.len() <= 1000 && !d.slides.is_empty() && d.slides.iter().all(|s| s.els.len() <= 1000 && s.els.iter().all(near)) && d.every.iter().all(near)
+}
+
 impl Deck {
     pub fn next(&mut self) -> String {
         self.seq += 1;
-        format!("e{}", self.seq)
+        format!("{}{}", if self.mark.is_empty() { "e" } else { &self.mark }, self.seq)
     }
     /// Slide baru dari satu jenis, dengan tempat kosong yang tinggal diisi.
     pub fn slide(&mut self, k: &Kind) -> Slide {

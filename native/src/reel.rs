@@ -6,6 +6,8 @@ use crate::data::{Card, Fail, get, post};
 use crate::deck::{Dress, El, Sign, Slide, T, Template, W, H};
 use crate::easel::easel;
 use crate::format::{ago, count};
+use crate::frame::guest;
+use crate::live::{Line, Person, Save};
 use crate::look::*;
 use crate::over::{Row, groups, item, risky};
 use crate::pane::pane;
@@ -31,8 +33,11 @@ const SMALL: f64 = 146.0;
 const EDGES: f64 = 50.0;
 
 /// Isi halaman yang dibaca dari mesin: berkasnya, kartunya, dan semua template buatan sendiri.
-type Read = (File, Vec<Card>, Vec<Template>);
+type Read = (File, Vec<Card>, Vec<Template>, Value);
 pub async fn own_templates() -> Vec<Template> {
+    if guest() {
+        return Vec::new();
+    }
     // Satu template yang tidak terbaca tidak boleh menghilangkan yang lain.
     let all: Vec<Value> = get("/api/templates").await.unwrap_or_default();
     all.into_iter().filter_map(|t| serde_json::from_value(t).ok()).collect()
@@ -52,14 +57,14 @@ fn load(sh: Shell, what: (&'static str, &'static str), read: impl Fn() -> std::p
             let load = load.clone();
             view().p(p(24.0)).child(problem(e, Some(Box::new(move || load()))))
         }
-        Some(Ok((file, cards, own))) => untracked(|| show(sh, file.clone(), id, tpl, cards.clone(), own.clone())),
+        Some(Ok((file, cards, own, v))) => untracked(|| show(sh, file.clone(), id, tpl, cards.clone(), own.clone(), Line::read(v))),
     }))
 }
 pub fn slides(sh: Shell, id: i64) -> View {
     load(sh, ("layers", "Slides not found"), move || Box::pin(async move {
-        let v: Value = get(format!("/api/decks/{id}")).await?;
+        let v: Value = get(if guest() { "/api/deck".to_string() } else { format!("/api/decks/{id}") }).await?;
         let cards = serde_json::from_value(v["cards"].clone()).unwrap_or_default();
-        Ok((File::read(&v), cards, own_templates().await))
+        Ok((File::read(&v), cards, own_templates().await, v))
     }), Some(id), false)
 }
 pub fn template(sh: Shell, id: Option<i64>) -> View {
@@ -69,14 +74,15 @@ pub fn template(sh: Shell, id: Option<i64>) -> View {
             Some(id) => own.iter().find(|t| t.id == id).map(crate::maker::opened).ok_or(Fail { message: "Template not found.".into(), detail: None, code: 404 })?,
             None => crate::maker::fresh(),
         };
-        Ok((file, Vec::new(), own))
+        Ok((file, Vec::new(), own, Value::Null))
     }), id, true)
 }
 
-pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>) -> View {
-    let s = Show::new(sh, file, id, tpl, cards, own);
+pub fn show(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>, line: Line) -> View {
+    let s = Show::new(sh, file, id, tpl, cards, own, line);
     s.watch();
-    sh.guard.set(Some(Rc::new(move || s.changed.get() && !s.looking())));
+    s.connect();
+    sh.guard.set(Some(Rc::new(move || s.unsaved())));
     cleanup(move || sh.full.set(false));
     keys(s);
     let tight = computed(crate::app::slim);
@@ -224,7 +230,10 @@ fn head(s: Show) -> View {
     let sh = s.sh;
     let name = move || s.now.with(|f| f.name.clone());
     let side = move || row().flex_grow(1.0).flex_shrink(1.0).basis(p(0.0)).min_w(p(0.0)).gap(p(4.0));
-    let title = side().gap(p(8.0)).child(rename(name, "Untitled", (700, 17.0, 24.0), move |t| s.edit_file("", |f| f.name = t)).ml(p(-9.0)))
+    // Yang tidak bisa dipakai tamu: nama, template, dan berkasnya.
+    let own = !guest();
+    let title = side().gap(p(8.0)).child(if own { rename(name, "Untitled", (700, 17.0, 24.0), move |t| s.edit_file("", |f| f.name = t)).ml(p(-9.0)).into_element() } else { say(move || SharedString::from(name()), 700, 17.0, 24.0).truncate().flex_shrink(1.0).role(AccessibilityRole::Header).into_element() })
+        .when(!s.tpl, |v| v.child(crate::share::badge(sh, "deck", s.id)))
         .when(s.tpl, |v| v.child(row().h(p(22.0)).px(p(8.0)).rounded(p(6.0)).flex_none().bg(NOTE_WASH).child(say("Template", 650, 12.0, 18.0).text_color(LINK))));
     let undo = view().child(dynamic(move || {
         let on = s.can_undo();
@@ -233,36 +242,85 @@ fn head(s: Show) -> View {
     let tools = row().flex_none().gap(p(2.0))
         .when(s.tpl, |v| v.child(act("Empty spot", "panel", move |me| crate::maker::spots_menu(s, &me))))
         .child(act("Text", "text", move |_| picks::add_text(s)))
-        .when(!s.tpl, |v| v.child(act("Data", "bar", move |me| picks::data(s, &me))))
+        .when(!s.tpl, |v| v.child(when(move || s.feeds(), move || act("Data", "bar", move |me| {
+            if guest() {
+                // Pemiliknya bisa sudah menyimpan peek baru.
+                sh.load_library();
+            }
+            picks::data(s, &me);
+        }))))
         .child(act("Shape", "group", move |me| picks::shapes(s, &me)))
         .child(act("Picture", "image", move |me| picks::pictures(s, &me)))
-        .when(!s.tpl, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
-    let end = side().justify_end().child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
+        .when(!s.tpl && own, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
+    let end = side().justify_end().child(crowd(s)).child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
         (true, _) => vec![
             button(Kind::Soft, "play", "Try it").mx(p(4.0)).on_press(move || crate::maker::try_it(s)),
             wait(button(Kind::Main, "save", "Save template"), move || !s.busy.get()).on_press(move || crate::maker::save(s)),
         ],
         (_, true) => vec![wait(button(Kind::Main, "save", "Restore"), move || !s.busy.get()).on_press(move || s.save())],
+        _ if !own => vec![kept(s)],
         _ => vec![
             tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, more(s))),
-            wait(button(Kind::Soft, "save", "Save"), move || (s.id.is_none() || s.changed.get()) && !s.busy.get()).mx(p(4.0)).on_press(move || s.save()),
+            if s.id.is_none() { wait(button(Kind::Soft, "save", "Save"), move || !s.busy.get()).mx(p(4.0)).on_press(move || s.save()) } else { kept(s) },
             button(Kind::Main, "download", "Export").on_press(move || crate::export::dialog(s)),
         ],
     }));
     row().h(p(54.0)).flex_none().pl(p(18.0)).pr(p(16.0)).gap(p(4.0)).border_b(p(1.0)).border_b_color(LINE).child(title).child(tools).child(end)
+}
+/// Warna orang lain yang membuka presentasi yang sama.
+const HUES: [AdaptiveColor; 6] = [AdaptiveColor::rgb(0xc2410c, 0xc2410c), AdaptiveColor::rgb(0x0f766e, 0x0f766e), AdaptiveColor::rgb(0xa21caf, 0xa21caf), AdaptiveColor::rgb(0x1d6fb8, 0x1d6fb8), AdaptiveColor::rgb(0x4d7c0f, 0x4d7c0f), AdaptiveColor::rgb(0xbe123c, 0xbe123c)];
+pub fn hue_of(p: &Person) -> AdaptiveColor {
+    HUES[p.hue % HUES.len()]
+}
+/// Tanda bulat satu orang, dengan huruf pertama namanya.
+fn face(who: &Person, size: f64) -> View {
+    let first = who.name().trim_start_matches("The ").chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    row().w(p(size)).h(p(size)).flex_none().justify_center().rounded(p(size / 2.0)).bg(hue_of(who)).child(say(first, 700, size * 0.5, size * 0.75).text_color(rgb(0xffffff)))
+}
+/// Semua orang lain yang membukanya. Menekannya membuka slide yang sedang dilihat orang itu.
+fn crowd(s: Show) -> View {
+    const MOST: usize = 4;
+    view().child(dynamic(move || {
+        let all = s.people.get();
+        let more = all.len().saturating_sub(MOST);
+        row().gap(p(4.0)).children(all.iter().take(MOST).map(|who| {
+            let at = who.here.at.clone();
+            let i = s.now.with(|f| f.deck.slides.iter().position(|x| x.id == at));
+            let name = match i {
+                Some(i) => format!("{}, on slide {}", who.name(), i + 1),
+                None => who.name().to_string(),
+            };
+            face(who, 26.0).cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(name.clone()).tooltip(hint(&name)).on_press(move || if i.is_some() {
+                s.go(&at);
+            })
+        })).when(more > 0, |v| v.child(say(format!("+{more}"), 600, 12.5, 18.75).text_color(INK2)))
+    }))
+}
+/// Apakah semua perubahannya sudah tersimpan.
+fn kept(s: Show) -> View {
+    view().mx(p(6.0)).child(dynamic(move || {
+        let (sign, t, ink, why) = match s.saving.get() {
+            Save::Done => ("check", "Saved", INK2, "Tilik saves every change right away".to_string()),
+            Save::Busy => ("refresh", "Saving", INK2, "Tilik saves every change right away".to_string()),
+            Save::Bad(e) => ("alert", "Not saved", WARN, format!("{} Tilik keeps trying.", e.message)),
+        };
+        row().gap(p(5.0)).text_color(ink).label(t).tooltip(hint(&why)).child(icon(sign, 14.0)).when(window().width.0 >= 1240.0 || ink == WARN, |v| v.child(say(t, 500, 13.0, 19.5)))
+    }))
 }
 fn more(s: Show) -> Vec<Row> {
     let sh = s.sh;
     let out = vec![item("layers", "Save as template", move || crate::maker::from_deck(s))];
     let Some(id) = s.id else { return out };
     let own = vec![
+        item("link", "Edit together", move || sh.share("deck", id)).note(if sh.shares.with_untracked(|x| x.has("deck", id)) { "On" } else { "" }),
         item("pencil", "Name and description", move || {
             let f = s.now.get_untracked();
             let folder = s.item().map_or(f.folder, |x| x.folder_id);
-            save_form(sh, "Name and description", Meta { what: "presentation", name: f.name.clone(), about: f.about.clone(), folder: Some(folder), keep: None }, move |m, _| s.send_file(m));
+            save_form(sh, "Name and description", Meta { what: "presentation", name: f.name.clone(), about: f.about.clone(), folder: Some(folder), keep: None }, move |m, _| s.describe(&m));
         }),
         item("copy", "Duplicate", move || {
-            let f = s.saved.get_untracked();
+            s.finish();
+            let f = s.now.get_untracked();
             let mut copy = s.packed(&f);
             copy["name"] = format!("{} (copy)", f.name).into();
             copy["folder_id"] = s.item().map_or(copy["folder_id"].clone(), |x| x.folder_id.into());
@@ -322,7 +380,7 @@ fn rail(s: Show, small: f64) -> View {
     let one = move |id: String, n: ReadSignal<usize>| {
         let mine = id.clone();
         let slide = computed(move || s.now.with(|f| f.deck.slides.iter().find(|x| x.id == mine).cloned().map(Rc::new)));
-        let (a, b, c, d, e) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let (a, b, c, d, e, f) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let on = computed(move || s.at.with(|x| *x == a));
         let line = move |at: usize| when(move || carry.with(|c| c.as_ref().is_some_and(|c| c.1 == at + n.get())), move || view().absolute().left(p(22.0)).right(p(0.0)).top(p(if at == 0 { -6.5 } else { step - 6.5 })).h(p(3.0)).rounded(p(2.0)).bg(NILA));
         let moved = Rc::new(std::cell::Cell::new(false));
@@ -357,7 +415,7 @@ fn rail(s: Show, small: f64) -> View {
             .on_responder_terminate(move |_: &ResponderEvent| carry.set(None))
             .on_context_menu(move |ev: &ContextMenuEvent| s.sh.pop(ev.page_position.x.0 as f64, ev.page_position.y.0 as f64, false, slide_menu(s, e.clone())))
             .child(line(0)).child(line(1))
-            .child(say(move || SharedString::from((n.get() + 1).to_string()), 600, 12.0, 16.0).w(p(14.0)).text_right().text_color(INK2))
+            .child(view().w(p(14.0)).items_end().gap(p(3.0)).child(say(move || SharedString::from((n.get() + 1).to_string()), 600, 12.0, 16.0).text_right().text_color(INK2)).child(there(s, f.clone())))
             .child(view().gap(p(4.0))
                 .child(view().rounded(p(6.0)).overflow_hidden().child(small_slide(s, slide, small))
                     .child(view().absolute().inset(p(0.0)).rounded(p(6.0)).border(move || p(if on.get() { 2.5 } else { 1.0 })).border_color(move || if on.get() { NILA } else { LINE_BOX }).pointer_events(PointerEvents::None)))
@@ -378,13 +436,20 @@ fn rail(s: Show, small: f64) -> View {
 fn drop_open(s: Show) {
     let all = s.now.with_untracked(|f| f.deck.slides.len());
     s.drop_slide(&s.at.get_untracked());
-    let now = s.now.get_untracked();
-    if now.deck.slides.len() < all {
+    if s.now.with_untracked(|f| f.deck.slides.len()) < all {
+        let did = s.latest();
         // Yang diurungkan hanya penghapusan ini, bukan suntingan sesudahnya.
-        s.sh.toast(if s.tpl { "Kind of slide deleted." } else { "Slide deleted." }, false, Some(("Undo", Rc::new(move || if s.home.is_live() && s.now.with_untracked(|n| Rc::ptr_eq(n, &now)) {
+        s.sh.toast(if s.tpl { "Kind of slide deleted." } else { "Slide deleted." }, false, Some(("Undo", Rc::new(move || if s.home.is_live() && s.latest() == did {
             s.undo();
         }))));
     }
+}
+/// Siapa saja yang sedang membuka slide ini.
+fn there(s: Show, id: String) -> View {
+    view().gap(p(2.0)).child(dynamic(move || s.people.with(|l| l.iter().filter(|who| who.here.at == id).take(4).map(|who| {
+        let c = hue_of(who);
+        view().w(p(10.0)).h(p(10.0)).rounded(p(5.0)).bg(c).label(format!("{} is on this slide", who.name()))
+    }).collect::<Vec<_>>())))
 }
 fn slide_menu(s: Show, id: String) -> Vec<Row> {
     let (a, b, c, d) = (id.clone(), id.clone(), id.clone(), id);

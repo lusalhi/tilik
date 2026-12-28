@@ -159,6 +159,8 @@ pub struct Cell {
 #[serde(default)]
 pub struct Table {
     pub cols: Vec<f64>,
+    /// Jarak tulisan dari sisi kiri dan kanan tiap kolom.
+    pub pads: Vec<(f64, f64)>,
     pub right: Vec<bool>,
     /// Kepalanya, dari atas ke bawah. Yang terakhir judul kolomnya, di atasnya nama kelompok.
     pub head: Vec<Vec<Cell>>,

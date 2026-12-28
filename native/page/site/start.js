@@ -5,14 +5,15 @@ if (ticket) {
   q.delete("ticket");
   history.replaceState(history.state, "", location.pathname + (q.size ? "?" + q : "") + location.hash);
 }
-/** Kunci dari tautan sebuah dashboard, kalau halaman ini dibuka dari komputer lain. Isinya hanya dashboard itu. */
+/** Kunci dari sebuah tautan, kalau halaman ini dibuka dari komputer lain. Di belakangnya ada kunci orangnya, kalau ia sudah pernah minta ikut menyunting presentasinya. */
 const link = location.pathname.startsWith("/s/") ? location.pathname.split("/")[2] : null, guest = link !== null;
 
 /** Mesinnya hanya menjawab yang memegang kuncinya. Kuncinya baru setiap kali Tilik menyala, dan didapat dengan karcis di alamat yang dibuka Tilik. */
 const ask = (path, key, body) => fetch(path, { method: body ? "POST" : "GET", headers: { "X-Tilik": key || "-", "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
 const got = ticket && !guest ? await ask("/api/enter", "", { ticket }) : null;
 if (got?.ok) localStorage.setItem("key", (await got.json()).key);
-const key = link ?? localStorage.getItem("key") ?? "", known = (await (guest ? ask("/api/boot", key) : ask("/api/window", key, { do: "hello" })).catch(() => null))?.ok;
+const pass = guest && localStorage.getItem("pass " + link);
+const key = (pass ? link + "." + pass : link) ?? localStorage.getItem("key") ?? "", known = (await (guest ? ask("/api/boot", key) : ask("/api/window", key, { do: "hello" })).catch(() => null))?.ok;
 
 // Nomor halaman hanya berlaku sampai halamannya dimuat ulang. Setelah itu yang dipakai alamatnya.
 const run = String(Math.random());
@@ -73,6 +74,8 @@ const does = {
     history.go(-back);
   },
   again() { if (back) history.go(back); },
+  /** Kunci tamu, yang hanya berlaku untuk tautan ini. */
+  pass(key) { localStorage.setItem("pass " + link, key); },
   reload() { save(); location.reload(); },
   /** Presentasi memenuhi layar. Tidak semua browser mengizinkannya, dan tanpa itu presentasinya memenuhi halaman ini saja. */
   full(on) {

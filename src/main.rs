@@ -2,7 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod api;
 mod app;
-// Berkas yang sama dengan yang dipakai halamannya, supaya filternya selalu dihitung dengan cara yang sama.
+// Berkas ini dan ops.rs sama dengan yang dipakai halamannya, supaya filter dan suntingan slide selalu dihitung dengan cara yang sama.
 #[path = "../native/src/bind.rs"]
 mod bind;
 mod copies;
@@ -12,12 +12,16 @@ mod desk;
 mod door;
 mod drivers;
 mod export;
+mod guests;
 mod history;
 mod import;
 mod insight;
 mod last;
+mod live;
 mod long;
 mod notes;
+#[path = "../native/src/ops.rs"]
+mod ops;
 mod origin;
 mod pick;
 mod place;

@@ -28,7 +28,7 @@ pub enum Page {
     Home,
     /// Dashboard, dan isi filter yang dibawa dari dashboard sebelumnya.
     Board(i64, Rc<Picked>),
-    /// Dashboard yang dibuka penerima tautannya. Isinya kunci dari tautan itu.
+    /// Dashboard atau presentasi yang dibuka penerima tautannya. Isinya kunci dari tautan itu.
     Shared(String),
     /// Dashboard baru yang belum disimpan.
     NewBoard,
@@ -106,7 +106,7 @@ pub struct Shell {
     pub boot: Signal<Rc<Boot>>,
     /// Bagian Settings yang terbuka.
     pub section: Signal<Section>,
-    /// Dashboard yang sedang dibagikan lewat tautan.
+    /// Yang sedang dibagikan lewat tautan.
     pub shares: Signal<Rc<crate::share::Shares>>,
     /// Pembaruan Tilik sendiri.
     pub news: Signal<Rc<crate::update::News>>,
@@ -250,7 +250,9 @@ impl Shell {
             self.library.set(Some(Rc::new(all)));
         }
         // Tautan ke dashboard di tempat sampah tidak berlaku.
-        self.read_shares().await;
+        if !guest() {
+            self.read_shares().await;
+        }
     }
     pub fn starred(&self, kind: &str, id: i64) -> bool {
         self.library.with(|l| l.iter().flat_map(|l| l.iter()).any(|x| x.kind == kind && x.id == id && x.starred))
@@ -420,6 +422,7 @@ fn page(sh: Shell) -> impl IntoElement {
             Some(Ok(())) => view().flex_1().child(dynamic(move || match sh.page() {
                 Page::Home => home(sh),
                 Page::Board(id, from) => board(sh, format!("/api/boards/{id}"), Some(id), from),
+                Page::Shared(_) if untracked(|| sh.boot.with(|b| b.joined.is_some())) => crate::join::door(sh),
                 Page::Shared(_) => board(sh, "/api/board".into(), Some(0), Rc::default()),
                 Page::Folder(id) => folder(sh, id),
                 Page::Trash => trash(sh),
@@ -435,6 +438,7 @@ fn page(sh: Shell) -> impl IntoElement {
                 Page::Summary(id) => board(sh, format!("/api/tables/{id}/insight"), None, Rc::default()),
             }.enter(RISE))),
         }))
+        .child(when(move || !bare, move || crate::join::knock(sh)))
         .child(finder(sh, sh.find))
         .child(hints(sh.hint))
         .child(overlay(sh))
@@ -444,7 +448,7 @@ fn page(sh: Shell) -> impl IntoElement {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal_with((vec![step(if guest() { Page::Shared(crate::net::key()) } else { Page::Home }, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), section: signal(Section::General), shares: signal(Rc::default()), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![step(if guest() { Page::Shared(crate::net::key().split('.').next().unwrap_or_default().into()) } else { Page::Home }, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), section: signal(Section::General), shares: signal(Rc::default()), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
     crate::guest::enter(sh);
     sh.start();
     if !guest() {

@@ -200,7 +200,7 @@ pub fn easel(s: Show) -> View {
                         if from.len() > 1 {
                             s.pick(vec![el.id.clone()]);
                         }
-                        return if s.tpl { } else { picks::fill(s, &el, page) };
+                        return if s.tpl || !untracked(|| s.fills(&el)) { } else { picks::fill(s, &el, page) };
                     }
                     if el.t == T::Text && (again || twice || el.ph) {
                         return write(s, &el, x - el.x, y - el.y, page);
@@ -260,6 +260,23 @@ pub fn easel(s: Show) -> View {
         }));
         out
     });
+    // Yang sedang dipilih atau diketik orang lain di slide ini.
+    let others = dynamic(move || {
+        let (all, here, every) = (s.people.get(), s.here.get(), s.every.get());
+        let at = s.at.get();
+        all.iter().filter(|who| who.here.at == at).flat_map(|who| {
+            let c = crate::reel::hue_of(who);
+            let mine: Vec<&El> = here.els.iter().chain(every.iter()).filter(|e| who.here.sel.contains(&e.id)).collect();
+            mine.into_iter().enumerate().map(move |(i, e)| {
+                let r = place(rect(e));
+                let writes = who.here.typing.as_ref() == Some(&e.id);
+                let name = if writes { format!("{} is writing", who.name()) } else { who.name().to_string() };
+                view().absolute().left(p(r.0)).top(p(r.1)).w(p(r.2)).h(p(r.3)).pointer_events(PointerEvents::None)
+                    .child(view().absolute().inset(p(-2.0)).border(p(2.0)).border_color(c))
+                    .when(i == 0, |v| v.child(row().absolute().left(p(-2.0)).top(p(-20.0)).h(p(18.0)).px(p(6.0)).rounded(p(4.0)).bg(c).child(say(name, 600, 11.5, 16.0).text_color(HALO).whitespace_nowrap())))
+            }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>()
+    });
     let grips = when(move || s.typing.with(Option::is_none) && s.one().is_some(), {
         let hold = hold.clone();
         move || view().absolute().inset(p(0.0)).pointer_events(PointerEvents::BoxNone).children(GRIPS.map(|g| grip(s, g, hold.clone(), k, spot)))
@@ -289,7 +306,7 @@ pub fn easel(s: Show) -> View {
             }));
         })
         .child(scroll().flex_1().child(scroll().horizontal().child(view().w(move || p(room.get().0)).h(move || p(room.get().1)).overflow_hidden()
-            .child(sheet).child(press).child(picked).child(grips).child(write))))
+            .child(sheet).child(press).child(others).child(picked).child(grips).child(write))))
         .child(when(move || drop.get(), || view().absolute().inset(p(12.0)).items_center().justify_center().gap(p(10.0)).rounded(p(16.0)).border(p(2.0)).border_dashed().border_color(FOCUS).bg(fade(PAGE, 0.9, 0.9)).text_color(LINK).pointer_events(PointerEvents::None)
             .child(icon("image", 28.0)).child(say("Drop the picture here", 650, 17.0, 25.5))))
 }
@@ -300,7 +317,8 @@ fn write(s: Show, el: &El, x: f64, y: f64, page: (f64, f64)) {
     let said = untracked(|| told(&el.runs, |l| s.tell(l, &picked)));
     let lines = lay(el, &said, &dress.theme);
     let line = lines.face.size * lines.face.line;
-    if !el.ph && let Some(n) = number_at(el, &lines, line, x, y) {
+    // Yang tidak bisa memilih angka lain menekan angkanya sama dengan menekan tulisannya.
+    if !el.ph && untracked(|| s.feeds()) && let Some(n) = number_at(el, &lines, line, x, y) {
         return picks::number(s, &el.id, n, page);
     }
     let caret = if el.ph { 0 } else { caret_at(&lines, &said.s, x, y) };

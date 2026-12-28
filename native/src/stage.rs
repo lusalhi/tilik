@@ -385,6 +385,8 @@ impl Skin {
 pub struct Sheet {
     pub grid: Grid,
     pub size: Vec<f64>,
+    /// Jarak tulisan dari sisi kiri dan kanan tiap kolom.
+    pub pads: Vec<(f64, f64)>,
     /// Ukuran huruf, tinggi seluruh kepalanya, tinggi tiap tingkat di atas judul kolomnya, dan tinggi tiap baris.
     pub font: f64,
     pub head: f64,
@@ -395,26 +397,32 @@ pub struct Sheet {
     pub note: String,
 }
 pub const NOTE: f64 = 24.0;
+/// Jarak tulisan dari sisi kolomnya.
+const GAP: f64 = 8.0;
+/// Jarak di tepi tabel. Tulisannya rata dengan tepi elemen, tapi tidak boleh menempel di tepi sel yang berwarna.
+fn edge(tint: bool) -> f64 {
+    if tint { GAP } else { 0.0 }
+}
 /// Lebar kolom yang ikut di tempat selebar w. Kalau tidak semuanya muat, tulisan boleh terpotong tapi angka tidak,
 /// karena "Rp 22…" bisa salah dibaca. Kolom paling kanan yang tidak muat ditinggalkan.
-fn spread(g: &Grid, font: f64, w: f64) -> Vec<f64> {
+fn spread(g: &Grid, font: f64, w: f64, tint: &[bool]) -> Vec<f64> {
     let mut size: Vec<f64> = g.size.iter().map(|s| s * font / 13.0).collect();
     if size.iter().sum::<f64>() > w {
-        // Jarak antar kolom di slide lebih sempit daripada di tabel, dan kedua tepinya tanpa jarak.
-        const EDGE_ROOM: f64 = 8.0;
+        // Jarak antar kolom di slide lebih sempit daripada di tabel, dan kedua tepinya tanpa jarak kecuali kalau berwarna.
+        let spare = |k: usize| GAP - edge(tint[k]);
         size.iter_mut().for_each(|s| *s -= 4.0);
-        size[0] -= EDGE_ROOM;
+        size[0] -= spare(0);
         let least: Vec<f64> = size.iter().zip(&g.right).map(|(s, right)| if *right { *s } else { s.min(110.0) }).collect();
         let mut used = 0.0;
-        let n = least.iter().take_while(|s| {
+        let n = least.iter().enumerate().take_while(|(k, s)| {
             used += **s;
-            used <= w + EDGE_ROOM
+            used <= w + spare(*k)
         }).count().max(1);
         size.truncate(n);
-        let (had, more) = (least[..n].iter().sum::<f64>() - EDGE_ROOM, size.iter().zip(&least).map(|(s, l)| s - l).sum::<f64>());
+        let (had, more) = (least[..n].iter().sum::<f64>() - spare(n - 1), size.iter().zip(&least).map(|(s, l)| s - l).sum::<f64>());
         let by = if more > 0.0 { ((w - had) / more).clamp(0.0, 1.0) } else { 0.0 };
         size.iter_mut().zip(&least).for_each(|(s, l)| *s = l + (*s - l) * by);
-        size[n - 1] -= EDGE_ROOM;
+        size[n - 1] -= spare(n - 1);
     }
     let all = size.iter().sum::<f64>().max(1.0);
     size.iter().map(|s| s / all * w).collect()
@@ -430,7 +438,10 @@ pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     let font = (0..=12).map(|i| 18.0 - i as f64 * 0.5).find(|f| fits(*f)).unwrap_or(12.0);
     let (head, level, least) = (tall(font), font * 1.3 + 4.0, font * 1.3 + 9.0);
     let room = |extra: f64| (((h - head - extra) / least).floor() - foot as f64).max(1.0) as usize;
-    let (size, across) = (spread(&g, font, w), g.size.len());
+    let tint: Vec<bool> = (0..g.size.len()).map(|k| g.rows.iter().any(|r| r[k].bg.is_some())).collect();
+    let (size, across) = (spread(&g, font, w, &tint), g.size.len());
+    let n = size.len();
+    let pads = (0..n).map(|k| (if k == 0 { edge(tint[k]) } else { GAP }, if k + 1 == n { edge(tint[k]) } else { GAP })).collect();
     let narrow = size.len() < across;
     let rows = if g.all <= room(if narrow || g.first.is_some() { NOTE } else { 0.0 }) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
     let real = g.sums[..rows].iter().filter(|s| !**s).count();
@@ -444,15 +455,14 @@ pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     g.titles.truncate(size.len());
     g.foot.truncate(size.len());
     g.rows.iter_mut().for_each(|r| r.truncate(size.len()));
-    Sheet { grid: g, size, font, head, level, line, rows, note }
+    Sheet { grid: g, size, pads, font, head, level, line, rows, note }
 }
 fn draw_sheet(s: &Sheet, w: f64) -> Sketch {
     let mut g = Sketch::default();
     let (n, f) = (s.size.len(), s.font);
     let mut x = 0.0;
     let put = |g: &mut Sketch, k: usize, x: f64, (y, h): (f64, f64), t: &str, weight: u16, ink: AdaptiveColor, sign: &str, right: bool| {
-        // Kolom pertama dan terakhir rata dengan tepi elemennya.
-        let (l, r) = (if k == 0 { 0.0 } else { 8.0 }, if k + 1 == n { 0.0 } else { 8.0 });
+        let (l, r) = s.pads[k];
         let room = s.size[k] - l - r - if sign.is_empty() { 0.0 } else { f };
         let t = clip(t, room.max(1.0) / 1.0, weight, f);
         let (at, side) = if right { (x + s.size[k] - r, Side::Right) } else { (x + l, Side::Left) };
@@ -828,16 +838,25 @@ mod tests {
     }
 
     #[test]
+    fn numbers_keep_away_from_the_edge_of_a_colored_cell() {
+        let res: Rc<Res> = Rc::new(serde_json::from_value(json!({ "cols": [{ "name": "c", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }], "rows": [["Solo", 4], ["Bali", 9]] })).unwrap());
+        let pads = |viz: Value| sheet(&Rc::new(chart(res.clone(), &Card { viz, ..Card::default() }, "isi")), 600.0, 300.0).pads;
+        assert_eq!(pads(json!({ "type": "pivot" })), [(0.0, 8.0), (8.0, 8.0)]);
+        assert_eq!(pads(json!({ "type": "pivot", "heat": false })), [(0.0, 8.0), (8.0, 0.0)]);
+    }
+    #[test]
     fn a_wide_table_leaves_out_columns_but_never_cuts_a_number() {
         let grid = |size: &[f64], right: &[bool]| Grid { titles: Vec::new(), size: size.to_vec(), right: right.to_vec(), rows: Vec::new(), foot: Vec::new(), all: 0, sums: Vec::new(), data: 0, first: None };
         // Semuanya muat: lebarnya dibagi rata menurut isinya.
-        assert_eq!(spread(&grid(&[100.0, 50.0], &[false, true]), 13.0, 300.0), [200.0, 100.0]);
+        assert_eq!(spread(&grid(&[100.0, 50.0], &[false, true]), 13.0, 300.0, &[false; 2]), [200.0, 100.0]);
         // Tulisan panjang menyempit, angkanya tetap utuh.
-        assert_eq!(spread(&grid(&[400.0, 84.0, 92.0], &[false, true, true]), 13.0, 300.0), [140.0, 80.0, 80.0]);
+        assert_eq!(spread(&grid(&[400.0, 84.0, 92.0], &[false, true, true]), 13.0, 300.0, &[false; 3]), [140.0, 80.0, 80.0]);
+        // Kolom terakhir yang berwarna tetap punya jarak di tepinya.
+        assert_eq!(spread(&grid(&[400.0, 84.0, 92.0], &[false, true, true]), 13.0, 300.0, &[false, false, true]), [132.0, 80.0, 88.0]);
         // Tiga angka tidak muat, jadi yang terakhir tidak ikut.
-        let s = spread(&grid(&[120.0, 90.0, 90.0, 90.0], &[false, true, true, true]), 13.0, 300.0);
+        let s = spread(&grid(&[120.0, 90.0, 90.0, 90.0], &[false, true, true, true]), 13.0, 300.0, &[false; 4]);
         assert!(s.len() == 3 && s[1] >= 86.0 && (s.iter().sum::<f64>() - 300.0).abs() < 0.01, "{s:?}");
-        assert_eq!(spread(&grid(&[500.0, 90.0], &[true, true]), 13.0, 300.0), [300.0]);
+        assert_eq!(spread(&grid(&[500.0, 90.0], &[true, true]), 13.0, 300.0, &[false; 2]), [300.0]);
     }
 
     #[test]

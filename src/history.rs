@@ -16,7 +16,7 @@ const KEEP: i64 = 50;
 /// Isi sebuah pertanyaan atau dashboard, dan kapan disimpannya.
 pub struct Body {
     at: String,
-    v: Value,
+    pub v: Value,
 }
 
 fn parsed(s: String) -> Value {
@@ -64,18 +64,18 @@ pub fn body(c: &Connection, kind: &str, id: i64) -> Res<Option<Body>> {
     }
 }
 
-/// Catat keadaan lama kalau isinya memang berubah. Dipanggil di transaksi yang sama dengan simpanannya.
-pub fn record(c: &Connection, kind: &str, id: i64, old: &Body) -> Res<()> {
-    let Some(now) = body(c, kind, id)? else { return Ok(()) };
+/// Catat keadaan lama kalau isinya memang berubah. Dipanggil di transaksi yang sama dengan simpanannya. Benar kalau jadi dicatat.
+pub fn record(c: &Connection, kind: &str, id: i64, old: &Body) -> Res<bool> {
+    let Some(now) = body(c, kind, id)? else { return Ok(false) };
     if changes(&old.v, &now.v).is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     c.execute("INSERT INTO version(kind, item_id, at, body) VALUES(?1, ?2, ?3, ?4)", params![kind, id, old.at, old.v.to_string()])?;
     c.execute(
         "DELETE FROM version WHERE kind = ?1 AND item_id = ?2 AND id NOT IN (SELECT id FROM version WHERE kind = ?1 AND item_id = ?2 ORDER BY id DESC LIMIT ?3)",
         params![kind, id, KEEP],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 /// Bagian apa saja yang berbeda di antara dua versi, sebagai kata kunci untuk antarmuka.
@@ -187,7 +187,7 @@ fn slides(a: &Value, b: &Value) -> Vec<&'static str> {
         }
         s
     };
-    if both.iter().any(|(s, t)| but(s, &["notes", "picked"]) != but(t, &["notes", "picked"])) || but(a, &["slides", "template", "look", "params"]) != but(b, &["slides", "template", "look", "params"]) {
+    if both.iter().any(|(s, t)| but(s, &["notes", "picked"]) != but(t, &["notes", "picked"])) || but(a, &["slides", "template", "look", "params", "colors"]) != but(b, &["slides", "template", "look", "params", "colors"]) {
         out.push("content");
     }
     if a["params"] != b["params"] || both.iter().any(|(s, t)| s["picked"] != t["picked"]) {

@@ -129,7 +129,7 @@ There is no password: anyone on the network who has the link can open it and rea
 
 ### Turn it into slides
 
-Start from a dashboard, and every card becomes a chart, a table or a number on a slide. Numbers follow your data, also inside a sentence. Present full screen, or send it as PDF or as a PowerPoint file where text, tables and most charts stay editable. You can also make a template from a PowerPoint file of your own.
+Start from a dashboard, and every card becomes a chart, a table or a number on a slide. Numbers follow your data, also inside a sentence. Present full screen, or send it as PDF or as a PowerPoint file where text, tables and most charts stay editable. You can also make a template from a PowerPoint file of your own. People on the same network can [edit the slides with you](docs/guide.md#edit-slides-together) in their browser, after you let them in.
 
 <p>
 <picture>
@@ -168,7 +168,7 @@ The [guide](docs/guide.md#supported-data) lists the details and limits.
 
 - **Your data stays on your computer.** Apart from the databases you connect, Tilik goes online only to update itself: it asks GitHub for a new version once a day. You can turn that off.
 - **Your databases are opened read-only.** For databases that matter, also connect with a user that can only read.
-- **Other computers can't reach Tilik,** except for the dashboards that you share with a link.
+- **Other computers can't reach Tilik,** except for the dashboards and slides that you share with a link.
 - **Database passwords are saved as plain text** in Tilik's data folder, so protect that folder like any other secret.
 
 The [guide](docs/guide.md#privacy-and-security) has the full list. Found a security problem? Please [report it in private](SECURITY.md).

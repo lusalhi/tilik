@@ -133,8 +133,8 @@ fn hang(s: Show, on: &str, x: &Picture) {
     }
 }
 async fn picture(s: Show, on: String, name: String, data: String) {
-    let Some((_, bytes)) = decode_data_uri(&data) else {
-        return s.sh.toast("This picture can't be opened, or it is larger than 50 MB.", true, None);
+    let Some((_, bytes)) = decode_data_uri(&data).filter(|x| x.1.len() <= crate::net::most()) else {
+        return s.sh.toast(crate::net::too_big(), true, None);
     };
     let name = if name.is_empty() { "Pasted picture".into() } else { name };
     match send(format!("/api/pictures?name={}", escape(&name)), bytes).await {

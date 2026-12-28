@@ -2,10 +2,13 @@
 //! Halamannya di reel.rs, kanvasnya di easel.rs, pilihannya di pane.rs, dan kotak pilihnya di picks.rs.
 use crate::app::{Page, Shell};
 use crate::ask::{book_of, db_of};
-use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
+use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, filled, get, last, post, put, run};
 use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Par, Rect, Run, Slide, T, Template, Told, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, tint, told, trim};
 use crate::facts::tell;
-use crate::model::{Chart, chart};
+use crate::frame::guest;
+use crate::live::{Dyes, Hues, Line, Person, Save};
+use crate::model::{Chart, Held, chart_with};
+use crate::past::Step;
 use crate::quill::{Mood, Quill, Wear};
 use crate::saves::{Meta, save_form, work};
 use crate::sketch::Sketch;
@@ -48,6 +51,8 @@ pub struct Typing {
     pub id: String,
     pub was: Vec<Run>,
     pub quill: Quill,
+    /// Nama gerakannya. Seluruh ketikannya diurungkan sekaligus.
+    tag: String,
 }
 /// Bagian halaman yang terakhir dipakai. Menentukan arti tombol Tab dan Delete.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -60,8 +65,7 @@ pub enum Zone {
 pub struct Old {
     pub at: String,
     /// Isinya saat dibuka, untuk tahu apakah sudah diubah.
-    seen: Rc<File>,
-    back: Rc<File>,
+    pub seen: Rc<File>,
 }
 /// Hasil kueri menurut permintaannya.
 type Pool = HashMap<String, Answer>;
@@ -78,8 +82,17 @@ pub struct Show {
     pub tpl: bool,
     pub saved: Signal<Rc<File>>,
     pub now: Signal<Rc<File>>,
-    past: Signal<Vec<(Rc<File>, String)>>,
-    next: Signal<Vec<Rc<File>>>,
+    /// Langkah halaman ini sendiri. Yang dikerjakan orang lain tidak ikut diurungkan.
+    pub past: Signal<Vec<(Step, String)>>,
+    pub next: Signal<Vec<Step>>,
+    pub line: Signal<Rc<RefCell<Line>>>,
+    pub saving: Signal<Save>,
+    /// Halaman lain yang membuka presentasi ini.
+    pub people: Signal<Rc<Vec<Person>>>,
+    /// Untuk tamu: boleh memasang peek pemiliknya.
+    pub peeks: Signal<bool>,
+    /// Untuk tamu: filter yang boleh digantinya, dan kartu-kartu yang mengikutinya. Aturan aslinya menyebut kolom, jadi tidak dikirim.
+    pub filters: Signal<Rc<Vec<Value>>>,
     /// Slide yang terbuka, dan elemen yang dipilih.
     pub at: Signal<String>,
     pub sel: Signal<Rc<Vec<String>>>,
@@ -103,6 +116,9 @@ pub struct Show {
     pub cards: Signal<Rc<HashMap<i64, Option<Rc<Card>>>>>,
     pool: Signal<Rc<Pool>>,
     made: Signal<Rc<Made>>,
+    /// Warna yang dicatat bersama presentasinya, menurut nomor kartu.
+    pub hues: Signal<Rc<Hues>>,
+    pub dyes: Signal<Rc<RefCell<Dyes>>>,
     pub books: Signal<Rc<Books>>,
     pub tick: Signal<u32>,
     /// Kapan datanya terakhir selesai dibaca, dalam milidetik.
@@ -184,10 +200,13 @@ pub fn heading(s: &Slide) -> String {
     s.els.iter().find(|e| e.t == T::Text && e.f && !e.num && !e.ph).map(|e| told(&e.runs, |_| None).s.trim().to_string()).unwrap_or_default()
 }
 impl Show {
-    pub fn new(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>) -> Show {
+    pub fn new(sh: Shell, mut file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>, line: Line) -> Show {
+        if !line.page().is_empty() {
+            file.deck.mark = format!("{}.", line.page());
+        }
         let kept = sh.stay().borrow().tab.clone();
         let first = file.deck.slides.iter().find(|s| Some(&s.id) == kept.as_ref()).or(file.deck.slides.first()).map(|s| s.id.clone()).unwrap_or_default();
-        let file = Rc::new(file);
+        let (file, hues, peeks, filters) = (Rc::new(file), Rc::new(line.hues.clone()), signal(line.peeks), signal(Rc::new(line.filters.clone())));
         let (saved, now) = (signal_with(file.clone(), SignalEquals::Never), signal_with(file.clone(), SignalEquals::Never));
         let (at, own, old) = (signal(first), signal_with(Rc::new(own), SignalEquals::Never), signal_with(None::<Rc<Old>>, SignalEquals::Never));
         let mut all: HashMap<i64, Option<Rc<Card>>> = file.deck.cards().into_iter().map(|c| (c, None)).collect();
@@ -196,6 +215,7 @@ impl Show {
             sh, id, tpl, saved, now, at, own, old,
             past: signal_with(Vec::new(), SignalEquals::Never),
             next: signal_with(Vec::new(), SignalEquals::Never),
+            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()), peeks, filters,
             sel: signal(Rc::default()),
             typing: signal(None), typed: signal(Rc::default()), mood: signal(Mood::default()), caret: signal(None),
             guides: signal(Rc::default()), area: signal((0.0, 0.0)), zoom: signal(0.0),
@@ -212,6 +232,7 @@ impl Show {
             cards: signal_with(Rc::new(all), SignalEquals::Never),
             pool: signal_with(Rc::default(), SignalEquals::Never),
             made: signal_with(Rc::default(), SignalEquals::Never),
+            hues: signal(hues), dyes: signal_with(Rc::default(), SignalEquals::Never),
             books: signal_with(Rc::default(), SignalEquals::Never),
             tick: signal(0), read: signal(None), busy: signal(false), playing: signal(false), zone: signal(Zone::default()),
             home: Owner::current(),
@@ -231,42 +252,58 @@ impl Show {
         if to == *was {
             return;
         }
+        let step = self.step_of(&was, &to);
         batch(|| {
-            self.past.update(|p| {
-                let same = !tag.is_empty() && p.last().is_some_and(|x| x.1 == tag) && self.next.with_untracked(Vec::is_empty);
-                if !same {
-                    p.push((was, tag.into()));
-                }
-                if p.len() > 200 {
-                    p.remove(0);
-                }
-            });
-            self.next.set(Vec::new());
+            if !step.is_empty() {
+                let same = !tag.is_empty() && self.next.with_untracked(Vec::is_empty);
+                self.past.update(|p| match p.last_mut().filter(|x| same && x.1 == tag) {
+                    Some(x) => x.0.join(step),
+                    None => {
+                        p.push((step, tag.into()));
+                        if p.len() > 200 {
+                            p.remove(0);
+                        }
+                    }
+                });
+                self.next.set(Vec::new());
+            }
             self.now.set(Rc::new(to));
         });
     }
     pub fn can_undo(&self) -> bool {
         self.past.with(|p| !p.is_empty())
     }
+    /// Tanda langkah terakhir yang bisa diurungkan.
+    pub fn latest(&self) -> Option<u64> {
+        self.past.with_untracked(|p| p.last().map(|x| x.0.turn()))
+    }
     pub fn undo(&self) {
         self.finish();
-        let Some((was, _)) = self.past.with_untracked(|p| p.last().cloned()) else { return };
-        batch(|| {
+        // Langkah yang hasilnya sudah diubah orang lain dilewati.
+        while let Some((step, _)) = self.past.with_untracked(|p| p.last().cloned()) {
             self.past.update(|p| _ = p.pop());
-            self.next.update(|n| n.push(self.now.get_untracked()));
-            self.put(was);
-        });
+            if let Some(back) = self.turn(&step) {
+                return self.next.update(|n| n.push(back));
+            }
+        }
     }
     pub fn redo(&self) {
-        let Some(to) = self.next.with_untracked(|p| p.last().cloned()) else { return };
-        batch(|| {
+        while let Some(step) = self.next.with_untracked(|p| p.last().cloned()) {
             self.next.update(|p| _ = p.pop());
-            self.past.update(|p| p.push((self.now.get_untracked(), String::new())));
-            self.put(to);
-        });
+            if let Some(back) = self.turn(&step) {
+                return self.past.update(|p| p.push((back, String::new())));
+            }
+        }
+    }
+    /// Urungkan satu langkah. Jawabannya langkah kebalikannya.
+    fn turn(&self, step: &Step) -> Option<Step> {
+        let (was, to) = (self.now.get_untracked(), self.undone(step)?);
+        let back = self.step_of(&was, &to);
+        self.put(Rc::new(to));
+        Some(back)
     }
     /// Ganti seluruh isinya. Slide yang terbuka dan yang dipilih dilepas kalau sudah tidak ada.
-    fn put(&self, to: Rc<File>) {
+    pub fn put(&self, to: Rc<File>) {
         let at = self.at.get_untracked();
         if to.deck.slides.iter().all(|s| s.id != at) {
             // Slide yang hilang digantikan tetangganya.
@@ -274,6 +311,10 @@ impl Show {
             self.at.set(to.deck.slides.get(i.min(to.deck.slides.len().saturating_sub(1))).map(|s| s.id.clone()).unwrap_or_default());
         }
         self.now.set(to);
+        // Tulisan yang sedang diketik bisa ikut terhapus bersama slidenya.
+        if self.typing.with_untracked(|t| t.as_ref().is_some_and(|t| self.find(&t.id).is_none())) {
+            self.typing.set(None);
+        }
         self.sel.update(|l| {
             let left: Vec<String> = l.iter().filter(|id| self.find(id).is_some()).cloned().collect();
             if left.len() != l.len() {
@@ -331,9 +372,11 @@ impl Show {
     pub fn change(&self, tag: &str, ids: &[String], f: impl Fn(&mut El)) {
         let at = self.at.get_untracked();
         let (dress, live) = (self.dress.get_untracked(), self.here.get_untracked().picked.clone());
+        // Yang sedang diketik orang lain dibiarkan.
+        let ids: Vec<&String> = ids.iter().filter(|id| self.held(id).is_none()).collect();
         self.edit(tag, |d| {
             let own = d.slides.iter_mut().filter(|s| s.id == at).flat_map(|s| &mut s.els);
-            for e in own.chain(&mut d.every).filter(|e| ids.contains(&e.id)) {
+            for e in own.chain(&mut d.every).filter(|e| ids.contains(&&e.id)) {
                 let was = e.kit.then(|| e.clone());
                 f(e);
                 if was.is_some_and(|w| w != *e) {
@@ -392,6 +435,9 @@ impl Show {
         let (ids, at) = (self.sel.get_untracked(), self.at.get_untracked());
         if ids.is_empty() {
             return;
+        }
+        if let Some(p) = ids.iter().find_map(|id| self.held(id)) {
+            return self.say_held(&p);
         }
         self.typing.set(None);
         self.edit("", |d| {
@@ -530,6 +576,9 @@ impl Show {
             return;
         }
         self.finish();
+        if let Some(p) = self.held(id) {
+            return self.say_held(&p);
+        }
         let picked = self.here.get_untracked().picked.clone();
         let said = if e.ph { Told::default() } else { untracked(|| told(&e.runs, |l| self.tell(l, &picked))) };
         let at = self.caret.get_untracked().filter(|c| c.0 == id).map_or(usize::MAX, |c| c.1 as usize);
@@ -538,7 +587,7 @@ impl Show {
             self.pick(vec![id.into()]);
             self.typed.set(Rc::new(quill.read()));
             self.mood.set(quill.mood());
-            self.typing.set(Some(Typing { id: id.into(), was: e.runs, quill }));
+            self.typing.set(Some(Typing { id: id.into(), was: e.runs, quill, tag: stroke() }));
         });
     }
     /// Selesai mengetik. Tulisan bawaan yang dikosongkan kembali jadi tempat kosong, dan buatan sendiri yang kosong dihapus.
@@ -562,12 +611,23 @@ impl Show {
             return;
         }
         let picked = self.here.get_untracked().picked.clone();
-        let runs = untracked(|| tint(split(&t.was, |l| self.tell(l, &picked), text), &said));
-        // Tulisan yang tidak diubah tidak perlu jadi langkah baru.
-        if untracked(|| told(&t.was, |l| self.tell(l, &picked))).same(&said) && trim(e.li.clone()) == pars && e.ph == text.is_empty() {
-            return;
+        self.write(&t, &e, &picked, &said, &pars);
+    }
+    /// Pasang yang sudah diketik sampai sekarang, dan tetap mengetik.
+    pub fn draft(&self) {
+        let Some(t) = self.typing.get_untracked() else { return };
+        let Some((_, e)) = self.find(&t.id) else { return };
+        let now = self.typed.get_untracked();
+        self.write(&t, &e, &self.here.get_untracked().picked.clone(), &now.0, &now.1);
+    }
+    /// Pasang tulisan yang diketik. Yang isinya kembali seperti semula tidak jadi langkah baru.
+    fn write(&self, t: &Typing, e: &El, picked: &Picked, said: &Told, pars: &[Par]) {
+        let same = untracked(|| told(&t.was, |l| self.tell(l, picked))).same(said);
+        let runs = if same { t.was.clone() } else { untracked(|| tint(split(&t.was, |l| self.tell(l, picked), &said.s), said)) };
+        let blank = said.s.is_empty();
+        if (e.ph, &e.runs, &trim(e.li.clone())[..]) != (blank, &runs, pars) {
+            self.change(&t.tag, std::slice::from_ref(&t.id), |e| (e.ph, e.runs, e.li) = (blank, runs.clone(), pars.to_vec()));
         }
-        self.change("", &[t.id], |e| (e.ph, e.runs, e.li) = (text.is_empty(), runs.clone(), pars.clone()));
     }
     /// Isi tulisan yang sedang diketik berubah, atau kursornya berpindah.
     pub fn heard(&self) {
@@ -669,6 +729,9 @@ impl Show {
     pub fn turn_into(&self, k: &Kind) {
         self.finish();
         let at = self.at.get_untracked();
+        if let Some(p) = self.busy_on(&at) {
+            return self.say_held(&p);
+        }
         self.edit("", |d| if let Some(i) = d.slides.iter().position(|s| s.id == at) {
             let was = d.slides[i].clone();
             d.slides[i] = d.change(&was, k);
@@ -683,15 +746,17 @@ impl Show {
     }
     pub fn drop_slide(&self, id: &str) {
         self.finish();
-        let mut to = (*self.now.get_untracked()).clone();
-        if to.deck.slides.len() < 2 {
-            return;
+        let all: Vec<String> = self.now.with_untracked(|f| f.deck.slides.iter().map(|s| s.id.clone()).collect());
+        let Some(i) = all.iter().position(|s| s == id).filter(|_| all.len() > 1) else { return };
+        if let Some(p) = self.busy_on(id) {
+            return self.say_held(&p);
         }
-        to.deck.slides.retain(|s| s.id != id);
         batch(|| {
-            self.past.update(|p| p.push((self.now.get_untracked(), String::new())));
-            self.next.set(Vec::new());
-            self.put(Rc::new(to));
+            if self.at.with_untracked(|at| at == id) {
+                // Slide yang hilang digantikan tetangganya.
+                self.go(&all[if i + 1 < all.len() { i + 1 } else { i - 1 }]);
+            }
+            self.edit("", |d| d.slides.retain(|s| s.id != id));
         });
     }
     /// Pindahkan satu slide sebelum slide di urutan `to`, dihitung sebelum dipindahkan.
@@ -708,6 +773,14 @@ impl Show {
     pub fn card(&self, id: i64) -> Option<Rc<Card>> {
         self.cards.with(|c| c.get(&id).cloned().flatten())
     }
+    /// Peek bisa dipasang dari halaman ini.
+    pub fn feeds(&self) -> bool {
+        !guest() || self.peeks.get()
+    }
+    /// Tempat kosong ini bisa diisi dari sini. Gambar selalu bisa.
+    pub fn fills(&self, e: &El) -> bool {
+        !guest() || e.want == "picture" || self.peeks.get()
+    }
     /// Baca kartu yang belum pernah dipakai di presentasi ini.
     pub async fn learn(self, id: i64) -> Result<Rc<Card>, Fail> {
         if let Some(c) = untracked(|| self.card(id)) {
@@ -720,11 +793,19 @@ impl Show {
     }
     fn body(&self, id: i64, picked: &Picked) -> Option<Value> {
         let card = self.card(id).filter(|c| !c.trashed)?;
+        if guest() {
+            // Tamu tidak mengenal kolomnya. Kuerinya disusun mesin dari nomor kartu dan filter slidenya.
+            return Some(json!({ "card": id, "picked": picked }));
+        }
         self.rules.with(|r| Some(asked(&as_tile(&card, id, r), &r.0, picked).0))
     }
     /// Filter slide ini yang tidak berpengaruh ke sebuah kartu.
     pub fn missed(&self, id: i64, picked: &Picked) -> Vec<String> {
         let Some(card) = self.card(id) else { return Vec::new() };
+        if guest() {
+            let on = |x: &&Value| picked.get(crate::bind::text(x, "id")).is_some_and(filled) && !x["on"].as_array().is_some_and(|l| l.contains(&id.into()));
+            return self.filters.with(|all| all.iter().filter(on).map(|x| crate::bind::text(x, "name").to_string()).collect());
+        }
         self.rules.with(|r| asked(&as_tile(&card, id, r), &r.0, picked).1)
     }
     /// Hasil kartu ini dengan filter slidenya.
@@ -745,12 +826,18 @@ impl Show {
             return a.error.map_or(Got::Wait, |e| Got::Fail(e.message));
         };
         let viz = viz_of(&card.viz, over);
-        let (made, name) = (self.made.get_untracked(), (key, viz.to_string()));
+        let none = Held::new();
+        let hues = self.hues.get();
+        let held = self.live().then(|| hues.get(&id.to_string()).unwrap_or(&none));
+        let (made, name) = (self.made.get_untracked(), (key, format!("{viz}{held:?}")));
         let mark = Rc::as_ptr(&res) as usize;
         if let Some((_, c)) = made.borrow().get(&name).filter(|m| m.0 == mark) {
             return Got::Chart(c.clone());
         }
-        let c = Rc::new(chart(res, &Card { viz, ..(*card).clone() }, &id.to_string()));
+        let c = Rc::new(chart_with(res, &Card { viz, ..(*card).clone() }, &id.to_string(), held));
+        if let Some(h) = held {
+            self.dye(id, &c, h);
+        }
         made.borrow_mut().insert(name, (mark, c.clone()));
         Got::Chart(c)
     }
@@ -762,10 +849,10 @@ impl Show {
         }
     }
     /// Tanda hasil yang dipakai sebuah slide. Gambarnya cukup dibuat lagi kalau tanda ini berubah.
-    pub fn marks(&self, s: &Slide) -> Vec<(i64, usize, bool)> {
+    pub fn marks(&self, s: &Slide) -> Vec<(i64, usize, bool, Option<Held>)> {
         cards_of(s).into_iter().map(|c| {
             let a = self.answer(c, &s.picked).unwrap_or_default();
-            (c, a.res.map_or(0, |r| Rc::as_ptr(&r) as usize), a.error.is_some() || self.card(c).is_none_or(|c| c.trashed))
+            (c, a.res.map_or(0, |r| Rc::as_ptr(&r) as usize), a.error.is_some() || self.card(c).is_none_or(|c| c.trashed), self.hues.with(|h| h.get(&c.to_string()).cloned()))
         }).collect()
     }
     pub fn draw(&self, s: &Slide, edit: bool, hide: Option<&str>) -> Sketch {
@@ -799,6 +886,13 @@ impl Show {
     /// Presentasi yang sama dengan rupa template lain.
     pub fn dressed(self, dress: Memo<Rc<Dress>>) -> Show {
         Show { dress, ..self }
+    }
+    /// Hasil kartu-kartu ini dibaca ulang, karena filternya disambungkan berbeda.
+    pub fn reread(&self, cards: &[i64]) {
+        if !cards.is_empty() {
+            let all = untracked(|| self.now.with(|f| wanted(&f.deck, &self.at.get())));
+            self.ask(&all.into_iter().filter(|w| cards.contains(&w.0)).collect::<Vec<_>>(), true);
+        }
     }
     /// Baca hasil kartu-kartu ini juga, kalau belum.
     pub fn want(&self, wants: &[(i64, Picked)]) {
@@ -955,34 +1049,25 @@ impl Show {
             return;
         }
         if self.id.is_some() {
-            if untracked(|| self.changed.get()) {
-                self.send_file(Value::Null);
+            if self.old.with_untracked(Option::is_some) {
+                return self.restore();
             }
-            return;
+            self.push();
+            return self.sh.toast("Tilik saves every change right away.", false, None);
         }
         let f = self.now.get_untracked();
         // Judul sampulnya diusulkan sebagai nama.
         let name = if f.name.is_empty() { f.deck.slides.first().map(heading).unwrap_or_default() } else { f.name.clone() };
-        save_form(self.sh, "Save slides", Meta { what: "presentation", name, about: f.about.clone(), folder: f.folder.map(Some), keep: None }, move |m, _| me.send_file(m));
+        save_form(self.sh, "Save slides", Meta { what: "presentation", name, about: f.about.clone(), folder: f.folder.map(Some), keep: None }, move |m, _| me.create(m));
     }
-    /// Simpan. meta: nama, keterangan, dan folder yang baru.
-    pub fn send_file(&self, meta: Value) {
+    /// Simpan presentasi baru. meta: nama, keterangan, dan foldernya.
+    fn create(&self, m: Value) {
         let me = *self;
-        let mut f = (*self.now.get_untracked()).clone();
-        let sent = (f.name.clone(), f.about.clone());
-        if let Some(m) = meta.as_object() {
-            (f.name, f.about, f.folder) = (m["name"].as_str().unwrap_or_default().into(), m["description"].as_str().map(String::from), m["folder_id"].as_i64());
-        } else if let Some(x) = self.item() {
-            // Presentasinya bisa saja sudah dipindah sejak halaman ini dibuka.
-            f.folder = x.folder_id;
-        }
+        let f = self.now.get_untracked();
+        let f = File { name: m["name"].as_str().unwrap_or_default().into(), about: m["description"].as_str().map(String::from), folder: m["folder_id"].as_i64(), deck: f.deck.clone() };
         self.busy.set(true);
         work(async move {
-            let out = me.packed(&f);
-            let got = match me.id {
-                Some(id) => put(format!("/api/decks/{id}"), out).await,
-                None => post::<Value>("/api/decks", out).await,
-            };
+            let got = post::<Value>("/api/decks", me.packed(&f)).await;
             let here = me.home.is_live();
             if here {
                 me.busy.set(false);
@@ -995,39 +1080,37 @@ impl Show {
             if !here {
                 return;
             }
-            if me.id.is_none() {
-                let at = me.at.get_untracked();
-                batch(|| {
-                    me.sh.swap(Page::Slides(id));
-                    // Slide yang terbuka tetap terbuka.
-                    me.sh.stay().borrow_mut().tab = Some(at);
-                });
-                return me.sh.toast("Slides saved.", false, None);
-            }
-            let was = me.old.with_untracked(Option::is_some);
+            let at = me.at.get_untracked();
             batch(|| {
-                // Yang diubah selama menunggu tetap belum tersimpan, termasuk nama dan keterangannya.
-                me.now.update(|n| {
-                    let n = Rc::make_mut(n);
-                    n.folder = f.folder;
-                    if n.name == sent.0 {
-                        n.name = f.name.clone();
-                    }
-                    if n.about == sent.1 {
-                        n.about = f.about.clone();
-                    }
-                });
-                me.saved.set(Rc::new(f));
-                me.old.set(None);
+                me.sh.swap(Page::Slides(id));
+                // Slide yang terbuka tetap terbuka.
+                me.sh.stay().borrow_mut().tab = Some(at);
             });
-            me.sh.dialog.set(None);
-            me.sh.toast(if was { "Version restored." } else { "Changes saved." }, false, None);
+            me.sh.toast("Slides saved. From now on Tilik saves every change right away.", false, None);
         });
+    }
+    /// Ganti nama, keterangan, dan folder presentasi yang sudah tersimpan.
+    pub fn describe(&self, m: &Value) {
+        self.edit_file("", |f| (f.name, f.about) = (m["name"].as_str().unwrap_or_default().into(), m["description"].as_str().map(String::from)));
+        let (sh, folder) = (self.sh, m["folder_id"].as_i64());
+        sh.dialog.set(None);
+        if let Some(x) = self.item().filter(|x| x.folder_id != folder) {
+            work(async move {
+                match put(format!("/api/library/deck/{}", x.id), json!({ "folder_id": folder })).await {
+                    Ok(_) => sh.load_library(),
+                    Err(e) => sh.failed(&e),
+                }
+            });
+        }
     }
     /// Lihat satu versi lama.
     pub fn visit(&self, v: &Value) {
+        self.finish();
+        self.push();
         let was = self.now.get_untracked();
-        let f = Rc::new(File { folder: was.folder, ..File::read(v) });
+        let mut f = File { folder: was.folder, ..File::read(v) };
+        (f.deck.mark, f.deck.seq) = (was.deck.mark.clone(), was.deck.seq);
+        let f = Rc::new(f);
         let cards: Vec<Card> = serde_json::from_value(v["cards"].clone()).unwrap_or_default();
         batch(|| {
             self.cards.update(|all| {
@@ -1037,7 +1120,7 @@ impl Show {
                 }
                 all.extend(cards.into_iter().filter_map(|c| Some((c.id?, Some(Rc::new(c))))));
             });
-            self.old.set(Some(Rc::new(Old { at: v["at"].as_str().unwrap_or_default().into(), seen: f.clone(), back: was })));
+            self.old.set(Some(Rc::new(Old { at: v["at"].as_str().unwrap_or_default().into(), seen: f.clone() })));
             self.sel.set(Rc::default());
             self.past.set(Vec::new());
             self.next.set(Vec::new());
@@ -1047,17 +1130,15 @@ impl Show {
     }
     /// Tinggalkan versi lama yang sedang dilihat.
     pub fn leave_old(&self) {
-        let Some(o) = self.old.get_untracked() else { return };
+        if self.old.with_untracked(Option::is_none) {
+            return;
+        }
         batch(|| {
             self.old.set(None);
             self.past.set(Vec::new());
             self.next.set(Vec::new());
-            self.put(o.back.clone());
+            self.put(self.saved.get_untracked());
         });
-    }
-    /// Versi lama yang belum diubah.
-    pub fn looking(&self) -> bool {
-        self.old.with(|o| o.as_ref().is_some_and(|o| self.now.with(|n| *n == o.seen)))
     }
     /// Semua yang tampil di slide yang terbuka, untuk mencari apa yang ditunjuk.
     pub fn hit(&self, x: f64, y: f64) -> Option<(From, El)> {

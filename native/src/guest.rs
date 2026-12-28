@@ -1,7 +1,7 @@
-//! Halaman untuk penerima tautan dashboard. Mesinnya hanya menerima nomor kotak dan isi filter dari sini, lalu menyusun kuerinya sendiri.
+//! Halaman untuk penerima tautan. Mesinnya hanya menerima nomor kotak dan isi filter dari sini, lalu menyusun kuerinya sendiri.
 use crate::app::Shell;
 use crate::bind::{by, held, text};
-use crate::data::{Fail, Picked, Res, Tile, filled, post};
+use crate::data::{Fail, Field, Picked, Res, Tile, filled, post};
 use crate::wire::Within;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -52,6 +52,10 @@ pub fn asked(t: &Tile, params: &[Value], picked: &Picked) -> (Value, Vec<String>
     (json!({ "tile": t.id, "picked": own }), missed)
 }
 pub async fn run(body: Value) -> Result<Res, Fail> {
+    // Kartu di sebuah presentasi. Susunannya boleh berubah selama dibuka.
+    if body["card"].is_i64() {
+        return post("/api/deck/run", body).await;
+    }
     call("/api/card", body).await
 }
 /// Filter yang menyempitkan pilihan filter lain. Tabel tempat keduanya bertemu dicari oleh mesinnya.
@@ -63,10 +67,17 @@ pub fn within(params: &[Value], picked: &Picked) -> HashMap<String, Rc<Within>> 
         (!on.is_empty()).then(|| (text(p, "id").to_string(), Rc::new(Within { names, from: json!({ "picked": own }) })))
     }).collect()
 }
-/// Pilihan isi sebuah filter. param: urutannya di dashboard.
+/// Kolom sebuah filter, seperti yang disebut mesinnya: nomornya urutan filter itu.
+pub fn field(x: &Value) -> Option<Field> {
+    serde_json::from_value(x["field"].clone()).ok()
+}
+/// Pilihan isi sebuah filter. param: urutannya di dashboard atau presentasinya.
 pub async fn choices(param: i64, q: &str, within: Option<&Value>) -> Result<Value, Fail> {
     let mut body = within.cloned().unwrap_or_else(|| json!({}));
     (body["param"], body["q"]) = (param.into(), q.into());
+    if SHELL.get().is_some_and(|sh| sh.boot.with_untracked(|b| b.joined.is_some())) {
+        return post("/api/deck/choices", body).await;
+    }
     call("/api/choices", body).await
 }
 

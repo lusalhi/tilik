@@ -1,12 +1,13 @@
 //! Presentasi, templatenya, dan gambar yang dipasang di dalamnya. Isi slide disusun antarmuka, di sini hanya disimpan.
 use crate::history;
+use crate::ops::Doc;
 use crate::store::{Store, clean, js};
 use crate::types::{Fail, Res};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
 /// Tabel ini ditambahkan belakangan tanpa menaikkan versi penyimpanan, karena Tilik lama tetap bisa membuka datanya.
@@ -62,6 +63,18 @@ pub struct Picture {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>,
+}
+
+/// Paling banyak warna yang dicatat untuk satu kolom sebuah kartu.
+const MOST_DYES: usize = 300;
+/// Warna untuk satu isi data di sebuah kartu. `by`: kolom yang menentukan warnanya.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Dye {
+    pub card: i64,
+    pub by: String,
+    pub key: String,
+    pub slot: usize,
 }
 
 /// Semua nomor yang disebut dengan nama itu di sebuah isi, misalnya "card" untuk pertanyaan dan "pic" untuk gambar.
@@ -219,25 +232,71 @@ impl Store {
             .ok_or_else(|| Fail::not_found("The presentation"))
     }
 
-    pub fn save_deck(&self, d: &Deck) -> Res<i64> {
+    /// Simpan presentasi baru.
+    pub fn add_deck(&self, d: &Deck) -> Res<i64> {
+        let c = self.conn();
+        let body = if d.body.is_object() { d.body.to_string() } else { "{}".into() };
+        c.execute("INSERT INTO deck(name, description, folder_id, body) VALUES(?1, ?2, ?3, ?4)", params![clean(&d.name, "presentation")?, d.description, d.folder_id, body])?;
+        Ok(c.last_insert_rowid())
+    }
+
+    /// Ubah presentasi di tempatnya. `change` menerima isinya, lengkap dengan nama dan keterangannya, dan menjawab apakah ada yang berubah.
+    /// keep: keadaan sebelumnya dicatat sebagai versi. Benar kalau versinya jadi dicatat.
+    pub fn edit_deck(&self, id: i64, keep: bool, change: impl FnOnce(&mut Doc) -> Res<bool>) -> Res<bool> {
         let mut c = self.conn();
         let t = c.transaction()?;
-        let name = clean(&d.name, "presentation")?;
-        let body = if d.body.is_object() { d.body.to_string() } else { "{}".into() };
-        if d.id == 0 {
-            t.execute("INSERT INTO deck(name, description, folder_id, body) VALUES(?1, ?2, ?3, ?4)", params![name, d.description, d.folder_id, body])?;
-            let id = t.last_insert_rowid();
-            t.commit()?;
-            return Ok(id);
+        let old = history::body(&t, "deck", id)?.ok_or_else(|| Fail::not_found("The presentation"))?;
+        let mut d: Doc = old.v["body"].as_object().cloned().unwrap_or_default();
+        for k in ["name", "description"] {
+            d.insert(k.into(), old.v[k].clone());
         }
-        let old = history::body(&t, "deck", d.id)?.ok_or_else(|| Fail::not_found("The presentation"))?;
-        t.execute(
-            "UPDATE deck SET name = ?2, description = ?3, folder_id = ?4, body = ?5, updated_at = datetime('now') WHERE id = ?1",
-            params![d.id, name, d.description, d.folder_id, body],
-        )?;
-        history::record(&t, "deck", d.id, &old)?;
+        if !change(&mut d)? {
+            return Ok(false);
+        }
+        let name = clean(d.shift_remove("name").as_ref().and_then(Value::as_str).unwrap_or_default(), "presentation")?;
+        let about = d.shift_remove("description").and_then(|v| v.as_str().map(String::from));
+        t.execute("UPDATE deck SET name = ?2, description = ?3, body = ?4, updated_at = datetime('now') WHERE id = ?1", params![id, name, about, Value::Object(d).to_string()])?;
+        let kept = keep && history::record(&t, "deck", id, &old)?;
         t.commit()?;
-        Ok(d.id)
+        Ok(kept)
+    }
+
+    /// Catat warna yang baru dibagikan. Yang lebih dulu tercatat tidak pernah berubah. Ini bukan suntingan, jadi tidak masuk riwayat versi dan
+    /// tidak mengubah kapan presentasinya terakhir diubah.
+    pub fn dye_deck(&self, id: i64, new: Vec<Dye>) -> Res<()> {
+        let mut looks = HashMap::new();
+        for c in new.iter().map(|d| d.card).take(MOST_DYES) {
+            looks.entry(c).or_insert_with(|| self.card(c).map_or(Value::Null, |c| c.viz));
+        }
+        let mut c = self.conn();
+        let t = c.transaction()?;
+        let text: Option<String> = t.query_row("SELECT body FROM deck WHERE id = ?1", [id], |r| r.get(0)).optional()?.ok_or_else(|| Fail::not_found("The presentation"))?;
+        let mut body: Value = js(text);
+        let mut used = BTreeSet::new();
+        named(&body["slides"], "card", &mut used);
+        let mut did = false;
+        for d in new.into_iter().take(MOST_DYES).filter(|d| used.contains(&d.card) && d.slot < tilik_native::COLORS && d.by.len() <= 200 && d.key.len() <= 500) {
+            let all = &mut body["colors"][d.card.to_string()];
+            if all.as_object().is_some_and(|m| m.len() >= 8 && !m.contains_key(&d.by)) {
+                continue;
+            }
+            let set = &mut all[&d.by];
+            if set.as_object().is_some_and(|m| m.len() >= MOST_DYES || m.contains_key(&d.key)) {
+                continue;
+            }
+            // Dua halaman bisa bersamaan memilih warna yang sama untuk isi yang berbeda.
+            let look = &looks[&d.card];
+            let saved = if look["colors"]["by"].as_str().unwrap_or_default() == d.by { &look["colors"]["set"] } else { &Value::Null };
+            let taken: HashSet<u64> = [&*set, saved, &look["paint"]].into_iter().filter_map(Value::as_object).flat_map(|m| m.values().filter_map(Value::as_u64)).collect();
+            let slot = if taken.contains(&(d.slot as u64)) { (0..tilik_native::COLORS).find(|n| !taken.contains(&(*n as u64))).unwrap_or(d.slot) } else { d.slot };
+            set[&d.key] = json!(slot);
+            did = true;
+        }
+        if did {
+            t.execute("UPDATE deck SET body = ?2 WHERE id = ?1", params![id, body.to_string()])?;
+            t.commit()?;
+        }
+        Ok(())
     }
 
     /// Presentasi yang memakai sebuah pertanyaan, untuk peringatan sebelum dihapus.
@@ -319,8 +378,8 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn deck(id: i64, body: Value) -> Deck {
-        Deck { id, name: "Rapat".into(), description: None, folder_id: None, body, created_at: String::new(), updated_at: String::new(), trashed_at: None }
+    fn deck(body: Value) -> Deck {
+        Deck { id: 0, name: "Rapat".into(), description: None, folder_id: None, body, created_at: String::new(), updated_at: String::new(), trashed_at: None }
     }
     fn png(w: u32, h: u32) -> Vec<u8> {
         let mut out = Cursor::new(Vec::new());
@@ -332,7 +391,7 @@ mod tests {
     fn slides_live_in_the_library_like_everything_else() {
         let s = Store::memory().unwrap();
         let folder = s.save_folder(0, "Laporan", None).unwrap();
-        let id = s.save_deck(&deck(0, json!({ "slides": [] }))).unwrap();
+        let id = s.add_deck(&deck(json!({ "slides": [] }))).unwrap();
         s.move_item("deck", id, Some(folder)).unwrap();
         s.star("deck", id, true).unwrap();
         let l = s.library().unwrap();
@@ -341,7 +400,7 @@ mod tests {
         s.trash("deck", id, true).unwrap();
         s.purge("deck", id).unwrap();
         assert!(s.deck(id).is_err());
-        assert_eq!(s.save_deck(&deck(0, json!({}))).unwrap(), id);
+        assert_eq!(s.add_deck(&deck(json!({}))).unwrap(), id);
         assert_eq!(s.library().unwrap().iter().find(|x| x["kind"] == "deck").unwrap()["starred"], json!(false));
     }
 
@@ -349,7 +408,7 @@ mod tests {
     fn slides_know_which_questions_they_use() {
         let s = Store::memory().unwrap();
         let body = json!({ "slides": [{ "els": [{ "t": "chart", "card": 7 }, { "t": "text", "runs": [{ "live": { "card": 12 } }] }] }] });
-        let id = s.save_deck(&deck(0, body.clone())).unwrap();
+        let id = s.add_deck(&deck(body.clone())).unwrap();
         let mut got = BTreeSet::new();
         named(&body, "card", &mut got);
         assert_eq!(got.into_iter().collect::<Vec<_>>(), [7, 12]);
@@ -364,12 +423,12 @@ mod tests {
         let two = s.save_picture(&picture("b.png", &png(8, 2)).unwrap()).unwrap();
         assert_eq!(s.save_picture(&picture("a.png", &png(4, 2)).unwrap()).unwrap()["id"], one["id"]);
         assert_eq!((&one["w"], &one["h"], s.pictures().unwrap().len()), (&json!(4), &json!(2), 2));
-        let id = s.save_deck(&deck(0, json!({ "slides": [{ "els": [{ "t": "pic", "pic": one["id"] }] }] }))).unwrap();
+        let id = s.add_deck(&deck(json!({ "slides": [{ "els": [{ "t": "pic", "pic": one["id"] }] }] }))).unwrap();
         s.conn().execute("UPDATE picture SET created_at = '2020-01-01 00:00:00'", []).unwrap();
         assert_eq!(s.tidy_pictures().unwrap(), 1);
         assert!(s.load_picture(two["id"].as_i64().unwrap()).is_err());
         // Versi lama masih memakainya.
-        s.save_deck(&deck(id, json!({ "slides": [] }))).unwrap();
+        s.edit_deck(id, true, |d| Ok(d.insert("slides".into(), json!([])).is_some())).unwrap();
         assert_eq!((s.tidy_pictures().unwrap(), s.versions("deck", id).unwrap().len()), (0, 2));
         s.trash("deck", id, true).unwrap();
         s.purge("deck", id).unwrap();

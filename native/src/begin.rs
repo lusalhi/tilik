@@ -246,7 +246,7 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
     view().flex_1().min_h(p(0.0)).child(dynamic(move || {
         if let Some(m) = made.get() {
             let (file, cards, own) = (*m).clone();
-            return untracked(|| show(sh, file, None, false, cards, own));
+            return untracked(|| show(sh, file, None, false, cards, own, Default::default()));
         }
         if direct {
             return loading();

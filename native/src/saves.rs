@@ -125,8 +125,9 @@ pub fn history(sh: Shell, kind: &'static str, id: i64, open: impl Fn(Value) + 's
                 });
             }
             let alone = rows.len() == 1;
+            let pace = if kind == "deck" { "about every 10 minutes while you edit" } else { "each time you save a change" };
             (view().child(say("Open a version to look at it. Nothing changes until you restore it.", 450, 13.5, 20.25).text_color(INK2).mb(p(8.0))).child(view().mx(p(-10.0)).children(rows))
-                .when(alone, |v| v.child(say("No earlier versions yet. Tilik keeps one each time you save a change, up to 50.", 450, 14.0, 21.0).text_color(INK2).mt(p(8.0)))), vec![])
+                .when(alone, |v| v.child(say(format!("No earlier versions yet. Tilik keeps one {pace}, up to 50."), 450, 14.0, 21.0).text_color(INK2).mt(p(8.0)))), vec![])
         });
     });
 }

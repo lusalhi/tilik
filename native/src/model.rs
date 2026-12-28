@@ -5,11 +5,13 @@ use crate::look::COLORS;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// Warna menempel ke nama deret, bukan urutannya, supaya tidak berganti saat disaring.
 pub type Slots = HashMap<String, usize>;
+/// Warna satu kartu yang dicatat sebuah presentasi, menurut kolom yang menentukan warnanya.
+pub type Held = BTreeMap<String, BTreeMap<String, usize>>;
 
 #[derive(Clone, Debug, Default)]
 pub struct Series {
@@ -747,6 +749,16 @@ impl Chart {
     pub fn colors(&self) -> Option<Value> {
         (self.slots.len() > 1).then(|| serde_json::json!({ "by": self.by, "set": self.slots }))
     }
+    /// Warna yang dibagikan menurut isi datanya, dan belum disimpan bersama pertanyaannya. Warna sebuah ukuran selalu sama, jadi tidak ikut.
+    pub fn new_colors(&self) -> Vec<(String, usize)> {
+        if self.by.is_empty() && !["share", "pie"].contains(&self.opts.kind.as_str()) {
+            return Vec::new();
+        }
+        let has = |v: &Value, k: &str| v.get(k).is_some_and(|n| n.is_u64());
+        let saved = &self.viz["colors"];
+        let mine = saved["by"].as_str().unwrap_or_default() == self.by;
+        self.slots.iter().filter(|(k, _)| !has(&self.viz["paint"], k) && !(mine && has(&saved["set"], k))).map(|(k, n)| (k.clone(), *n)).collect()
+    }
     /// Pilihan tampilan yang hanya dipakai satu jenis grafik.
     pub fn on(&self, k: &str, or: bool) -> bool {
         self.viz.get(k).and_then(Value::as_bool).unwrap_or(or)
@@ -802,6 +814,10 @@ pub fn aimed(viz: &Value, t: Option<&Target>) -> Value {
 }
 
 pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
+    chart_with(res, card, id, None)
+}
+/// held: warna yang sudah dicatat presentasinya. Kalau ada, warnanya sama di semua halaman, apa pun yang lebih dulu dilihat halaman ini.
+pub fn chart_with(res: Rc<Res>, card: &Card, id: &str, held: Option<&Held>) -> Chart {
     let (viz, ask, cols) = (&aimed(&card.viz, res.goal.as_ref()), &card.ask, &res.cols);
     let kind = shape_of(&res, viz);
     let get = |k: &str| viz.get(k);
@@ -861,10 +877,12 @@ pub fn chart(res: Rc<Res>, card: &Card, id: &str) -> Chart {
     };
     let key = (id.to_string(), painter.map(|i| cols[i].name.clone()).unwrap_or_default());
     let numbers = |v: Option<&Value>| v.and_then(Value::as_object).into_iter().flatten().filter_map(|(k, n)| Some((k.clone(), n.as_u64()? as usize))).collect::<Slots>();
-    let mut slots = SLOTS.with(|s| s.borrow().get(&key).cloned()).unwrap_or_else(|| {
-        let saved = get("colors").filter(|c| c.get("by").and_then(Value::as_str).unwrap_or_default() == key.1);
-        numbers(saved.and_then(|c| c.get("set")))
-    });
+    let saved = || numbers(get("colors").filter(|c| c.get("by").and_then(Value::as_str).unwrap_or_default() == key.1).and_then(|c| c.get("set")));
+    let mut slots = SLOTS.with(|s| s.borrow().get(&key).cloned()).unwrap_or_else(saved);
+    if let Some(h) = held {
+        slots.extend(h.get(&key.1).into_iter().flatten().map(|(k, n)| (k.clone(), *n)));
+        slots.extend(saved());
+    }
     slots.extend(numbers(get("paint")));
 
     let adds = !pick.ys.is_empty() && pick.ys.iter().all(|&i| adds_at(i));
@@ -977,6 +995,23 @@ mod tests {
         less.rows.drain(..3);
         let again = chart(Rc::new(less), &card(json!({ "type": "bar", "stack": true })), "c").model.unwrap();
         assert_eq!((again.series[0].name.as_str(), again.series[0].slot), ("c3", Some(3)));
+    }
+
+    #[test]
+    fn colors_noted_with_the_slides_win_over_what_this_page_saw_first() {
+        let r = |names: &[&str]| res(json!({ "cols": [{ "name": "c", "ty": "text", "role": "dim" }, { "name": "n", "label": "N", "ty": "int", "role": "metric" }], "rows": names.iter().map(|n| json!([n, 5])).collect::<Vec<_>>() }));
+        let viz = json!({ "type": "share", "colors": { "by": "", "set": { "string:Card": 3 } }, "paint": { "string:Debit": 7 } });
+        let held = Held::from([(String::new(), BTreeMap::from([("string:Cash".to_string(), 2)]))]);
+        let slots = |id: &str, names: &[&str], held: Option<&Held>| chart_with(r(names), &card(viz.clone()), id, held);
+        // Halaman yang satu melihat Cash sesudah QRIS, yang lain langsung keduanya.
+        assert_eq!(slots("one", &["QRIS", "Cash"], None).slots["string:Cash"], 1);
+        let c = slots("one", &["QRIS", "Cash", "Card", "Debit"], Some(&held));
+        assert_eq!(["QRIS", "Cash", "Card", "Debit"].map(|k| c.slots[&format!("string:{k}")]), [0, 2, 3, 7]);
+        // Yang disimpan bersama pertanyaannya tidak perlu dicatat lagi.
+        let mut new: Vec<_> = c.new_colors().into_iter().map(|x| x.0).collect();
+        new.sort();
+        assert_eq!(new, ["string:Cash", "string:QRIS"]);
+        assert!(chart(monthly(3), &card(json!({ "type": "bar" })), "two").new_colors().is_empty());
     }
 
     #[test]

@@ -14,7 +14,7 @@ thread_local! { static AT: Cell<(bool, bool)> = const { Cell::new((false, false)
 pub fn start(apple: bool, guest: bool) {
     AT.set((apple, guest));
 }
-/// Yang dibuka tautan sebuah dashboard dari komputer lain, bukan Tilik sendiri.
+/// Yang dibuka sebuah tautan dari komputer lain, bukan Tilik sendiri.
 pub fn guest() -> bool {
     AT.get().1
 }
@@ -112,8 +112,13 @@ pub fn veil(sh: Shell) -> AnyElement {
                 if guest() {
                     // Halaman dari versi yang lama belum tentu cocok dengan mesin yang baru.
                     return drop(spawn(async move {
-                        let new = crate::data::get::<crate::data::Boot>("/api/boot").await.is_ok_and(|b| sh.boot.with_untracked(|was| b.version != was.version));
-                        if new { host_post("reload", Value::Null) } else { sh.start() }
+                        let (new, inside) = crate::data::get::<crate::data::Boot>("/api/boot").await.map_or((false, false), |b| sh.boot.with_untracked(|was| (b.version != was.version, b.joined.as_deref() == Some("in") && b.joined == was.joined)));
+                        if new {
+                            host_post("reload", Value::Null);
+                        } else if !inside {
+                            // Slide yang sedang disunting tersambung lagi sendiri.
+                            sh.start();
+                        }
                     }));
                 }
                 spawn(sh.follow());
@@ -125,8 +130,8 @@ pub fn veil(sh: Shell) -> AnyElement {
     dynamic(move || {
         let (title, note) = match gone.get() {
             Gone::No => return None,
-            Gone::Shut if guest() => ("This link was turned off", "Ask the person who shared this dashboard for a new link."),
-            _ if guest() => ("Can't reach this dashboard", "The computer that shares it may be off or asleep, Tilik may be closed there, or the link was turned off. This page reconnects by itself."),
+            Gone::Shut if guest() => ("This link was turned off", "Ask the person who shared it for a new link."),
+            _ if guest() => ("Can't reach this page", "The computer that shares it may be off or asleep, Tilik may be closed there, or the link was turned off. This page reconnects by itself."),
             Gone::Lost => ("Tilik stopped", "Open Tilik again and this page will reconnect by itself. Your unsaved work is still here."),
             Gone::Shut => ("This page lost its connection", "Tilik was closed and opened again. Open it in this browser and this page will reconnect by itself. Your unsaved work is still here."),
             Gone::Updating(_) => ("Restarting Tilik", "This page comes back by itself, usually within a minute. Moving a lot of data takes longer."),
