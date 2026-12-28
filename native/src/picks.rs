@@ -423,8 +423,10 @@ pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
         }),
         item("text", "Edit the text", move || s.start(&one)),
         item("lock", "Keep this number as it is", move || plain(Run::word(&was))),
-        item("external", "Open the peek", move || sh.go(Page::card(card))),
     ]);
+    if !guest() {
+        rows.push(item("external", "Open the peek", move || sh.go(Page::card(card))));
+    }
     sh.pop(x, y, false, rows);
 }
 

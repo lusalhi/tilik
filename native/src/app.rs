@@ -250,7 +250,9 @@ impl Shell {
             self.library.set(Some(Rc::new(all)));
         }
         // Tautan ke dashboard di tempat sampah tidak berlaku.
-        self.read_shares().await;
+        if !guest() {
+            self.read_shares().await;
+        }
     }
     pub fn starred(&self, kind: &str, id: i64) -> bool {
         self.library.with(|l| l.iter().flat_map(|l| l.iter()).any(|x| x.kind == kind && x.id == id && x.starred))

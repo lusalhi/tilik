@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS share(
   at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(board_id, home));
 CREATE TABLE IF NOT EXISTS share_deck(
   deck_id INTEGER NOT NULL REFERENCES deck(id) ON DELETE CASCADE, home TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
-  at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(deck_id, home));
+  at TEXT NOT NULL DEFAULT (datetime('now')), peeks INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(deck_id, home));
 ";
 /// Catatan komputer ini, di folder bawaan.
 const FILE: &str = "share.json";
@@ -91,7 +91,11 @@ pub struct Link {
     pub name: String,
     pub token: String,
     pub at: String,
+    /// Orang yang masuk lewat tautan presentasi ini boleh memasang peek yang tersimpan.
+    pub peeks: bool,
 }
+/// Folder di tempat sampah, beserta semua folder di dalamnya.
+const GONE: &str = "WITH RECURSIVE gone(id) AS (SELECT id FROM folder WHERE trashed_at IS NOT NULL UNION SELECT f.id FROM folder f JOIN gone g ON f.parent_id = g.id)";
 impl Store {
     /// Tautan yang berlaku. Selama isinya di tempat sampah, tautannya tidak.
     fn links(&self, home: &str) -> Res<Vec<Link>> {
@@ -100,11 +104,11 @@ impl Store {
         for kind in [Kind::Board, Kind::Deck] {
             let (item, table, _) = kind.names();
             let mut st = c.prepare(&format!(
-                "WITH RECURSIVE gone(id) AS (SELECT id FROM folder WHERE trashed_at IS NOT NULL UNION SELECT f.id FROM folder f JOIN gone g ON f.parent_id = g.id)
-                 SELECT s.{item}_id, b.name, s.token, s.at FROM {table} s JOIN {item} b ON b.id = s.{item}_id
+                "{GONE} SELECT s.{item}_id, b.name, s.token, s.at, {} FROM {table} s JOIN {item} b ON b.id = s.{item}_id
                  WHERE s.home = ?1 AND b.trashed_at IS NULL AND (b.folder_id IS NULL OR b.folder_id NOT IN (SELECT id FROM gone)) ORDER BY b.name",
+                if kind == Kind::Deck { "s.peeks" } else { "0" },
             ))?;
-            for l in st.query_map([home], |r| Ok(Link { kind, id: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)? }))? {
+            for l in st.query_map([home], |r| Ok(Link { kind, id: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)?, peeks: r.get(4)? }))? {
                 all.push(l?);
             }
         }
@@ -113,8 +117,25 @@ impl Store {
     fn link_add(&self, kind: Kind, id: i64, home: &str, token: &str) -> Res<()> {
         let (c, (item, table, name)) = (self.conn(), kind.names());
         c.query_row(&format!("SELECT id FROM {item} WHERE id = ?1"), [id], |_| Ok(())).optional()?.ok_or_else(|| Fail::not_found(name))?;
-        c.execute(&format!("INSERT OR IGNORE INTO {table}({item}_id, home, token) VALUES(?1, ?2, ?3)"), params![id, home, token])?;
+        let new = c.execute(&format!("INSERT OR IGNORE INTO {table}({item}_id, home, token) VALUES(?1, ?2, ?3)"), params![id, home, token])? > 0;
+        if new && kind == Kind::Deck {
+            c.execute("UPDATE share_deck SET peeks = 1 WHERE token = ?1", [token])?;
+        }
         Ok(())
+    }
+    fn link_peeks(&self, deck: i64, home: &str, on: bool) -> Res<()> {
+        let n = self.conn().execute("UPDATE share_deck SET peeks = ?3 WHERE deck_id = ?1 AND home = ?2", params![deck, home, on])?;
+        if n == 0 { Err(Fail::not_found("The link")) } else { Ok(()) }
+    }
+    /// Peek yang bisa dipasang tamu, tanpa keterangan tentang asal datanya. only: hanya yang satu ini.
+    fn open_peeks(&self, only: Option<i64>) -> Res<Vec<Value>> {
+        let c = self.conn();
+        let mut st = c.prepare(&format!(
+            "{GONE} SELECT id, name, description, COALESCE(json_extract(viz, '$.type'), 'table') FROM card
+             WHERE trashed_at IS NULL AND (folder_id IS NULL OR folder_id NOT IN (SELECT id FROM gone)) AND (?1 IS NULL OR id = ?1) ORDER BY name COLLATE NOCASE",
+        ))?;
+        let all = st.query_map([only], |r| Ok(json!({ "kind": "card", "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "description": r.get::<_, Option<String>>(2)?, "shape": r.get::<_, String>(3)? })))?;
+        Ok(all.collect::<Result<_, _>>()?)
     }
     fn link_drop(&self, kind: Kind, id: i64, home: &str) -> Res<()> {
         let (item, table, _) = kind.names();
@@ -168,7 +189,7 @@ impl App {
     /// Yang sedang dibagikan, untuk pemiliknya.
     pub async fn shares(&self) -> Res<Value> {
         let base = self.share.door.lock().await.as_ref().map(|d| d.0).and_then(|p| Some(format!("http://{}:{p}", address()?)));
-        let links = self.links()?.into_iter().map(|l| json!({ "kind": l.kind, "id": l.id, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at })).collect::<Vec<_>>();
+        let links = self.links()?.into_iter().map(|l| json!({ "kind": l.kind, "id": l.id, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at, "peeks": l.peeks })).collect::<Vec<_>>();
         Ok(json!({ "base": base, "links": links, "guests": self.guests() }))
     }
     pub async fn share_on(self: &Arc<App>, kind: Kind, id: i64) -> Res<()> {
@@ -184,6 +205,19 @@ impl App {
             return Err(e);
         }
         Ok(())
+    }
+    /// Boleh tidaknya tamu sebuah presentasi memasang peek. Halaman mereka langsung diberi tahu.
+    pub fn share_peeks(&self, deck: i64, on: bool) -> Res<()> {
+        self.store.link_peeks(deck, &Here::read(&self.place.home).id, on)?;
+        self.deck_ring(deck);
+        Ok(())
+    }
+    pub fn peeks_shared(&self, deck: i64) -> bool {
+        self.links().is_ok_and(|all| all.iter().any(|l| l.kind == Kind::Deck && l.id == deck && l.peeks))
+    }
+    /// Peek ini boleh dipasang tamu di presentasi yang tautannya membolehkan.
+    pub fn peek_open(&self, card: i64) -> bool {
+        self.store.open_peeks(Some(card)).is_ok_and(|l| !l.is_empty())
     }
     pub async fn share_off(self: &Arc<App>, kind: Kind, id: i64) -> Res<()> {
         self.store.link_drop(kind, id, &Here::read(&self.place.home).id)?;
@@ -301,6 +335,7 @@ pub fn router(app: Arc<App>) -> Router {
         // Slide yang disalin bisa membawa banyak isi.
         .route("/api/deck", get(deck).post(deck_edit).layer(DefaultBodyLimit::max(2 << 20)))
         .route("/api/deck/run", post(deck_run))
+        .route("/api/library", get(peeks))
         .route("/api/cards/{id}", get(deck_card))
         .route("/api/pictures/{id}", get(picture))
         .route("/api/fonts/{id}", get(font))
@@ -596,6 +631,13 @@ async fn deck(State(a): Ax, Extension(v): Extension<Visitor>) -> Result<Json<Val
 async fn deck_edit(State(a): Ax, Extension(v): Extension<Visitor>, Json(w): Json<Word>) -> Result<Json<Value>, Fail> {
     Ok(Json(a.deck_say(v.deck, w, Some(&v)).await?))
 }
+/// Peek yang bisa dipasang, kalau pemiliknya mengizinkan.
+async fn peeks(State(a): Ax, Extension(v): Extension<Visitor>) -> Result<Json<Value>, Fail> {
+    if !a.peeks_shared(v.deck) {
+        return Err(Fail::not_found("The list of peeks"));
+    }
+    Ok(Json(json!(a.store.open_peeks(None)?)))
+}
 async fn deck_card(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Json<Value>, Fail> {
     Ok(Json(guests::card_view(&a.deck_card(v.deck, id)?)))
 }
@@ -822,6 +864,8 @@ mod tests {
         });
         let id = app.store.add_deck(&serde_json::from_value(json!({ "name": "Rapat", "body": body })).unwrap()).unwrap();
         app.share_on(Kind::Deck, id).await.unwrap();
+        assert!(app.peeks_shared(id));
+        app.share_peeks(id, false).unwrap();
         let (port, token) = (app.share.door.lock().await.as_ref().unwrap().0, app.links().unwrap()[0].token.clone());
         let read = async |line: &str, key: &str| ask(port, line, key, Value::Null).await;
 
@@ -857,12 +901,36 @@ mod tests {
         assert_eq!((say(&rina, "abcdefgh", 2, json!([])).await.0, say(&budi, page, 2, json!([])).await.0), (403, 403));
         assert_eq!(say(&rina, page, 3, json!([set("e3", json!({ "x": "far" }))])).await.0, 400);
 
+        // Peek lain baru bisa dipasang setelah pemiliknya mengizinkan. Halamannya langsung tahu, dan asal datanya tetap tidak disebut.
+        assert_eq!(d["peeks"], json!(false));
+        app.share_peeks(id, true).unwrap();
+        assert_eq!(say(&rina, page, 10, json!([])).await.1["peeks"], json!(true));
+        let gone = save(&app, "Gone", rows("SELECT 1"), json!({}));
+        app.store.trash("card", gone, true).unwrap();
+        let list = read("GET /api/library", &rina).await.1;
+        assert_eq!(list, json!([{ "kind": "card", "id": other, "name": "Other", "description": null, "shape": "table" }, { "kind": "card", "id": sale, "name": "Sale", "description": null, "shape": "table" }]));
+        assert_eq!(read("GET /api/library", &budi).await.0, 403);
+        let (code, card) = read(&format!("GET /api/cards/{other}"), &rina).await;
+        assert!(code == 200 && !card.to_string().contains("SELECT"), "{card}");
+        assert_eq!((run(json!({ "card": other })).await.0, run(json!({ "card": gone })).await.0, read(&format!("GET /api/cards/{gone}"), &rina).await.0), (200, 404, 404));
+        let add = |id: &str, card: i64| json!({ "do": "add", "on": "e1", "what": { "id": id, "t": "chart", "x": 1.0, "y": 1.0, "w": 90.0, "h": 90.0, "card": card }, "after": null });
+        let cards = || app.store.deck(id).unwrap().body["slides"][0]["els"].as_array().unwrap().iter().filter_map(|e| e["card"].as_i64()).collect::<Vec<_>>();
+        say(&rina, page, 11, json!([add("g1", other), add("g2", gone)])).await;
+        assert!(cards().contains(&other) && !cards().contains(&gone));
+        // Yang sudah dipasang tetap ada setelah izinnya dicabut.
+        let late = save(&app, "Late", rows("SELECT 1"), json!({}));
+        app.share_peeks(id, false).unwrap();
+        say(&rina, page, 12, json!([add("g3", late)])).await;
+        assert!(cards().contains(&other) && !cards().contains(&late));
+        assert_eq!((run(json!({ "card": other })).await.0, run(json!({ "card": late })).await.0, read("GET /api/library", &rina).await.0), (200, 404, 404));
+
         // Dikeluarkan selagi menunggu kabar: jawabannya langsung datang. Setelah tautannya mati, kuncinya tidak berlaku lagi.
-        let wait = async |key: &str| ask(port, "POST /api/deck", key, json!({ "run": d["run"], "page": page, "since": 1, "crowd": 99, "wait": true })).await.0;
+        let rev = say(&rina, page, 13, json!([])).await.1["rev"].clone();
+        let wait = async |key: &str| ask(port, "POST /api/deck", key, json!({ "run": d["run"], "page": page, "since": rev, "crowd": 99, "wait": true })).await.0;
         let put = |on: bool| app.guest_let(all[0]["id"].as_u64().unwrap(), on).unwrap();
         wait(&rina).await;
         let crowd = say(&rina, page, 4, json!([])).await.1["crowd"].clone();
-        let (code, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), ask(port, "POST /api/deck", &rina, json!({ "run": d["run"], "page": page, "since": 1, "crowd": crowd, "wait": true }))), async {
+        let (code, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), ask(port, "POST /api/deck", &rina, json!({ "run": d["run"], "page": page, "since": rev, "crowd": crowd, "wait": true }))), async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             put(false);
         });
@@ -874,6 +942,29 @@ mod tests {
         let (port, token) = (app.share.door.lock().await.as_ref().unwrap().0, app.links().unwrap()[0].token.clone());
         assert_eq!(ask(port, "GET /api/deck", &format!("{token}.{}", rina.split_once('.').unwrap().1), Value::Null).await.0, 403);
         let _ = std::fs::remove_dir_all(&app.dir);
+    }
+
+    #[test]
+    fn links_from_before_peeks_were_shared_stay_closed() {
+        let path = std::env::temp_dir().join(format!("tilik-peeks-{}.db", std::process::id()));
+        let (old, new) = {
+            let s = Store::open(&path).unwrap();
+            let deck = || s.add_deck(&serde_json::from_value(json!({ "name": "Rapat", "body": { "slides": [] } })).unwrap()).unwrap();
+            let all = (deck(), deck());
+            s.conn().execute_batch("ALTER TABLE share_deck DROP COLUMN peeks").unwrap();
+            s.conn().execute("INSERT INTO share_deck(deck_id, home, token) VALUES(?1, 'here', 'one')", [all.0]).unwrap();
+            all
+        };
+        let s = Store::open(&path).unwrap();
+        s.link_add(Kind::Deck, new, "here", "two").unwrap();
+        // Membuka tautan yang sudah ada tidak mengubah izinnya.
+        s.link_add(Kind::Deck, old, "here", "three").unwrap();
+        let of = |id: i64| s.links("here").unwrap().into_iter().find(|l| l.id == id).unwrap().peeks;
+        assert_eq!((of(old), of(new)), (false, true));
+        drop(s);
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 
     #[tokio::test]

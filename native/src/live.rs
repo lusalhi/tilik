@@ -93,12 +93,14 @@ pub struct Line {
     /// Kabar terakhir tentang orang-orangnya, dan yang terakhir diberitahukan halaman ini.
     crowd: u64,
     told: Option<Here>,
+    /// Tamu boleh memasang peek pemiliknya, saat halaman ini dibuka.
+    pub peeks: bool,
 }
 impl Line {
     /// Dari jawaban mesin saat presentasinya dibuka.
     pub fn read(v: &Value) -> Line {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Line { run: text("run"), rev: v["rev"].as_u64().unwrap_or(0), page: text("page"), base: doc_in(v), ..Line::default() }
+        Line { run: text("run"), rev: v["rev"].as_u64().unwrap_or(0), page: text("page"), base: doc_in(v), peeks: v["peeks"] == true, ..Line::default() }
     }
     pub fn page(&self) -> &str {
         &self.page
@@ -169,6 +171,12 @@ impl Show {
             untracked(|| me.soon());
         });
         self.listen();
+        // Tamu membaca daftar peek begitu diizinkan.
+        if guest() {
+            effect(move || if me.peeks.get() {
+                me.sh.load_library();
+            });
+        }
         // Tulisan yang sedang diketik ikut tersimpan, tanpa menunggu selesai.
         let due = Rc::new(std::cell::Cell::new(false));
         effect(move || {
@@ -420,6 +428,11 @@ impl Show {
         if let Some(all) = people && self.people.with_untracked(|had| **had != all) {
             self.people.set(Rc::new(all));
         }
+        if let Some(on) = v["peeks"].as_bool() {
+            self.peeks.set(on);
+        }
+        let again: Vec<i64> = serde_json::from_value(v["again"].clone()).unwrap_or_default();
+        self.reread(&again);
         if !fresh {
             return;
         }
@@ -449,7 +462,12 @@ impl Show {
         self.cards.update(|all| Rc::make_mut(all).extend(new.iter().map(|c| (*c, None))));
         let me = *self;
         for c in new {
-            self.home.run(|| spawn(async move { _ = me.learn(c).await }));
+            self.home.run(|| spawn(async move {
+                // Tamu tidak mengenal kolomnya, jadi filter slidenya disambungkan di sini.
+                if me.learn(c).await.is_ok() && !guest() {
+                    me.wire(c).await;
+                }
+            }));
         }
     }
     /// Kembalikan versi lama yang sedang dilihat, beserta perubahan yang dibuat di sana.

@@ -227,6 +227,7 @@ impl App {
             let keep = w.keep && who.is_none() || r.kept.is_none_or(|t| t.elapsed() >= PACE);
             let mut ops = tidy(std::mem::take(&mut w.ops));
             ops.retain(|o| !r.locked(&w.page, o));
+            let peeks = who.and_then(|_| self.deck_open_peeks(id, &ops));
             let known = &mut r.known;
             let kept = self.store.edit_deck(id, keep, |d| {
                 if who.is_none() {
@@ -236,7 +237,7 @@ impl App {
                 // Diperiksa satu per satu, karena yang berikutnya bisa mengenai yang baru saja ditambahkan.
                 let mut did = false;
                 ops.retain(|o| {
-                    let ok = known.allows(d, o);
+                    let ok = known.allows(d, o, peeks.as_ref());
                     did |= ok && o.apply(d);
                     ok
                 });
@@ -273,7 +274,11 @@ impl App {
         let mut out = json!({ "run": self.live.run, "rev": r.rev, "crowd": r.crowd });
         match r.after(w.since).filter(|_| known) {
             Some(log) if who.is_none() => out["log"] = json!(log),
-            Some(log) => out["log"] = log.into_iter().map(|s| json!({ "rev": s.rev, "page": s.page, "n": s.n, "ops": s.ops.iter().filter_map(guests::heard).collect::<Vec<_>>() })).collect(),
+            Some(log) => {
+                out["log"] = log.iter().map(|s| json!({ "rev": s.rev, "page": s.page, "n": s.n, "ops": s.ops.iter().filter_map(guests::heard).collect::<Vec<_>>() })).collect();
+                // Filternya disambungkan ke kartu-kartu ini, jadi hasilnya perlu dibaca lagi. Kolomnya sendiri tidak disebut.
+                out["again"] = json!(log.iter().flat_map(|s| s.ops.iter()).flat_map(guests::rewired).collect::<Vec<_>>());
+            }
             None => {
                 let mut v = json!(self.store.deck(id)?);
                 if who.is_some() {
@@ -285,9 +290,18 @@ impl App {
         if !known || r.crowd != w.crowd {
             let mut all: Vec<_> = r.people.iter().collect();
             all.sort_by_key(|(_, p)| p.hue);
+            if who.is_some() {
+                out["peeks"] = json!(self.peeks_shared(id));
+            }
             out["people"] = all.into_iter().map(|(page, p)| json!({ "page": page, "name": p.who.as_ref().map(|w| &w.1), "hue": p.hue, "here": p.here })).collect();
         }
         Ok(Some(out))
+    }
+    /// Kabari semua halaman bahwa izin tamunya berubah.
+    pub fn deck_ring(&self, id: i64) {
+        let desk = self.live.desk(id);
+        hold(&desk.room).crowd += 1;
+        desk.bell.notify_waiters();
     }
     /// Keluarkan seorang tamu, atau semuanya. Pertanyaannya yang sedang menunggu langsung dijawab.
     pub fn deck_part(&self, id: i64, guest: Option<u64>) {

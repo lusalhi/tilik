@@ -89,6 +89,8 @@ pub struct Show {
     pub saving: Signal<Save>,
     /// Halaman lain yang membuka presentasi ini.
     pub people: Signal<Rc<Vec<Person>>>,
+    /// Untuk tamu: boleh memasang peek pemiliknya.
+    pub peeks: Signal<bool>,
     /// Slide yang terbuka, dan elemen yang dipilih.
     pub at: Signal<String>,
     pub sel: Signal<Rc<Vec<String>>>,
@@ -199,7 +201,7 @@ impl Show {
         }
         let kept = sh.stay().borrow().tab.clone();
         let first = file.deck.slides.iter().find(|s| Some(&s.id) == kept.as_ref()).or(file.deck.slides.first()).map(|s| s.id.clone()).unwrap_or_default();
-        let file = Rc::new(file);
+        let (file, peeks) = (Rc::new(file), signal(line.peeks));
         let (saved, now) = (signal_with(file.clone(), SignalEquals::Never), signal_with(file.clone(), SignalEquals::Never));
         let (at, own, old) = (signal(first), signal_with(Rc::new(own), SignalEquals::Never), signal_with(None::<Rc<Old>>, SignalEquals::Never));
         let mut all: HashMap<i64, Option<Rc<Card>>> = file.deck.cards().into_iter().map(|c| (c, None)).collect();
@@ -208,7 +210,7 @@ impl Show {
             sh, id, tpl, saved, now, at, own, old,
             past: signal_with(Vec::new(), SignalEquals::Never),
             next: signal_with(Vec::new(), SignalEquals::Never),
-            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()),
+            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()), peeks,
             sel: signal(Rc::default()),
             typing: signal(None), typed: signal(Rc::default()), mood: signal(Mood::default()), caret: signal(None),
             guides: signal(Rc::default()), area: signal((0.0, 0.0)), zoom: signal(0.0),
@@ -766,6 +768,14 @@ impl Show {
         self.cards.with(|c| c.get(&id).cloned().flatten())
     }
     /// Baca kartu yang belum pernah dipakai di presentasi ini.
+    /// Peek bisa dipasang dari halaman ini.
+    pub fn feeds(&self) -> bool {
+        !guest() || self.peeks.get()
+    }
+    /// Tempat kosong ini bisa diisi dari sini. Gambar hanya bisa dipilih pemiliknya.
+    pub fn fills(&self, e: &El) -> bool {
+        !guest() || e.want != "picture" && self.peeks.get()
+    }
     pub async fn learn(self, id: i64) -> Result<Rc<Card>, Fail> {
         if let Some(c) = untracked(|| self.card(id)) {
             return Ok(c);
@@ -862,6 +872,13 @@ impl Show {
         Show { dress, ..self }
     }
     /// Baca hasil kartu-kartu ini juga, kalau belum.
+    /// Hasil kartu-kartu ini dibaca ulang, karena filternya disambungkan berbeda.
+    pub fn reread(&self, cards: &[i64]) {
+        if !cards.is_empty() {
+            let all = untracked(|| self.now.with(|f| wanted(&f.deck, &self.at.get())));
+            self.ask(&all.into_iter().filter(|w| cards.contains(&w.0)).collect::<Vec<_>>(), true);
+        }
+    }
     pub fn want(&self, wants: &[(i64, Picked)]) {
         self.ask(wants, false);
     }

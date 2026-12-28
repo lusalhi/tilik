@@ -205,7 +205,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/cards/{id}/copy/stop", post(copy_stop))
         .route("/api/copies", get(copies))
         .route("/api/shares", get(shares).post(share_on))
-        .route("/api/shares/{kind}/{id}", axum::routing::delete(share_off))
+        .route("/api/shares/{kind}/{id}", axum::routing::delete(share_off).put(share_set))
         .route("/api/guests/{id}", put(guest_let))
         .route("/api/boards", post(board_save))
         .route("/api/boards/{id}", get(board_one).put(board_save_as))
@@ -1614,9 +1614,25 @@ async fn shares(State(a): Ax) -> Out {
 struct ShareIn {
     kind: Kind,
     id: i64,
+    /// Untuk presentasi: tamunya boleh memasang peek. Bawaannya boleh.
+    peeks: Option<bool>,
 }
 async fn share_on(State(a): Ax, Json(x): Json<ShareIn>) -> Out {
     a.share_on(x.kind, x.id).await?;
+    if let (Kind::Deck, Some(on)) = (x.kind, x.peeks) {
+        a.share_peeks(x.id, on)?;
+    }
+    shares(State(a)).await
+}
+#[derive(Deserialize)]
+struct PeeksIn {
+    peeks: bool,
+}
+async fn share_set(State(a): Ax, Path((kind, id)): Path<(Kind, i64)>, Json(x): Json<PeeksIn>) -> Out {
+    if kind != Kind::Deck {
+        return Err(Fail::not_found("The presentation"));
+    }
+    a.share_peeks(id, x.peeks)?;
     shares(State(a)).await
 }
 async fn share_off(State(a): Ax, Path((kind, id)): Path<(Kind, i64)>) -> Out {

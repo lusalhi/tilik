@@ -246,6 +246,10 @@ impl Store {
         conn.execute_batch(decks::SCHEMA)?;
         conn.execute_batch(crate::fonts::SCHEMA)?;
         conn.execute_batch(crate::share::SCHEMA)?;
+        if conn.prepare("SELECT peeks FROM share_deck").is_err() {
+            // Tautan yang sudah dikirim tidak membuka lebih banyak dari yang dijanjikan saat dibuat.
+            conn.execute("ALTER TABLE share_deck ADD COLUMN peeks INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.

@@ -242,7 +242,13 @@ fn head(s: Show) -> View {
     let tools = row().flex_none().gap(p(2.0))
         .when(s.tpl, |v| v.child(act("Empty spot", "panel", move |me| crate::maker::spots_menu(s, &me))))
         .child(act("Text", "text", move |_| picks::add_text(s)))
-        .when(!s.tpl && own, |v| v.child(act("Data", "bar", move |me| picks::data(s, &me))))
+        .when(!s.tpl, |v| v.child(when(move || s.feeds(), move || act("Data", "bar", move |me| {
+            if guest() {
+                // Pemiliknya bisa sudah menyimpan peek baru.
+                sh.load_library();
+            }
+            picks::data(s, &me);
+        }))))
         .child(act("Shape", "group", move |me| picks::shapes(s, &me)))
         .when(own, |v| v.child(act("Picture", "image", move |me| picks::pictures(s, &me))))
         .when(!s.tpl && own, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));

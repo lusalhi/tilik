@@ -1,6 +1,6 @@
 //! Tautan ke sebuah dashboard atau presentasi untuk orang lain di jaringan yang sama. Dari sini tautannya dibuat, disalin, dan dimatikan.
 use crate::app::Shell;
-use crate::data::{Fail, del, get, post};
+use crate::data::{Fail, del, get, post, put};
 use crate::format::ago;
 use crate::frame::guest;
 use crate::look::*;
@@ -41,6 +41,8 @@ struct Share {
     name: String,
     path: String,
     at: String,
+    /// Tamu presentasinya boleh memasang peek.
+    peeks: bool,
 }
 impl Shares {
     fn of(&self, kind: &str, id: i64) -> Option<&Share> {
@@ -87,28 +89,34 @@ impl Shell {
             self.shared(got);
         }));
     }
+    fn lend_peeks(self, id: i64, on: bool) {
+        work(async move {
+            let got = put(format!("/api/shares/deck/{id}"), json!({ "peeks": on })).await.and_then(|v| serde_json::from_value(v).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e)));
+            self.shared(got);
+        });
+    }
     /// Buat tautannya, atau lihat yang sudah ada.
     pub fn share(self, kind: &'static str, id: i64) {
         spawn(self.read_shares());
-        let busy = signal(false);
+        let (busy, peeks) = (signal(false), signal(true));
         let make = move || {
             if busy.get_untracked() {
                 return;
             }
             busy.set(true);
             work(async move {
-                self.shared(post::<Shares>("/api/shares", json!({ "kind": kind, "id": id })).await);
+                self.shared(post::<Shares>("/api/shares", json!({ "kind": kind, "id": id, "peeks": peeks.get_untracked() })).await);
                 busy.set(false);
             });
         };
         let mine = computed(move || self.shares.with(|s| s.of(kind, id).cloned()));
         let deck = kind == "deck";
-        let what = if deck { "People on the same network can edit this presentation with you in their browser. They can change its text, layout, notes, and slides. They can't add data to it or open the rest of Tilik, and nobody gets in until you let them." } else { "People on the same network can open this dashboard in their browser, always with the latest data. They can use its filters, but they can't change anything or open the rest of Tilik." };
+        let what = if deck { "People on the same network can edit this presentation with you in their browser. They can change its text, layout, notes, and slides. They can't open the rest of Tilik, and nobody gets in until you let them." } else { "People on the same network can open this dashboard in their browser, always with the latest data. They can use its filters, but they can't change anything or open the rest of Tilik." };
         self.dialog(if deck { "Edit together" } else { "Share link" }, 540.0, move || {
             let shut = move || self.dialog.set(None);
             let body = view().child(dynamic(move || Some(match mine.get() {
-                None => view().gap(p(12.0)).child(say(what, 450, 14.0, 21.0)).children(notes(deck)),
-                Some(l) => view().gap(p(12.0)).child(address(self, &l.path)).children(notes(deck)).when(deck, |v| v.child(crate::join::people(self, id))),
+                None => view().gap(p(12.0)).child(say(what, 450, 14.0, 21.0)).when(deck, |v| v.child(lend(move || peeks.get(), move |on| peeks.set(on)))).children(notes(deck)),
+                Some(l) => view().gap(p(12.0)).child(address(self, &l.path)).when(deck, |v| v.child(lend(move || mine.with(|l| l.as_ref().is_some_and(|l| l.peeks)), move |on| self.lend_peeks(id, on)))).children(notes(deck)).when(deck, |v| v.child(crate::join::people(self, id))),
             })));
             let left = view().child(dynamic(move || Some(match mine.get() {
                 None => button(Kind::Bare, "", "Cancel").on_press(shut),
@@ -127,6 +135,14 @@ impl Shell {
     }
 }
 
+/// Pilihan apakah tamu boleh memasang peek pemiliknya.
+fn lend(on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
+    let said = on.clone();
+    let why = move || SharedString::from(if said() { "They see the names of all your saved peeks, and can add any of them to these slides." } else { "They can only use the charts and numbers that are already on these slides." });
+    row().gap(p(16.0)).px(p(14.0)).py(p(10.0)).rounded(p(8.0)).border(p(1.0)).border_color(LINE)
+        .child(view().flex_1().child(say("Let them add your peeks", 600, 14.0, 21.0)).child(say(why, 450, 13.0, 19.5).text_color(INK2)))
+        .child(toggle("Let them add your peeks", on, set))
+}
 /// Alamat yang dikirim ke orang lain.
 fn address(sh: Shell, path: &str) -> View {
     let Some(base) = sh.shares.with(|s| s.base.clone()) else {

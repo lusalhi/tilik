@@ -235,9 +235,9 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
             (_, true) => "A number goes here. It follows the data.",
             _ => "People click here and type.",
         })));
-    } else if guest() && e.t == T::Hole {
+    } else if e.t == T::Hole && !s.fills(&e) {
         out.push(sec("").child(about("Nothing here yet. Only the person who shared these slides can fill this in.")));
-    } else if !guest() && (e.t == T::Hole || e.num && e.ph) {
+    } else if e.t == T::Hole || e.num && e.ph && s.fills(&e) {
         let name = match e.want.as_str() {
             "table" => "Choose a table",
             "picture" => "Choose a picture",
@@ -456,7 +456,7 @@ fn text(s: Show, id: String, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) 
     let me = element_ref();
     let at = me;
     let mut out = Vec::new();
-    if !s.tpl && !guest() {
+    if !s.tpl && s.feeds() {
         out.push(sec("").child(button(Kind::Soft, "number", "Insert a number").element_ref(&me).justify_center().on_press(move || picks::insert(s, id.clone(), &at))));
     }
     out.push(letters(s, el, set));

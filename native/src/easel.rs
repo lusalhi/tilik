@@ -201,7 +201,7 @@ pub fn easel(s: Show) -> View {
                         if from.len() > 1 {
                             s.pick(vec![el.id.clone()]);
                         }
-                        return if s.tpl || guest() { } else { picks::fill(s, &el, page) };
+                        return if s.tpl || !untracked(|| s.fills(&el)) { } else { picks::fill(s, &el, page) };
                     }
                     if el.t == T::Text && (again || twice || el.ph) {
                         return write(s, &el, x - el.x, y - el.y, page);
@@ -318,8 +318,8 @@ fn write(s: Show, el: &El, x: f64, y: f64, page: (f64, f64)) {
     let said = untracked(|| told(&el.runs, |l| s.tell(l, &picked)));
     let lines = lay(el, &said, &dress.theme);
     let line = lines.face.size * lines.face.line;
-    // Tamu tidak bisa memilih angka lain, jadi menekan angkanya sama dengan menekan tulisannya.
-    if !el.ph && !guest() && let Some(n) = number_at(el, &lines, line, x, y) {
+    // Yang tidak bisa memilih angka lain menekan angkanya sama dengan menekan tulisannya.
+    if !el.ph && untracked(|| s.feeds()) && let Some(n) = number_at(el, &lines, line, x, y) {
         return picks::number(s, &el.id, n, page);
     }
     let caret = if el.ph { 0 } else { caret_at(&lines, &said.s, x, y) };
