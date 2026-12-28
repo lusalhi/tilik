@@ -37,7 +37,7 @@ Most analytics tools are servers: someone has to host them, create accounts and 
 *Tilik* is Indonesian for taking a close look.
 
 > [!NOTE]
-> Tilik is at version 0.8 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. Nobody has tried the macOS package by hand on a real Mac yet, so reports from Mac users are very welcome.
+> Tilik is at version 0.9 and still young, so back up your data folder now and then. It is developed on Linux and also used on Windows. Nobody has tried the macOS package by hand on a real Mac yet, so reports from Mac users are very welcome.
 
 ## Install
 
@@ -45,8 +45,8 @@ Download the file for your system from the [Releases page](https://github.com/lu
 
 | System | File ending in | Start it |
 | --- | --- | --- |
-| Windows 10 or 11, 64-bit | `Windows-Setup.exe` | Double-click it, then find Tilik in the Start menu |
-| macOS, Apple silicon or Intel | `Mac.zip` | Move `Tilik.app` to Applications, then open it |
+| Windows 10 or 11, 64-bit | `Windows.zip` | Extract it, double-click the installer inside, then find Tilik in the Start menu |
+| macOS 14 or newer, Apple silicon or Intel | `Mac.zip` | Move `Tilik.app` to Applications, then open it |
 | Linux, 64-bit x86 | `Linux.tar.gz` | Run `./tilik`, or `./install.sh` to add it to your applications menu |
 
 **Your system will warn you the first time,** because the programs are not signed yet. On Windows, choose **More info**, then **Run anyway**. On macOS, try to open Tilik once and close the warning. Then go to **System Settings > Privacy & Security** and choose **Open Anyway**.

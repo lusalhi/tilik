@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 pub const NOW: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "lusalhi/tilik";
-/// Ujung nama paket untuk sistem ini, sama dengan yang dibuat tools/kemas/kemas.py.
-const PACK: &str = if cfg!(windows) { "-Windows-Setup.exe" } else if cfg!(target_os = "macos") { "-Mac.zip" } else { "-Linux.tar.gz" };
+/// Ujung nama paket untuk sistem ini, sama dengan yang dibuat tools/package/pack.py.
+const PACK: &str = if cfg!(windows) { "-Windows.zip" } else if cfg!(target_os = "macos") { "-Mac.zip" } else { "-Linux.tar.gz" };
 /// Di macOS, dan di jenis komputer yang tidak punya paket, Tilik hanya memberi tahu.
 const ABLE: bool = cfg!(all(any(windows, target_os = "linux"), target_arch = "x86_64"));
 /// Versi pengembangan tidak mengganti dirinya sendiri tanpa diminta.
@@ -178,15 +178,27 @@ fn copy(from: &mut dyn Read, to: &Path, size: u64, tell: &dyn Fn(u64)) -> Res<St
     Ok(sum.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Ambil programnya saja dari dalam paket. Paketnya installer, dan dengan /STAGE ia hanya mengeluarkan programnya ke folder
-/// yang disebut, tanpa memasang apa pun. Lihat tools/kemas/windows/pasang.nsi.
+/// Keluarkan installernya dari dalam zip. Paket Windows hanya berisi satu berkas itu.
+#[cfg(any(windows, test))]
+fn installer(pack: &Path, to: &Path) -> anyhow::Result<()> {
+    let mut all = zip::ZipArchive::new(File::open(pack)?)?;
+    anyhow::ensure!(all.len() == 1, "it must hold one installer");
+    let f = all.by_index(0)?;
+    anyhow::ensure!(f.is_file() && f.name()?.ends_with("-Windows-Setup.exe"), "the installer is missing from the package");
+    let mut out = File::create(to)?;
+    std::io::copy(&mut f.take(MOST), &mut out)?;
+    Ok(out.sync_all()?)
+}
+
+/// Ambil programnya saja dari dalam paket. Isinya installer, dan dengan /STAGE ia hanya mengeluarkan programnya ke folder
+/// yang disebut, tanpa memasang apa pun. Lihat tools/package/windows/setup.nsi.
 #[cfg(windows)]
 fn unpack(pack: &Path, to: &Path) -> anyhow::Result<()> {
     use std::os::windows::process::CommandExt;
     let (setup, out) = (to.with_file_name("tilik-setup.exe"), to.with_file_name("tilik-files"));
     let _ = fs::remove_dir_all(&out);
-    stubborn(|| fs::rename(pack, &setup))?;
     let made = (|| {
+        installer(pack, &setup)?;
         // Foldernya harus disebut paling akhir dan tanpa tanda kutip, walaupun ada spasinya.
         let mut at = OsString::from("/D=");
         at.push(&out);
@@ -633,6 +645,30 @@ mod tests {
         fs::create_dir(d.join(format!("Tilik-9.0.0{PACK}"))).unwrap();
         assert_eq!(from_folder(&d).unwrap().unwrap().0, (0, 10, 0));
         assert!(from_folder(&d.join("gone")).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn only_an_installer_is_taken_from_a_windows_package() {
+        let d = dir("zip");
+        let (pack, to) = (d.join("pack.zip"), d.join("setup.exe"));
+        let make = |names: &[&str]| {
+            let mut z = zip::ZipWriter::new(File::create(&pack).unwrap());
+            for n in names {
+                z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(b"setup").unwrap();
+            }
+            z.finish().unwrap();
+        };
+        make(&["Tilik-9.0.0-Windows-Setup.exe"]);
+        installer(&pack, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"setup");
+        for names in [&[][..], &["Other.exe"], &["Tilik-9.0.0-Windows-Setup.exe", "Other.exe"]] {
+            make(names);
+            assert!(installer(&pack, &to).is_err(), "{names:?}");
+        }
+        fs::write(&pack, "not complete yet").unwrap();
+        assert!(installer(&pack, &to).is_err());
         fs::remove_dir_all(&d).unwrap();
     }
 

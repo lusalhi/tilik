@@ -6,10 +6,11 @@ use nsh_core::desktop::WindowMode;
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{LazyLock, Mutex};
 
-/// Tingkat perbesaran, sama dengan di jendela web.
+/// Tingkat perbesaran.
 const ZOOMS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 /// Besar isi yang sekarang, dan berkas tempat mengingatnya.
 static NOW: Mutex<(f32, Option<PathBuf>)> = Mutex::new((1.0, None));
@@ -73,6 +74,11 @@ pub fn updating(_: Option<i64>) {}
 pub fn veil(_: crate::app::Shell) -> AnyElement {
     dynamic(|| None::<View>)
 }
+/// Ada yang belum disimpan. Dibaca utas jendela saat macOS bertanya apakah Tilik boleh berhenti.
+static HELD: AtomicBool = AtomicBool::new(false);
+pub fn hold(on: bool) {
+    HELD.store(on, Ordering::Relaxed);
+}
 thread_local! {
     /// Keadaan jendelanya sebelum memenuhi layar, misalnya dimaksimalkan.
     static BEFORE: std::cell::Cell<WindowMode> = const { std::cell::Cell::new(WindowMode::Normal) };
@@ -98,13 +104,19 @@ pub fn framed() -> bool {
 pub fn guest() -> bool {
     false
 }
-pub fn obey(_: crate::app::Shell, me: WindowRef) {
+pub fn obey(sh: crate::app::Shell, me: WindowRef) {
+    #[cfg(target_os = "macos")]
+    menu();
     spawn(async move {
         while let Ok(Some(o)) = blocking(next).await {
             match o {
                 Order::Focus => me.focus(),
                 Order::Dark(on) => set_color_scheme(on.map_or(Appearance::default(), |d| if d { Appearance::Dark } else { Appearance::Light })),
                 Order::Full(on) => cover(&me, on.unwrap_or_else(|| untracked(|| me.state()).is_none_or(|s| s.mode != WindowMode::FullScreen))),
+                Order::Ask => {
+                    me.focus();
+                    sh.leave(|_| close());
+                }
                 Order::Exit => close(),
             }
         }
@@ -123,7 +135,7 @@ mod win {
     use crate::platform::windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     use crate::platform::windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PostThreadMessageW, TranslateMessage, WM_APP, WM_KEYDOWN};
     use std::rc::Rc;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::AtomicU32;
 
     const F11: usize = 0x7A;
     /// Utas yang memegang jendelanya. Hanya dia yang boleh mengubah besar isinya.
@@ -185,9 +197,162 @@ mod win {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub use mac::*;
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use crate::platform::objc2::rc::Retained;
+    use crate::platform::objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+    use crate::platform::objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
+    use crate::platform::objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType, NSWindow, NSWindowWillCloseNotification};
+    use crate::platform::objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint};
+    use dispatch2::DispatchQueue;
+    use nsh_core::desktop::MenuRole;
+    use nsh_core::element::desktop::{MenuItem, set_application_menu};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    thread_local! { static VIEW: RefCell<Option<Rc<AppView>>> = const { RefCell::new(None) }; }
+
+    pub fn close() {
+        DispatchQueue::main().exec_async(end);
+    }
+    /// Hentikan putaran utamanya. `stop` baru berlaku setelah ada kejadian berikutnya, jadi satu kejadian kosong dikirim.
+    fn end() {
+        let Some(app) = MainThreadMarker::new().map(NSApplication::sharedApplication) else { return };
+        app.stop(None);
+        let wake = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(NSEventType::ApplicationDefined, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, 0, None, 0, 0, 0);
+        if let Some(e) = wake {
+            app.postEvent_atStart(&e, true);
+        }
+    }
+    pub(super) fn resize(to: f32) {
+        DispatchQueue::main().exec_async(move || {
+            // Salinannya diambil dulu, supaya VIEW tidak sedang dipinjam saat isinya digambar ulang.
+            if let Some(view) = VIEW.with(|v| v.borrow().clone()) {
+                view.set_ui_scale(to);
+            }
+        });
+    }
+    pub(super) fn open(options: AppOptions) -> Result<Rc<AppView>, String> {
+        Ok(AppView::new(MainThreadMarker::new().ok_or("the window must be opened from the main thread")?, options))
+    }
+
+    /// Bilah menu. Menu Edit dan Window yang baku ditambahkan nsh.
+    pub(super) fn menu() {
+        let role = MenuItem::role;
+        let line = MenuItem::separator;
+        // Tombol perbesarannya sudah didengar halaman, tapi menu didahulukan macOS, jadi hanya salah satu yang bekerja.
+        let size = |name: &str, key: &str, by: i32| MenuItem::new(name).shortcut(key).on_select(move || zoom(by));
+        set_application_menu(vec![
+            MenuItem::submenu("Tilik", [role(MenuRole::About), line(), role(MenuRole::Hide), role(MenuRole::HideOthers), role(MenuRole::ShowAll), line(), role(MenuRole::Quit)]),
+            MenuItem::submenu("Edit", [role(MenuRole::Undo), role(MenuRole::Redo), line(), role(MenuRole::Cut), role(MenuRole::Copy), role(MenuRole::Paste), role(MenuRole::SelectAll)]),
+            MenuItem::submenu("View", [size("Zoom In", "mod+=", 1), size("Zoom Out", "mod+-", -1), size("Actual Size", "mod+0", 0), line(), role(MenuRole::ToggleFullScreen)]),
+            MenuItem::submenu("Window", [role(MenuRole::Minimize), role(MenuRole::Zoom), line(), role(MenuRole::Close)]),
+        ]);
+    }
+
+    /// Jendela yang bisa dipakai, bukan keterangan atau pilihan yang melayang.
+    fn real(w: &NSWindow) -> bool {
+        w.canBecomeMainWindow()
+    }
+
+    define_class!(
+        // SAFETY: NSObject tidak punya syarat untuk turunannya, dan kelas ini tidak punya Drop.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "TilikDelegate"]
+        struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl NSApplicationDelegate for Delegate {
+            /// Quit di menu, di Dock, atau saat komputernya dimatikan.
+            #[unsafe(method(applicationShouldTerminate:))]
+            fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+                if HELD.load(Ordering::Relaxed) {
+                    crate::tell(Order::Ask);
+                } else {
+                    allow();
+                    end();
+                }
+                // Prosesnya berakhir sendiri setelah mesin Tilik beres-beres, bukan dihentikan AppKit di tengah jalan.
+                NSApplicationTerminateReply::TerminateCancel
+            }
+
+            #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+            fn after_last_window(&self, _app: &NSApplication) -> bool {
+                false
+            }
+        }
+
+        impl Delegate {
+            #[unsafe(method(windowClosed:))]
+            fn window_closed(&self, n: &NSNotification) {
+                if !n.object().and_then(|w| w.downcast::<NSWindow>().ok()).is_some_and(|w| real(&w)) {
+                    return;
+                }
+                // Jendelanya baru benar-benar hilang setelah pemberitahuan ini selesai.
+                DispatchQueue::main().exec_async(|| {
+                    let Some(app) = MainThreadMarker::new().map(NSApplication::sharedApplication) else { return };
+                    if !app.windows().iter().any(|w| real(&w) && (w.isVisible() || w.isMiniaturized() || app.isHidden())) {
+                        end();
+                    }
+                });
+            }
+        }
+    );
+
+    /// Jawab permintaan berhenti dari sistem bahwa Tilik setuju. Tanpa ini `TerminateCancel` membatalkan logout.
+    fn allow() {
+        // SAFETY: fungsi baku Foundation di utas utama. Nomor penundaannya dipakai tepat sekali, dan hanya kalau ada.
+        unsafe {
+            let events: Option<Retained<AnyObject>> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+            let Some(events) = events else { return };
+            let now: Option<Retained<AnyObject>> = msg_send![&*events, currentAppleEvent];
+            if now.is_some() {
+                let id: *const Suspended = msg_send![&*events, suspendCurrentAppleEvent];
+                if !id.is_null() {
+                    let _: () = msg_send![&*events, resumeWithSuspensionID: id];
+                }
+            }
+        }
+    }
+    /// `struct __NSAppleEventManagerSuspension` milik Foundation. Isinya tidak pernah dibaca.
+    #[repr(C)]
+    struct Suspended([u8; 0]);
+    // SAFETY: bentuknya sama dengan yang tertulis di NSAppleEventManager.h.
+    unsafe impl crate::platform::objc2::RefEncode for Suspended {
+        const ENCODING_REF: crate::platform::objc2::Encoding = crate::platform::objc2::Encoding::Pointer(&crate::platform::objc2::Encoding::Struct("__NSAppleEventManagerSuspension", &[]));
+    }
+
+    /// Jendelanya harus di utas utama, dan utas itu dipakai sampai jendela terakhir ditutup.
+    pub(super) fn stay(make: impl FnOnce() -> Result<Rc<AppView>, String>) -> Result<(), String> {
+        let main = MainThreadMarker::new().ok_or("the window must be opened from the main thread")?;
+        let app = NSApplication::sharedApplication(main);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        // SAFETY: init milik NSObject.
+        let ours: Retained<Delegate> = unsafe { msg_send![Delegate::alloc(main), init] };
+        app.setDelegate(Some(ProtocolObject::from_ref(&*ours)));
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: `windowClosed:` ada di kelas ini dan menerima satu NSNotification. Pendengarnya dilepas di bawah.
+        unsafe { center.addObserver_selector_name_object(&ours, sel!(windowClosed:), Some(NSWindowWillCloseNotification), None) };
+        let out = make().map(|view| {
+            VIEW.set(Some(view.clone()));
+            app.run();
+            VIEW.take();
+            view.stop();
+        });
+        // SAFETY: pasangan addObserver di atas.
+        unsafe { center.removeObserver(&ours) };
+        app.setDelegate(None);
+        out
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub use lin::*;
-/// Di Linux jendela ini hanya dibuka saat mengembangkannya.
 #[cfg(target_os = "linux")]
 mod lin {
     use super::*;
@@ -209,8 +374,29 @@ mod lin {
         with(move |view, _| view.set_ui_scale(to));
     }
     pub(super) fn open(options: AppOptions) -> Result<Rc<AppView>, String> {
-        gtk::init().map_err(|e| e.to_string())?;
+        crate::late::load()?;
+        // Dengan penggerak NVIDIA, penggambar Vulkan milik GTK jauh lebih berat daripada yang ini.
+        if std::env::var_os("GSK_RENDERER").is_none() && Path::new("/proc/driver/nvidia/version").exists() {
+            // SAFETY: dipanggil sebelum GTK dinyalakan. Utas lain tidak membaca variabel ini.
+            unsafe { std::env::set_var("GSK_RENDERER", "ngl") };
+        }
+        // Harus sama dengan nama di tools/package/linux/install.sh, supaya jendelanya dikenali sebagai Tilik di menu dan di bilah tugas.
+        glib::set_prgname(Some("tilik"));
+        glib::set_application_name("Tilik");
+        gtk::init().map_err(|_| "there is no display")?;
+        icon(options.data_dir.as_deref());
         Ok(AppView::new(options))
+    }
+    /// Ikon jendelanya, juga kalau Tilik belum dipasang ke menu. GTK hanya mau mencarinya di sebuah folder.
+    fn icon(dir: Option<&Path>) {
+        if let (Some(dir), Some(screen)) = (dir, gtk::gdk::Display::default()) {
+            let all = dir.join("icons");
+            let at = all.join("hicolor/128x128/apps");
+            if std::fs::create_dir_all(&at).is_ok() && std::fs::write(at.join("tilik.png"), include_bytes!("../../assets/tilik-window.png")).is_ok() {
+                gtk::IconTheme::for_display(&screen).add_search_path(all);
+            }
+        }
+        gtk::Window::set_default_icon_name("tilik");
     }
     pub(super) fn stay(make: impl FnOnce() -> Result<Rc<AppView>, String>) -> Result<(), String> {
         let (view, end) = (make()?, glib::MainLoop::new(None, false));

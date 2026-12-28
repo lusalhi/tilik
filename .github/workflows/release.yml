@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
   pull_request:
-    paths: [.github/workflows/release.yml, "tools/kemas/**"]
+    paths: [.github/workflows/release.yml, "tools/package/**"]
 
 permissions:
   contents: read
@@ -37,14 +37,14 @@ jobs:
 
       # Diperiksa paling awal, supaya tidak menunggu lama hanya untuk gagal di akhir.
       - name: Check that this version has notes
-        run: python3 tools/kemas/catatan.py --version
+        run: python3 tools/package/notes.py --version
 
       - name: Check that this version can be published
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(python3 tools/kemas/catatan.py --version)
+          v=$(python3 tools/package/notes.py --version)
           if [ "$GITHUB_REF" != refs/heads/main ]; then echo "::error::Only main can be released"; exit 1; fi
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "::error::$v is already released"; exit 1; fi
           # Rilis dengan tag yang sudah ada akan menunjuk kode lama, bukan kode yang baru dicoba.
@@ -57,7 +57,7 @@ jobs:
           rustup default "$RUST"
 
       - name: Build the page
-        run: bash tools/kemas/halaman.sh
+        run: bash tools/package/page.sh
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -114,7 +114,7 @@ jobs:
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
 
       - name: Build the package
-        run: HALAMAN=siap bash tools/kemas/bangun.sh ${{ matrix.os }}
+        run: PAGE=ready bash tools/package/build.sh ${{ matrix.os }}
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -125,18 +125,18 @@ jobs:
 
       - name: Make a newer version for the update test
         if: matrix.os == 'windows'
-        run: python3 tools/uji/perbarui.py --siapkan target/kemas-windows/x86_64-pc-windows-gnu/release/tilik.exe uji
+        run: python3 tools/test/update.py --siapkan target/package-windows/x86_64-pc-windows-gnu/release/tilik.exe newer
 
       # Namanya tidak boleh diawali "Package", supaya tidak ikut diterbitkan.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: matrix.os == 'windows'
         with:
           name: Update test for Windows
-          path: uji
+          path: newer
           if-no-files-found: error
           retention-days: 1
 
-  # Yang dicoba berkas yang nanti diunduh orang. Paket Mac tidak dicoba, karena mesin macOS di GitHub sering tidak tersedia.
+  # Yang dicoba berkas yang nanti diunduh orang. Paket Mac dicoba terpisah di bawah.
   try:
     name: Try the ${{ matrix.name }} package
     needs: package
@@ -145,7 +145,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: Windows, on: windows-latest, open: "python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe", exe: "$LOCALAPPDATA/Programs/Tilik/Tilik.exe", newer: uji }
+          - { name: Windows, on: windows-latest, open: "python3 tools/test/install.py Tilik-*-Windows.zip", exe: "$LOCALAPPDATA/Programs/Tilik/Tilik.exe", newer: newer }
           - { name: Linux, on: ubuntu-latest, open: "mkdir paket && tar xzf *-Linux.tar.gz -C paket", exe: paket/Tilik/tilik }
     defaults:
       run:
@@ -169,14 +169,53 @@ jobs:
         run: ${{ matrix.open }}
 
       - name: Start Tilik and use it
-        run: python3 tools/uji/nyala.py "${{ matrix.exe }}"
+        run: python3 tools/test/start.py "${{ matrix.exe }}"
 
       - name: Update it to a newer version, and back when it is broken
-        run: python3 tools/uji/perbarui.py "${{ matrix.exe }}" ${{ matrix.newer }}
+        run: python3 tools/test/update.py "${{ matrix.exe }}" ${{ matrix.newer }}
+
+      # Dirangkai tanpa GTK, jadi baru di sini ketahuan apakah jendelanya benar-benar bisa dibuka.
+      - name: Open its window on Linux
+        if: matrix.name == 'Linux'
+        run: |
+          python3 tools/test/without_gtk.py "${{ matrix.exe }}"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 xvfb xauth imagemagick
+          xvfb-run -a -s "-screen 0 1400x1000x24" python3 tools/test/start.py "${{ matrix.exe }}" --jendela --papan --foto jendela.png
 
       - name: Remove it
         if: matrix.name == 'Windows'
-        run: python3 tools/uji/pasang.py Tilik-*-Windows-Setup.exe --hapus
+        run: python3 tools/test/install.py Tilik-*-Windows.zip --hapus
+
+  # Mesin macOS di GitHub sering tidak tersedia, jadi penerbitan tidak menunggu pekerjaan ini. Hasilnya tetap perlu dilihat:
+  # paketnya dirangkai tanpa berkas Apple, dan pustaka yang kurang baru ketahuan saat dinyalakan di Mac.
+  try-mac:
+    name: Try the Mac package
+    needs: package
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Package Mac
+
+      - name: Extract it
+        run: mkdir paket && ditto -x -k Tilik-*-Mac.zip paket && mv "$(find paket -name Tilik.app -maxdepth 2)" Tilik.app
+
+      - name: Start Tilik and open its window
+        run: python3 tools/test/start.py Tilik.app/Contents/MacOS/tilik --jendela --papan --foto jendela.png
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: Window of the Mac package
+          path: jendela.png
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Hanya pekerjaan ini yang boleh menulis ke repo.
   publish:
@@ -204,8 +243,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          v=$(python3 tools/kemas/catatan.py --version)
-          python3 tools/kemas/catatan.py dist > catatan.md
+          v=$(python3 tools/package/notes.py --version)
+          python3 tools/package/notes.py dist > catatan.md
           # Sebelum 1.0, semuanya masih versi percobaan.
           if [[ $v == 0.* ]]; then pre=true; else pre=false; fi
           gh release create "v$v" dist/Tilik-* --draft --prerelease=$pre --target "$GITHUB_SHA" --title "Tilik $v" --notes-file catatan.md

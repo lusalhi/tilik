@@ -25,6 +25,9 @@ mod formula;
 #[cfg_attr(target_arch = "wasm32", path = "frame_web.rs")]
 mod frame;
 mod graph;
+#[cfg(target_os = "linux")]
+#[path = "gtk.rs"]
+mod late;
 mod grid;
 mod guest;
 mod home;
@@ -74,6 +77,8 @@ mod wire;
 
 #[cfg(target_os = "linux")]
 use nsh_platform_linux as platform;
+#[cfg(target_os = "macos")]
+use nsh_platform_macos as platform;
 #[cfg(windows)]
 use nsh_platform_windows as platform;
 
@@ -92,6 +97,8 @@ pub enum Order {
     Dark(Option<bool>),
     /// Masuk atau keluar layar penuh. None berarti kebalikan dari yang sekarang.
     Full(Option<bool>),
+    /// Minta ditutup dari menu macOS, sama seperti menekan tombol tutup.
+    Ask,
     Exit,
 }
 

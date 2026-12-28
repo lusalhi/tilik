@@ -1,5 +1,5 @@
 //! Peta yang dibawa aplikasi, supaya tidak perlu internet: negara, provinsi Indonesia, dan negara bagian Amerika Serikat.
-//! Berkasnya dibuat oleh tools/peta/peta.py.
+//! Berkasnya dibuat oleh tools/maps/maps.py.
 use crate::data::{Col, Res};
 use crate::model::{extra, key_of};
 use serde_json::Value;
@@ -79,7 +79,7 @@ pub fn area(id: &str) -> &'static Area {
     })))))
 }
 
-/// Huruf kecil tanpa aksen, spasi, dan tanda baca. Harus sama dengan `sederhana` di tools/peta/peta.py.
+/// Huruf kecil tanpa aksen, spasi, dan tanda baca. Harus sama dengan `sederhana` di tools/maps/maps.py.
 pub fn plain(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars().flat_map(char::to_lowercase) {

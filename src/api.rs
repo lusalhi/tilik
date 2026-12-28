@@ -11,7 +11,7 @@ use crate::query::sql::Dialect;
 use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
 use crate::store::{Board, Card, Tile};
 use crate::types::{Fail, Res, Table};
-use crate::window::{Cmd, Step};
+use crate::window::Cmd;
 use crate::{desk, export, insight, notes, update};
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
@@ -119,7 +119,7 @@ pub async fn asset(headers: HeaderMap, req: Request) -> Response {
     let (file, packed) = match (Page::get(name), Page::get(&format!("{name}.gz"))) {
         (Some(f), _) => (f, false),
         (None, Some(f)) => (f, true),
-        _ if name == "index.html" => return (StatusCode::NOT_FOUND, "Tilik's page is not built yet. Run tools/kemas/halaman.sh first.").into_response(),
+        _ if name == "index.html" => return (StatusCode::NOT_FOUND, "Tilik's page is not built yet. Run tools/package/page.sh first.").into_response(),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let tag = format!("\"{}\"", file.metadata.sha256_hash().iter().take(12).map(|b| format!("{b:02x}")).collect::<String>());
@@ -332,17 +332,6 @@ enum WindowIn {
     /// Halaman memeriksa apakah kuncinya masih berlaku.
     Hello,
     Focus,
-    /// Halaman setuju jendelanya ditutup.
-    Close,
-    /// Halaman sedang bertanya soal perubahan yang belum disimpan.
-    Hold,
-    Zoom {
-        step: Step,
-    },
-    /// Penuhi layar selama presentasi.
-    Full {
-        on: bool,
-    },
     /// Buka sebuah halaman di browser.
     Browser {
         #[serde(default)]
@@ -356,17 +345,7 @@ async fn window(State(a): Ax, Json(x): Json<WindowIn>) -> Out {
     let w = &a.window;
     match x {
         WindowIn::Hello => {}
-        WindowIn::Focus => {
-            w.send(Cmd::Focus);
-        }
-        WindowIn::Close => w.answer(true),
-        WindowIn::Hold => w.answer(false),
-        WindowIn::Zoom { step } => {
-            w.send(Cmd::Zoom(step));
-        }
-        WindowIn::Full { on } => {
-            w.send(Cmd::Full(on));
-        }
+        WindowIn::Focus => w.send(Cmd::Focus),
         WindowIn::Browser { path } => {
             let link = a.door.link(if path.starts_with('/') { &path } else { "/" })?;
             tokio::task::block_in_place(|| desk::browse(&link))?;

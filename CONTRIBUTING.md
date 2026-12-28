@@ -14,18 +14,18 @@ You need a recent stable [Rust](https://rustup.rs), a C++ compiler and Python 3.
 git clone https://github.com/lusalhi/tilik.git
 cd tilik
 rustup target add wasm32-unknown-unknown
-bash tools/kemas/halaman.sh
+bash tools/package/page.sh
 cargo run --release
 ```
 
-`halaman.sh` builds the interface for browsers and for the macOS and Linux windows. On Windows, run it from Git Bash.
+`page.sh` builds the interface for browsers. On Windows, run it from Git Bash.
 
 ## Work on the interface
 
 The interface is in `native/`, and the same code runs everywhere. While you work on it:
 
-- **In the browser, or in the macOS or Linux window:** run `bash tools/kemas/halaman.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
-- **As the Windows window, from Linux:** add `--features nsh`. It needs GTK 4.14 or newer, for example `libgtk-4-dev` on Ubuntu 24.04.
+- **In the browser:** run `bash tools/package/page.sh quick`, which is much faster, then reload the page. Leave out `--release` when you run Tilik, so that it reads the new page straight from the folder.
+- **In the window:** run Tilik again. On Linux the window needs GTK 4.14 or newer, for example `libgtk-4-1` on Ubuntu 24.04. Building it needs no GTK. If the linker reports an undefined GTK function, run `python3 tools/package/gtk.py`.
 
 ## Run the tests
 
@@ -44,7 +44,7 @@ cargo test --manifest-path native/Cargo.toml
 | `src/slides/` | Writes slides to PowerPoint and PDF, and reads PowerPoint templates |
 | `src/window/` | Opens the app window on Windows, macOS and Linux |
 | `native/` | The interface, in Rust with nsh |
-| `native/page/` | Turns the interface into a web page, for browsers and for the macOS and Linux windows |
+| `native/page/` | Turns the interface into a web page, for browsers and for the Linux window |
 | `vendor/` | The Oracle driver with support for 11g added |
 | `tools/` | Packaging, and checks that Tilik starts, installs and updates |
 | `docs/` | The guide, and the images in the README |
@@ -60,11 +60,11 @@ All three packages can be built on Linux.
 | macOS | `cargo-zigbuild` and `rcodesign` |
 
 ```bash
-bash tools/kemas/bangun.sh
+bash tools/package/build.sh
 ```
 
 The results go to `dist/`. To build only one, add `windows`, `linux` or `macos` to the command.
 
 ## Release a new version
 
-Raise the number in the three `Cargo.toml` files, run `cargo update --workspace` next to each of them so that `Cargo.lock` follows, and write its notes in `CHANGES.md`. Tilik shows the same notes after the update. Once that is on `main`, start the **Release** workflow there from the Actions tab, with **Publish the release** on. It builds all three packages, tries the Windows and Linux ones, and publishes them.
+Raise the number in the three `Cargo.toml` files, run `cargo update --workspace` next to each of them so that `Cargo.lock` follows, and write its notes in `CHANGES.md`. Tilik shows the same notes after the update. Once that is on `main`, start the **Release** workflow there from the Actions tab, with **Publish the release** on. It builds all three packages, tries them, and publishes them. A Mac package that could not be tried does not stop the release, so check that one yourself.

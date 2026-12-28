@@ -455,7 +455,9 @@ pub fn App() -> impl IntoElement {
         // Selama ada yang belum disimpan, tombol tutup bertanya dulu. Selain itu jendelanya langsung tertutup, walaupun sedang sibuk.
         .attributes(move || {
             let mut a = WindowAttributes::default();
-            a.close_on_press = Some(!sh.unsaved());
+            let unsaved = sh.unsaved();
+            crate::frame::hold(unsaved);
+            a.close_on_press = Some(!unsaved);
             a
         })
         .on_close_press(move |_| if untracked(|| sh.unsaved()) { sh.leave(|_| close()) })

@@ -334,12 +334,7 @@ fn start(a: Args) -> Res<()> {
 
     match a.view {
         View::Window => {
-            let dark = match app.store.setting("theme").as_deref() {
-                Some("dark") => Some(true),
-                Some("light") => Some(false),
-                _ => None,
-            };
-            match window::run(window::Plan { door: app.door.clone(), dir: app.place.home.clone(), dark, remote: app.window.clone() }) {
+            match window::run(window::Plan { door: app.door.clone(), dir: app.place.home.clone(), remote: app.window.clone() }) {
                 Ok(()) => app.quit.notify_one(),
                 Err(e) => {
                     eprintln!("  Tilik's window can't be opened here ({e}), so it opens in your browser. To stop: Settings > Quit Tilik.");

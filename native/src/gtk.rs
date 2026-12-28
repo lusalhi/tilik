@@ -1,0 +1,253 @@
+//! GTK dicari saat jendelanya dibuka, bukan saat Tilik dirangkai atau dinyalakan. Jadi satu berkas Tilik jalan di semua Linux,
+//! dan yang tidak punya GTK 4.14 tetap bisa memakainya di browser. Merangkainya juga tidak butuh GTK: lihat build.rs.
+//!
+//! nsh memanggil fungsi GTK dengan namanya. Di sini setiap nama itu menjadi sebuah lompatan ke alamat yang diisi `load`.
+//! Daftarnya diperbarui dengan tools/package/gtk.py kalau perangkaiannya mengeluh ada fungsi yang tidak ditemukan.
+use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
+use std::ffi::c_void;
+
+macro_rules! late {
+    ($($name:ident)*) => {
+        const NAMES: &[&str] = &[$(concat!(stringify!($name), "\0")),*];
+        #[cfg(target_arch = "x86_64")]
+        std::arch::global_asm!(
+            ".macro tilik_late name",
+            ".pushsection .data.tilik_late, \"aw\", @progbits",
+            "2: .quad 0",
+            ".popsection",
+            ".globl \\name",
+            ".hidden \\name",
+            ".type \\name, @function",
+            "\\name: jmpq *2b(%rip)",
+            ".endm",
+            ".pushsection .data.tilik_late, \"aw\", @progbits",
+            ".balign 8",
+            ".globl tilik_late_table",
+            ".hidden tilik_late_table",
+            "tilik_late_table:",
+            ".popsection",
+            ".pushsection .text.tilik_late, \"ax\", @progbits",
+            $(concat!("tilik_late ", stringify!($name)),)*
+            ".popsection",
+            options(att_syntax)
+        );
+        #[cfg(target_arch = "aarch64")]
+        std::arch::global_asm!(
+            ".macro tilik_late name",
+            ".pushsection .data.tilik_late, \"aw\", @progbits",
+            "2: .quad 0",
+            ".popsection",
+            ".globl \\name",
+            ".hidden \\name",
+            ".type \\name, @function",
+            "\\name: adrp x16, 2b",
+            "ldr x16, [x16, :lo12:2b]",
+            "br x16",
+            ".endm",
+            ".pushsection .data.tilik_late, \"aw\", @progbits",
+            ".balign 8",
+            ".globl tilik_late_table",
+            ".hidden tilik_late_table",
+            "tilik_late_table:",
+            ".popsection",
+            ".pushsection .text.tilik_late, \"ax\", @progbits",
+            ".balign 4",
+            $(concat!("tilik_late ", stringify!($name)),)*
+            ".popsection",
+        );
+    };
+}
+
+unsafe extern "C" {
+    static mut tilik_late_table: [*mut c_void; NAMES.len()];
+}
+
+/// Isi semua alamatnya. Harus dari utas utama, sebelum ada fungsi GTK yang dipanggil. Galat berarti GTK-nya tidak ada atau terlalu lama.
+pub fn load() -> Result<(), String> {
+    // SAFETY: pustaka sistem yang namanya tetap.
+    let gtk = unsafe { Library::open(Some("libgtk-4.so.1"), RTLD_NOW | RTLD_GLOBAL) }.map_err(|_| "GTK 4 was not found")?;
+    let table = &raw mut tilik_late_table;
+    for (i, name) in NAMES.iter().enumerate() {
+        // Mencari lewat pustaka ini juga menemukan yang ada di pustaka yang dipakainya, misalnya GLib dan Pango.
+        // SAFETY: hanya alamatnya yang diambil. Tabelnya sepanjang NAMES, dan baru dibaca setelah fungsi ini selesai.
+        unsafe {
+            let at = gtk.get::<*mut c_void>(name.as_bytes()).map_err(|_| "GTK 4.14 or newer is needed")?;
+            (*table)[i] = at.as_raw_ptr();
+        }
+    }
+    // GTK tidak bisa dilepas dari memori dengan aman.
+    std::mem::forget(gtk);
+    Ok(())
+}
+
+late! {
+    FcConfigAppFontAddFile FcConfigCreate FcConfigDestroy FcConfigParseAndLoadFromMemory FcConfigReference FcInitLoadConfigAndFonts FcPatternGetString cairo_append_path cairo_arc
+    cairo_arc_negative cairo_clip cairo_clip_extents cairo_clip_preserve cairo_close_path cairo_copy_path cairo_copy_path_flat cairo_create cairo_curve_to cairo_destroy cairo_fill
+    cairo_fill_preserve cairo_font_options_create cairo_font_options_destroy cairo_font_options_set_antialias cairo_font_options_set_hint_metrics cairo_font_options_set_hint_style
+    cairo_font_options_status cairo_get_current_point cairo_get_matrix cairo_get_source cairo_glyph_path cairo_has_current_point cairo_identity_matrix cairo_image_surface_create
+    cairo_image_surface_create_for_data cairo_image_surface_get_data cairo_image_surface_get_height cairo_image_surface_get_stride cairo_image_surface_get_width cairo_line_to cairo_mask_surface
+    cairo_matrix_multiply cairo_mesh_pattern_begin_patch cairo_mesh_pattern_curve_to cairo_mesh_pattern_end_patch cairo_mesh_pattern_line_to cairo_mesh_pattern_move_to
+    cairo_mesh_pattern_set_corner_color_rgba cairo_move_to cairo_new_path cairo_new_sub_path cairo_paint cairo_paint_with_alpha cairo_path_destroy cairo_pattern_add_color_stop_rgba
+    cairo_pattern_create_linear cairo_pattern_create_mesh cairo_pattern_create_radial cairo_pattern_destroy cairo_pattern_reference cairo_pattern_set_extend cairo_pattern_status cairo_rectangle
+    cairo_region_create cairo_region_create_rectangle cairo_region_create_rectangles cairo_region_destroy cairo_restore cairo_rotate cairo_save cairo_scale cairo_scaled_font_destroy
+    cairo_scaled_font_reference cairo_select_font_face cairo_set_dash cairo_set_fill_rule cairo_set_font_size cairo_set_line_cap cairo_set_line_join cairo_set_line_width cairo_set_matrix
+    cairo_set_miter_limit cairo_set_operator cairo_set_scaled_font cairo_set_source cairo_set_source_rgb cairo_set_source_rgba cairo_set_source_surface cairo_show_text cairo_status cairo_stroke
+    cairo_stroke_preserve cairo_surface_destroy cairo_surface_flush cairo_surface_get_reference_count cairo_surface_get_type cairo_surface_mark_dirty cairo_surface_reference
+    cairo_surface_set_device_scale cairo_surface_set_user_data cairo_surface_status cairo_text_extents cairo_transform cairo_translate g_action_activate g_action_get_enabled g_action_get_type
+    g_action_group_get_type g_action_map_add_action g_action_map_get_type g_application_get_application_id g_application_get_type g_application_quit g_async_initable_get_type
+    g_async_result_get_type g_boxed_copy g_boxed_free g_boxed_type_register_static g_bus_get g_bus_get_finish g_bus_get_sync g_bus_own_name_on_connection_with_closures g_bus_unown_name
+    g_bus_unwatch_name g_bus_watch_name_on_connection_with_closures g_bytes_get_data g_bytes_icon_get_type g_bytes_icon_new g_bytes_new g_bytes_new_with_free_func g_bytes_unref
+    g_cancellable_cancel g_cancellable_get_type g_cancellable_new g_closure_add_finalize_notifier g_closure_new_simple g_closure_ref g_closure_set_meta_marshal g_closure_sink g_closure_unref
+    g_dbus_address_get_for_bus_sync g_dbus_connection_call g_dbus_connection_call_finish g_dbus_connection_close g_dbus_connection_close_finish g_dbus_connection_emit_signal
+    g_dbus_connection_get_type g_dbus_connection_get_unique_name g_dbus_connection_new_for_address_sync g_dbus_connection_register_object_with_closures g_dbus_connection_signal_subscribe
+    g_dbus_connection_signal_unsubscribe g_dbus_connection_unregister_object g_dbus_interface_info_ref g_dbus_interface_info_unref g_dbus_method_invocation_get_method_name
+    g_dbus_method_invocation_get_type g_dbus_method_invocation_return_value g_dbus_node_info_lookup_interface g_dbus_node_info_new_for_xml g_dbus_node_info_unref g_dbus_proxy_call
+    g_dbus_proxy_call_finish g_dbus_proxy_get_cached_property g_dbus_proxy_get_type g_dbus_proxy_new_for_bus g_dbus_proxy_new_for_bus_finish g_dgettext g_enum_get_value g_enum_get_value_by_nick
+    g_error_copy g_error_free g_file_get_path g_file_get_type g_file_get_uri g_file_icon_get_type g_file_icon_new g_file_new_for_path g_file_new_for_uri g_file_trash_async g_file_trash_finish
+    g_free g_get_language_names g_get_monotonic_time g_get_prgname g_get_user_cache_dir g_get_user_config_dir g_icon_get_type g_idle_add_full g_initable_get_type g_initially_unowned_get_type
+    g_input_stream_get_type g_input_stream_read_all_async g_input_stream_read_all_finish g_list_free g_list_model_get_item_type g_list_model_get_n_items g_list_model_get_object
+    g_list_model_get_type g_list_prepend g_list_store_append g_list_store_get_type g_list_store_new g_list_store_splice g_main_context_acquire g_main_context_default g_main_context_invoke_full
+    g_main_context_is_owner g_main_context_pop_thread_default g_main_context_push_thread_default g_main_context_ref g_main_context_ref_thread_default g_main_context_release g_main_context_unref
+    g_main_loop_new g_main_loop_quit g_main_loop_ref g_main_loop_run g_main_loop_unref g_malloc g_markup_escape_text g_memory_output_stream_get_type g_memory_output_stream_new_resizable
+    g_memory_output_stream_steal_as_bytes g_menu_append g_menu_append_item g_menu_append_section g_menu_get_type g_menu_item_get_type g_menu_item_new g_menu_item_new_submenu
+    g_menu_item_set_attribute_value g_menu_item_set_icon g_menu_model_get_n_items g_menu_model_get_type g_menu_new g_object_class_find_property g_object_class_install_properties
+    g_object_get_property g_object_get_qdata g_object_get_type g_object_new_with_properties g_object_ref g_object_ref_sink g_object_set_property g_object_set_qdata_full g_object_unref
+    g_output_stream_get_type g_output_stream_splice_async g_output_stream_splice_finish g_param_spec_get_name g_param_spec_ref_sink g_param_spec_unref g_param_value_validate g_quark_from_string
+    g_realloc g_set_application_name g_set_prgname g_settings_get_string g_settings_get_type g_settings_new g_settings_schema_has_key g_settings_schema_source_get_default
+    g_settings_schema_source_lookup g_settings_schema_source_ref g_settings_schema_source_unref g_settings_schema_unref g_signal_connect_closure_by_id g_signal_connect_data g_signal_emitv
+    g_signal_handler_disconnect g_signal_lookup g_signal_name g_signal_newv g_signal_parse_name g_signal_query g_signal_stop_emission_by_name g_simple_action_get_type
+    g_simple_action_group_get_type g_simple_action_group_new g_simple_action_new g_simple_action_new_stateful g_simple_action_set_enabled g_slist_free g_source_add_child_source g_source_attach
+    g_source_get_context g_source_new g_source_ref g_source_remove g_source_set_priority g_source_set_ready_time g_source_unref g_strfreev g_string_append_len g_string_append_unichar g_strndup
+    g_strv_get_type g_task_get_task_data g_task_get_type g_task_new g_task_propagate_pointer g_task_return_pointer g_task_run_in_thread g_task_set_task_data g_timeout_add_full
+    g_type_add_instance_private g_type_add_interface_static g_type_check_instance_is_a g_type_check_is_value_type g_type_check_value_holds g_type_class_adjust_private_offset
+    g_type_class_peek_parent g_type_class_ref g_type_class_unref g_type_from_name g_type_is_a g_type_name g_type_register_static_simple g_type_test_flags g_value_copy g_value_dup_boxed
+    g_value_dup_object g_value_dup_variant g_value_get_boolean g_value_get_boxed g_value_get_enum g_value_get_int g_value_get_object g_value_get_string g_value_init g_value_set_boolean
+    g_value_set_double g_value_set_enum g_value_set_float g_value_set_int g_value_set_object g_value_set_pointer g_value_take_boxed g_value_take_object g_value_take_string g_value_take_variant
+    g_value_unset g_variant_builder_add_value g_variant_builder_clear g_variant_builder_end g_variant_builder_init g_variant_dict_end g_variant_dict_init g_variant_dict_insert_value
+    g_variant_dict_lookup_value g_variant_dict_new g_variant_dict_unref g_variant_equal g_variant_get_boolean g_variant_get_child_value g_variant_get_double g_variant_get_int32
+    g_variant_get_string g_variant_get_type g_variant_get_uint32 g_variant_get_variant g_variant_is_container g_variant_is_object_path g_variant_is_of_type g_variant_n_children
+    g_variant_new_array g_variant_new_boolean g_variant_new_byte g_variant_new_dict_entry g_variant_new_double g_variant_new_int32 g_variant_new_int64 g_variant_new_object_path
+    g_variant_new_take_string g_variant_new_uint32 g_variant_new_variant g_variant_ref_sink g_variant_type_copy g_variant_type_free g_variant_type_get_string_length g_variant_type_is_subtype_of
+    g_variant_type_new_array g_variant_type_new_dict_entry g_variant_type_string_scan g_variant_unref g_weak_ref_clear g_weak_ref_get g_weak_ref_init g_weak_ref_set gdk_button_event_get_button
+    gdk_clipboard_get_formats gdk_clipboard_get_type gdk_clipboard_read_async gdk_clipboard_read_finish gdk_clipboard_read_text_async gdk_clipboard_read_text_finish
+    gdk_clipboard_read_texture_async gdk_clipboard_read_texture_finish gdk_clipboard_read_value_async gdk_clipboard_read_value_finish gdk_clipboard_set_content gdk_clipboard_set_text
+    gdk_clipboard_set_texture gdk_content_deserializer_get_cancellable gdk_content_deserializer_get_gtype gdk_content_deserializer_get_input_stream gdk_content_deserializer_get_priority
+    gdk_content_deserializer_get_task_data gdk_content_deserializer_get_type gdk_content_deserializer_get_user_data gdk_content_deserializer_get_value gdk_content_deserializer_return_error
+    gdk_content_deserializer_return_success gdk_content_deserializer_set_task_data gdk_content_formats_contain_gtype gdk_content_formats_contain_mime_type gdk_content_formats_ref
+    gdk_content_formats_union_deserialize_gtypes gdk_content_formats_unref gdk_content_provider_get_type gdk_content_provider_new_for_bytes gdk_content_provider_new_for_value
+    gdk_content_provider_new_union gdk_content_register_deserializer gdk_cursor_get_name gdk_cursor_get_type gdk_device_get_source gdk_device_get_type gdk_device_tool_get_tool_type
+    gdk_device_tool_get_type gdk_display_get_clipboard gdk_display_get_default gdk_display_get_default_seat gdk_display_get_monitor_at_surface gdk_display_get_monitors gdk_display_get_type
+    gdk_display_is_composited gdk_display_map_keycode gdk_display_map_keyval gdk_display_translate_key gdk_drop_get_actions gdk_drop_get_type gdk_event_get_axis gdk_event_get_device
+    gdk_event_get_device_tool gdk_event_get_event_sequence gdk_event_get_event_type gdk_event_get_modifier_state gdk_event_get_pointer_emulated gdk_event_get_position gdk_event_get_surface
+    gdk_event_get_time gdk_event_ref gdk_event_sequence_get_type gdk_event_unref gdk_file_list_get_files gdk_file_list_get_type gdk_frame_clock_get_current_timings gdk_frame_clock_get_frame_time
+    gdk_frame_clock_get_refresh_info gdk_frame_clock_get_type gdk_frame_clock_request_phase gdk_frame_timings_get_refresh_interval gdk_frame_timings_ref gdk_frame_timings_unref
+    gdk_key_event_get_consumed_modifiers gdk_key_event_get_keyval gdk_key_event_get_layout gdk_key_event_is_modifier gdk_keyval_from_name gdk_keyval_name gdk_keyval_to_lower
+    gdk_keyval_to_unicode gdk_memory_texture_get_type gdk_memory_texture_new gdk_monitor_get_connector gdk_monitor_get_description gdk_monitor_get_geometry gdk_monitor_get_model
+    gdk_monitor_get_refresh_rate gdk_monitor_get_scale gdk_monitor_get_type gdk_paintable_get_current_image gdk_paintable_get_intrinsic_height gdk_paintable_get_intrinsic_width
+    gdk_paintable_get_type gdk_paintable_snapshot gdk_popup_get_position_x gdk_popup_get_position_y gdk_popup_get_rect_anchor gdk_popup_get_type gdk_rgba_equal gdk_rgba_to_string
+    gdk_scroll_event_get_deltas gdk_scroll_event_get_direction gdk_scroll_event_get_unit gdk_scroll_event_is_stop gdk_seat_get_pointer gdk_seat_get_type gdk_snapshot_get_type
+    gdk_surface_get_device_position gdk_surface_get_display gdk_surface_get_frame_clock gdk_surface_get_height gdk_surface_get_scale gdk_surface_get_type gdk_surface_get_width
+    gdk_surface_set_input_region gdk_texture_download gdk_texture_downloader_download_bytes gdk_texture_downloader_free gdk_texture_downloader_new gdk_texture_downloader_set_format
+    gdk_texture_get_height gdk_texture_get_type gdk_texture_get_width gdk_texture_new_from_bytes gdk_texture_save_to_png_bytes gdk_toplevel_begin_move gdk_toplevel_begin_resize
+    gdk_toplevel_get_state gdk_toplevel_get_type gdk_toplevel_show_window_menu gdk_touchpad_event_get_gesture_phase gdk_touchpad_event_get_pinch_angle_delta gdk_touchpad_event_get_pinch_scale
+    graphene_matrix_equal graphene_matrix_get_value graphene_matrix_init_from_float graphene_matrix_init_identity graphene_matrix_is_2d graphene_matrix_transform_bounds graphene_point3d_init
+    graphene_point_init graphene_rect_equal graphene_rect_get_height graphene_rect_get_width graphene_rect_get_x graphene_rect_get_y graphene_rect_init graphene_rect_intersection
+    graphene_rect_union graphene_size_init graphene_vec3_x_axis graphene_vec3_y_axis graphene_vec4_init graphene_vec4_init_from_float gsk_cairo_renderer_get_type gsk_clip_node_get_child
+    gsk_clip_node_get_clip gsk_color_node_new gsk_container_node_get_child gsk_container_node_get_n_children gsk_container_node_new gsk_debug_node_get_child gsk_opacity_node_get_child
+    gsk_opacity_node_get_opacity gsk_path_builder_add_rect gsk_path_builder_close gsk_path_builder_cubic_to gsk_path_builder_line_to gsk_path_builder_move_to gsk_path_builder_new
+    gsk_path_builder_quad_to gsk_path_builder_to_path gsk_path_builder_unref gsk_path_ref gsk_path_unref gsk_render_node_get_bounds gsk_render_node_get_node_type gsk_render_node_ref
+    gsk_render_node_unref gsk_renderer_get_type gsk_renderer_render_texture gsk_renderer_unrealize gsk_repeating_radial_gradient_node_new gsk_rounded_rect_init gsk_rounded_rect_init_from_rect
+    gsk_rounded_rect_offset gsk_rounded_rect_shrink gsk_stroke_free gsk_stroke_new gsk_stroke_set_dash gsk_stroke_set_line_cap gsk_text_node_new gsk_texture_node_new gsk_transform_equal
+    gsk_transform_get_category gsk_transform_invert gsk_transform_new gsk_transform_node_get_child gsk_transform_node_get_transform gsk_transform_perspective gsk_transform_ref
+    gsk_transform_rotate gsk_transform_rotate_3d gsk_transform_scale gsk_transform_skew gsk_transform_to_matrix gsk_transform_to_translate gsk_transform_transform gsk_transform_transform_bounds
+    gsk_transform_translate gsk_transform_translate_3d gsk_transform_unref gtk_accessible_announce gtk_accessible_get_accessible_role gtk_accessible_get_type gtk_accessible_range_get_type
+    gtk_accessible_reset_property gtk_accessible_reset_relation gtk_accessible_reset_state gtk_accessible_role_get_type gtk_accessible_update_property_value gtk_accessible_update_relation_value
+    gtk_accessible_update_state_value gtk_adjustment_get_lower gtk_adjustment_get_page_size gtk_adjustment_get_type gtk_adjustment_get_upper gtk_adjustment_get_value gtk_adjustment_set_value
+    gtk_align_get_type gtk_application_get_type gtk_application_get_windows gtk_application_inhibit gtk_application_uninhibit gtk_application_window_get_type gtk_at_context_get_type
+    gtk_box_append gtk_box_get_type gtk_box_new gtk_box_remove gtk_button_get_type gtk_callback_action_get_type gtk_callback_action_new gtk_css_provider_get_type
+    gtk_css_provider_load_from_string gtk_css_provider_new gtk_delete_type_get_type gtk_dialog_error_quark gtk_drag_check_threshold gtk_drawing_area_get_type gtk_drawing_area_new
+    gtk_drawing_area_set_content_height gtk_drawing_area_set_content_width gtk_drawing_area_set_draw_func gtk_drop_target_get_current_drop gtk_drop_target_get_type gtk_drop_target_get_value
+    gtk_drop_target_new gtk_drop_target_set_gtypes gtk_drop_target_set_preload gtk_editable_get_position gtk_editable_get_selection_bounds gtk_editable_get_text gtk_editable_get_type
+    gtk_editable_insert_text gtk_editable_select_region gtk_editable_set_alignment gtk_editable_set_editable gtk_editable_set_text gtk_event_controller_focus_get_type
+    gtk_event_controller_focus_is_focus gtk_event_controller_focus_new gtk_event_controller_get_current_event gtk_event_controller_get_current_event_device
+    gtk_event_controller_get_current_event_state gtk_event_controller_get_name gtk_event_controller_get_type gtk_event_controller_get_widget gtk_event_controller_key_forward
+    gtk_event_controller_key_get_im_context gtk_event_controller_key_get_type gtk_event_controller_key_new gtk_event_controller_legacy_get_type gtk_event_controller_legacy_new
+    gtk_event_controller_motion_get_type gtk_event_controller_motion_new gtk_event_controller_reset gtk_event_controller_set_propagation_phase gtk_file_dialog_get_type gtk_file_dialog_open
+    gtk_file_dialog_open_finish gtk_file_dialog_open_multiple gtk_file_dialog_open_multiple_finish gtk_file_dialog_save gtk_file_dialog_save_finish gtk_file_dialog_select_folder
+    gtk_file_dialog_select_folder_finish gtk_file_dialog_select_multiple_folders gtk_file_dialog_select_multiple_folders_finish gtk_file_dialog_set_accept_label
+    gtk_file_dialog_set_default_filter gtk_file_dialog_set_filters gtk_file_dialog_set_initial_folder gtk_file_dialog_set_initial_name gtk_file_dialog_set_title gtk_file_filter_add_suffix
+    gtk_file_filter_get_type gtk_file_filter_new gtk_file_filter_set_name gtk_file_launcher_get_type gtk_file_launcher_launch gtk_file_launcher_launch_finish gtk_file_launcher_new
+    gtk_file_launcher_open_containing_folder gtk_file_launcher_open_containing_folder_finish gtk_gesture_click_get_type gtk_gesture_click_new gtk_gesture_drag_get_start_point
+    gtk_gesture_drag_get_type gtk_gesture_drag_new gtk_gesture_get_type gtk_gesture_set_state gtk_gesture_single_get_type gtk_gesture_single_set_button gtk_get_major_version
+    gtk_get_micro_version gtk_get_minor_version gtk_header_bar_get_type gtk_header_bar_new gtk_header_bar_set_decoration_layout gtk_icon_theme_add_search_path gtk_icon_theme_get_for_display
+    gtk_icon_theme_get_type gtk_im_context_filter_keypress gtk_im_context_focus_in gtk_im_context_focus_out gtk_im_context_get_preedit_string gtk_im_context_get_type gtk_im_context_reset
+    gtk_im_context_set_client_widget gtk_im_context_set_cursor_location gtk_im_multicontext_get_type gtk_im_multicontext_new gtk_init_check gtk_is_initialized gtk_justification_get_type
+    gtk_label_get_type gtk_label_new gtk_label_set_ellipsize gtk_label_set_justify gtk_label_set_label gtk_label_set_lines gtk_label_set_markup gtk_label_set_wrap gtk_label_set_wrap_mode
+    gtk_label_set_xalign gtk_label_set_yalign gtk_media_file_clear gtk_media_file_get_type gtk_media_file_new_for_file gtk_media_stream_get_duration gtk_media_stream_get_ended
+    gtk_media_stream_get_error gtk_media_stream_get_playing gtk_media_stream_get_timestamp gtk_media_stream_get_type gtk_media_stream_has_audio gtk_media_stream_has_video
+    gtk_media_stream_is_prepared gtk_media_stream_is_seekable gtk_media_stream_seek gtk_media_stream_set_loop gtk_media_stream_set_muted gtk_media_stream_set_playing gtk_media_stream_set_volume
+    gtk_named_action_get_type gtk_named_action_new gtk_native_get_renderer gtk_native_get_surface gtk_native_get_surface_transform gtk_native_get_type gtk_orientation_get_type
+    gtk_overlay_add_overlay gtk_overlay_get_type gtk_overlay_new gtk_overlay_remove_overlay gtk_overlay_set_child gtk_picture_get_paintable gtk_picture_get_type gtk_picture_new
+    gtk_picture_set_can_shrink gtk_picture_set_content_fit gtk_picture_set_paintable gtk_popover_get_type gtk_popover_menu_bar_get_type gtk_popover_menu_bar_new_from_model
+    gtk_popover_menu_get_type gtk_popover_menu_new_from_model gtk_popover_menu_new_from_model_full gtk_popover_new gtk_popover_popdown gtk_popover_popup gtk_popover_present
+    gtk_popover_set_autohide gtk_popover_set_cascade_popdown gtk_popover_set_child gtk_popover_set_has_arrow gtk_popover_set_offset gtk_popover_set_pointing_to gtk_popover_set_position
+    gtk_root_get_focus gtk_root_get_type gtk_root_set_focus gtk_scrollable_get_type gtk_scrollable_get_vadjustment gtk_scrolled_window_get_type gtk_scrolled_window_get_vadjustment
+    gtk_scrolled_window_new gtk_scrolled_window_set_child gtk_scrolled_window_set_has_frame gtk_scrolled_window_set_policy gtk_separator_get_type gtk_settings_get_default
+    gtk_settings_get_for_display gtk_settings_get_type gtk_shortcut_action_get_type gtk_shortcut_controller_add_shortcut gtk_shortcut_controller_get_type gtk_shortcut_controller_new
+    gtk_shortcut_controller_set_mnemonics_modifiers gtk_shortcut_controller_set_scope gtk_shortcut_get_type gtk_shortcut_new gtk_shortcut_trigger_get_type gtk_shortcut_trigger_parse_string
+    gtk_shortcut_trigger_trigger gtk_snapshot_append_border gtk_snapshot_append_color gtk_snapshot_append_conic_gradient gtk_snapshot_append_fill gtk_snapshot_append_inset_shadow
+    gtk_snapshot_append_linear_gradient gtk_snapshot_append_node gtk_snapshot_append_outset_shadow gtk_snapshot_append_radial_gradient gtk_snapshot_append_repeating_linear_gradient
+    gtk_snapshot_append_scaled_texture gtk_snapshot_append_stroke gtk_snapshot_append_texture gtk_snapshot_free_to_node gtk_snapshot_get_type gtk_snapshot_new gtk_snapshot_pop
+    gtk_snapshot_push_blur gtk_snapshot_push_clip gtk_snapshot_push_color_matrix gtk_snapshot_push_fill gtk_snapshot_push_mask gtk_snapshot_push_opacity gtk_snapshot_push_rounded_clip
+    gtk_snapshot_push_shadow gtk_snapshot_restore gtk_snapshot_rotate gtk_snapshot_save gtk_snapshot_scale gtk_snapshot_transform gtk_snapshot_transform_matrix gtk_snapshot_translate
+    gtk_style_context_add_provider gtk_style_context_add_provider_for_display gtk_style_context_get_type gtk_style_context_remove_provider_for_display gtk_style_provider_get_type
+    gtk_text_buffer_apply_tag gtk_text_buffer_begin_user_action gtk_text_buffer_delete_selection gtk_text_buffer_end_user_action gtk_text_buffer_get_char_count gtk_text_buffer_get_end_iter
+    gtk_text_buffer_get_insert gtk_text_buffer_get_iter_at_line gtk_text_buffer_get_iter_at_mark gtk_text_buffer_get_iter_at_offset gtk_text_buffer_get_line_count
+    gtk_text_buffer_get_selection_bound gtk_text_buffer_get_start_iter gtk_text_buffer_get_tag_table gtk_text_buffer_get_text gtk_text_buffer_get_type gtk_text_buffer_insert
+    gtk_text_buffer_insert_interactive_at_cursor gtk_text_buffer_remove_tag gtk_text_buffer_select_range gtk_text_buffer_set_text gtk_text_compute_cursor_extents gtk_text_get_text_length
+    gtk_text_get_type gtk_text_grab_focus_without_selecting gtk_text_iter_ends_line gtk_text_iter_equal gtk_text_iter_forward_line gtk_text_iter_forward_to_line_end gtk_text_iter_get_line
+    gtk_text_iter_get_offset gtk_text_mark_get_type gtk_text_set_input_hints gtk_text_set_input_purpose gtk_text_set_invisible_char gtk_text_set_visibility gtk_text_tag_get_type
+    gtk_text_tag_table_add gtk_text_tag_table_get_type gtk_text_tag_table_remove gtk_text_view_buffer_to_window_coords gtk_text_view_get_buffer gtk_text_view_get_cursor_locations
+    gtk_text_view_get_editable gtk_text_view_get_pixels_above_lines gtk_text_view_get_pixels_below_lines gtk_text_view_get_type gtk_text_view_im_context_filter_keypress gtk_text_view_new
+    gtk_text_view_reset_im_context gtk_text_view_scroll_mark_onscreen gtk_text_view_set_accepts_tab gtk_text_view_set_cursor_visible gtk_text_view_set_editable gtk_text_view_set_input_hints
+    gtk_text_view_set_input_purpose gtk_text_view_set_justification gtk_text_view_set_pixels_above_lines gtk_text_view_set_pixels_below_lines gtk_text_view_set_pixels_inside_wrap
+    gtk_text_view_set_wrap_mode gtk_tooltip_get_type gtk_uri_launcher_get_type gtk_uri_launcher_launch gtk_uri_launcher_launch_finish gtk_uri_launcher_new gtk_video_get_type gtk_video_new
+    gtk_video_set_autoplay gtk_video_set_loop gtk_video_set_media_stream gtk_widget_activate_action_variant gtk_widget_add_controller gtk_widget_add_css_class gtk_widget_add_tick_callback
+    gtk_widget_allocate gtk_widget_compute_bounds gtk_widget_compute_point gtk_widget_compute_transform gtk_widget_create_pango_layout gtk_widget_get_ancestor gtk_widget_get_can_target
+    gtk_widget_get_child_visible gtk_widget_get_clipboard gtk_widget_get_css_classes gtk_widget_get_css_name gtk_widget_get_cursor gtk_widget_get_default_direction gtk_widget_get_direction
+    gtk_widget_get_display gtk_widget_get_first_child gtk_widget_get_focus_child gtk_widget_get_focusable gtk_widget_get_frame_clock gtk_widget_get_height gtk_widget_get_hexpand
+    gtk_widget_get_hexpand_set gtk_widget_get_last_child gtk_widget_get_mapped gtk_widget_get_margin_bottom gtk_widget_get_margin_top gtk_widget_get_native gtk_widget_get_next_sibling
+    gtk_widget_get_opacity gtk_widget_get_overflow gtk_widget_get_pango_context gtk_widget_get_parent gtk_widget_get_prev_sibling gtk_widget_get_primary_clipboard gtk_widget_get_realized
+    gtk_widget_get_root gtk_widget_get_scale_factor gtk_widget_get_style_context gtk_widget_get_type gtk_widget_get_vexpand gtk_widget_get_vexpand_set gtk_widget_get_width gtk_widget_grab_focus
+    gtk_widget_has_css_class gtk_widget_has_focus gtk_widget_insert_action_group gtk_widget_insert_after gtk_widget_insert_before gtk_widget_is_ancestor gtk_widget_is_drawable
+    gtk_widget_is_focus gtk_widget_is_sensitive gtk_widget_is_visible gtk_widget_map gtk_widget_measure gtk_widget_observe_controllers gtk_widget_paintable_get_type gtk_widget_paintable_new
+    gtk_widget_paintable_set_widget gtk_widget_pick gtk_widget_queue_allocate gtk_widget_queue_draw gtk_widget_queue_resize gtk_widget_realize gtk_widget_remove_controller
+    gtk_widget_remove_css_class gtk_widget_remove_tick_callback gtk_widget_set_can_focus gtk_widget_set_can_target gtk_widget_set_child_visible gtk_widget_set_cursor_from_name
+    gtk_widget_set_direction gtk_widget_set_focusable gtk_widget_set_halign gtk_widget_set_hexpand gtk_widget_set_margin_end gtk_widget_set_margin_start gtk_widget_set_margin_top
+    gtk_widget_set_name gtk_widget_set_opacity gtk_widget_set_overflow gtk_widget_set_parent gtk_widget_set_size_request gtk_widget_set_valign gtk_widget_set_vexpand gtk_widget_set_visible
+    gtk_widget_snapshot_child gtk_widget_unparent gtk_widget_unrealize gtk_window_close gtk_window_controls_get_empty gtk_window_controls_get_type gtk_window_controls_new
+    gtk_window_controls_set_decoration_layout gtk_window_destroy gtk_window_fullscreen gtk_window_fullscreen_on_monitor gtk_window_get_application gtk_window_get_decorated
+    gtk_window_get_default_size gtk_window_get_focus gtk_window_get_modal gtk_window_get_title gtk_window_get_titlebar gtk_window_get_toplevels gtk_window_get_transient_for gtk_window_get_type
+    gtk_window_is_active gtk_window_is_fullscreen gtk_window_is_maximized gtk_window_list_toplevels gtk_window_maximize gtk_window_minimize gtk_window_new gtk_window_present
+    gtk_window_set_application gtk_window_set_child gtk_window_set_decorated gtk_window_set_default_icon_name gtk_window_set_default_size gtk_window_set_deletable gtk_window_set_modal
+    gtk_window_set_resizable gtk_window_set_startup_id gtk_window_set_title gtk_window_set_titlebar gtk_window_set_transient_for gtk_window_unfullscreen gtk_window_unmaximize hb_font_get_scale
+    hb_ot_metrics_get_position pango_attr_font_desc_new pango_attr_font_features_new pango_attr_insert_hyphens_new pango_attr_language_new pango_attr_letter_spacing_new
+    pango_attr_line_height_new_absolute pango_attr_list_copy pango_attr_list_insert pango_attr_list_new pango_attr_list_unref pango_attr_rise_new pango_attr_shape_new pango_attribute_copy
+    pango_attribute_destroy pango_cairo_context_set_font_options pango_cairo_font_get_scaled_font pango_cairo_font_get_type pango_cairo_font_map_get_default pango_cairo_font_map_new
+    pango_cairo_layout_path pango_cairo_show_layout pango_context_changed pango_context_get_font_map pango_context_get_metrics pango_context_get_type pango_context_load_font
+    pango_context_set_base_dir pango_context_set_language pango_context_set_round_glyph_positions pango_fc_font_get_pattern pango_fc_font_get_type pango_fc_font_map_get_type
+    pango_fc_font_map_set_config pango_find_base_dir pango_font_describe_with_absolute_size pango_font_description_copy pango_font_description_equal pango_font_description_free
+    pango_font_description_from_string pango_font_description_get_family pango_font_description_get_size pango_font_description_hash pango_font_description_new
+    pango_font_description_set_absolute_size pango_font_description_set_family pango_font_description_set_style pango_font_description_set_variations pango_font_description_set_weight
+    pango_font_description_to_string pango_font_get_hb_font pango_font_get_metrics pango_font_get_type pango_font_map_create_context pango_font_map_get_type pango_font_map_load_font
+    pango_font_metrics_get_ascent pango_font_metrics_get_descent pango_font_metrics_get_strikethrough_position pango_font_metrics_get_strikethrough_thickness pango_font_metrics_unref
+    pango_ft2_font_map_new pango_ft2_font_map_set_resolution pango_glyph_item_copy pango_glyph_item_free pango_glyph_string_copy pango_glyph_string_free pango_glyph_string_get_width
+    pango_glyph_string_new pango_glyph_string_set_size pango_item_copy pango_item_free pango_language_from_string pango_language_get_type pango_layout_get_alignment pango_layout_get_baseline
+    pango_layout_get_extents pango_layout_get_font_description pango_layout_get_indent pango_layout_get_iter pango_layout_get_justify pango_layout_get_line_count pango_layout_get_line_readonly
+    pango_layout_get_log_attrs_readonly pango_layout_get_pixel_size pango_layout_get_size pango_layout_get_text pango_layout_get_type pango_layout_get_width pango_layout_iter_free
+    pango_layout_iter_get_baseline pango_layout_iter_get_line_extents pango_layout_iter_get_line_readonly pango_layout_iter_get_line_yrange pango_layout_iter_get_run_extents
+    pango_layout_iter_get_run_readonly pango_layout_iter_next_line pango_layout_iter_next_run pango_layout_line_get_extents pango_layout_line_get_length pango_layout_line_get_resolved_direction
+    pango_layout_line_get_start_index pango_layout_line_index_to_x pango_layout_line_ref pango_layout_line_unref pango_layout_new pango_layout_set_alignment pango_layout_set_attributes
+    pango_layout_set_auto_dir pango_layout_set_ellipsize pango_layout_set_font_description pango_layout_set_height pango_layout_set_indent pango_layout_set_justify pango_layout_set_text
+    pango_layout_set_width pango_layout_set_wrap pango_units_from_double pango_wrap_mode_get_type
+}
