@@ -548,10 +548,10 @@ async fn card(State(a): Ax, Extension(g): Extension<Guest>, Json(x): Json<CardIn
     b.check(&x.rev)?;
     let (c, opts) = b.cards.get(&x.tile).filter(|(c, _)| c.trashed_at.is_none()).ok_or_else(|| Fail::not_found("The card"))?;
     let (body, _) = bind::asked(&json!(c.ask), &c.viz, &opts["maps"], &b.params, &b.pure(&x.picked));
-    answer(&a, c, &body).await
+    Ok(api::json_text(answer(&a, c, &body).await?))
 }
 /// Jalankan permintaan yang sudah disusun di sini, dan jawab dengan yang boleh dilihat tamu.
-async fn answer(a: &App, c: &Card, body: &Value) -> Result<Response, Fail> {
+async fn answer(a: &App, c: &Card, body: &Value) -> Result<Bytes, Fail> {
     let extra: Extra = serde_json::from_value(body.clone()).map_err(|_| Fail::new("This filter can't be used."))?;
     let goal: Option<Goal> = serde_json::from_value(body["goal"].clone()).unwrap_or_default();
     let run = async {
@@ -565,7 +565,7 @@ async fn answer(a: &App, c: &Card, body: &Value) -> Result<Response, Fail> {
         Ok(json!(public(Answer { goal, ..out.map_err(vague)? }, &c.viz)))
     };
     let key = format!("{}{}{}", a.key(&c.ask, &extra), json!(goal), c.viz);
-    Ok(api::json_text(a.share.once(key, run).await?))
+    a.share.once(key, run).await
 }
 /// Hasil tanpa keterangan tentang asalnya, dan tanpa isi kolom yang disembunyikan di tabelnya.
 fn public(mut x: Answer, viz: &Value) -> Answer {
@@ -687,7 +687,9 @@ async fn deck_run(State(a): Ax, Extension(v): Extension<Visitor>, Json(x): Json<
         m.shift_remove("type");
     }
     let (body, _) = bind::asked(&json!(c.ask), &viz, &d["maps"][x.card.to_string()], &params, &x.picked);
-    answer(&a, &c, &body).await
+    let out = answer(&a, &c, &body).await?;
+    a.guest_saw(&v, x.card, std::str::from_utf8(&out).unwrap_or_default());
+    Ok(api::json_text(out))
 }
 async fn picture(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Response, Fail> {
     if !v.pics.contains(&id) {
@@ -935,6 +937,16 @@ mod tests {
         assert_eq!((say(&rina, "abcdefgh", 2, json!([])).await.0, say(&budi, page, 2, json!([])).await.0), (403, 403));
         assert_eq!(say(&rina, page, 3, json!([set("e3", json!({ "x": "far" }))])).await.0, 400);
 
+        // Warna yang lebih dulu dicatat berlaku untuk semua halaman, dan tamu hanya tahu warna untuk isi data yang sudah dilihatnya.
+        let dye = |key: &str, slot: usize| json!({ "card": sale, "by": "city", "key": key, "slot": slot });
+        let dyed = async |colors: Value| ask(port, "POST /api/deck", &rina, json!({ "run": d["run"], "page": page, "since": d["rev"], "n": 0, "colors": colors })).await.1["colors"].clone();
+        let when = app.store.deck(id).unwrap().updated_at;
+        app.store.dye_deck(id, serde_json::from_value(json!([dye("string:Bandung", 0), dye("string:Solo", 0), { "card": other, "by": "", "key": "x", "slot": 1 }])).unwrap()).unwrap();
+        assert_eq!(dyed(json!([dye("string:Solo", 4), dye("string:Bandung", 5), dye("string:Medan", 6)])).await, json!({ sale.to_string(): { "city": { "string:Solo": 1 } } }));
+        let had = app.store.deck(id).unwrap();
+        assert_eq!((&had.body["colors"], had.updated_at), (&json!({ sale.to_string(): { "city": { "string:Bandung": 0, "string:Solo": 1 } } }), when));
+        assert!(!read("GET /api/deck", &rina).await.1.to_string().contains("Bandung"));
+
         // Peek lain baru bisa dipasang setelah pemiliknya mengizinkan. Halamannya langsung tahu, dan asal datanya tetap tidak disebut.
         assert_eq!(d["peeks"], json!(false));
         app.share_peeks(id, true).unwrap();
@@ -1002,8 +1014,8 @@ mod tests {
         let wait = async |key: &str| ask(port, "POST /api/deck", key, json!({ "run": d["run"], "page": page, "since": rev, "crowd": 99, "wait": true })).await.0;
         let put = |on: bool| app.guest_let(all[0]["id"].as_u64().unwrap(), on).unwrap();
         wait(&rina).await;
-        let crowd = say(&rina, page, 4, json!([])).await.1["crowd"].clone();
-        let (code, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), ask(port, "POST /api/deck", &rina, json!({ "run": d["run"], "page": page, "since": rev, "crowd": crowd, "wait": true }))), async {
+        let now = say(&rina, page, 4, json!([])).await.1;
+        let (code, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), ask(port, "POST /api/deck", &rina, json!({ "run": d["run"], "page": page, "since": rev, "crowd": now["crowd"], "dyed": now["dyed"], "wait": true }))), async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             put(false);
         });

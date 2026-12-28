@@ -10,6 +10,7 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 - People on the same network can edit slides with you in their own browser. Choose **Edit together** in the menu of the slides, send them the address, and let them in. They don't need Tilik.
 - They can add charts and numbers from your saved peeks, and change the filters you set up. You can turn that off for each presentation.
 - They can add pictures from their own computer.
+- Charts on slides have the same colors for everyone, and keep them when you open the slides again.
 - Two windows with the same slides now follow each other while you type and move things. Undo takes back only your own changes.
 - Tilik saves every change to your slides right away, so there is no save button anymore. The version history keeps a version about every ten minutes while you edit.
 

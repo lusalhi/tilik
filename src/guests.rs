@@ -36,6 +36,8 @@ pub struct Visitor {
     pub state: State,
     /// Gambar yang dikirimnya.
     pub pics: HashSet<i64>,
+    /// Tanda isi data yang sudah dikirim kepadanya.
+    seen: HashSet<u64>,
     key: String,
     last: Instant,
 }
@@ -70,7 +72,7 @@ impl App {
         }
         b.last += 1;
         let id = b.last;
-        b.all.push(Visitor { id, deck, name, state: State::Asking, pics: HashSet::new(), key: key.clone(), last: Instant::now() });
+        b.all.push(Visitor { id, deck, name, state: State::Asking, pics: HashSet::new(), seen: HashSet::new(), key: key.clone(), last: Instant::now() });
         Ok(key)
     }
     /// Pemegang kunci ini, kalau kuncinya untuk presentasi itu.
@@ -172,6 +174,35 @@ impl App {
         }
         Ok(out)
     }
+    /// Warna yang dicatat untuk tiap kartunya. Tamu hanya mendapat warna untuk isi data yang memang sudah dikirim kepadanya, karena
+    /// catatannya bisa menyebut isi yang tidak lolos filternya.
+    pub fn deck_colors(&self, id: i64, who: Option<&Visitor>) -> Res<Value> {
+        let mut all = self.store.deck(id)?.body["colors"].take();
+        if let (Some(m), Some(v)) = (all.as_object_mut(), who) {
+            let seen = self.guest_seen(v);
+            m.retain(|card, bys| {
+                let (Ok(card), Some(bys)) = (card.parse(), bys.as_object_mut()) else { return false };
+                bys.retain(|_, set| set.as_object_mut().is_some_and(|s| {
+                    s.retain(|k, _| seen.contains(&trace(card, k)));
+                    !s.is_empty()
+                }));
+                !bys.is_empty()
+            });
+        }
+        Ok(if all.is_object() { all } else { json!({}) })
+    }
+    /// Catat isi data yang dikirim ke seorang tamu.
+    pub fn guest_saw(&self, who: &Visitor, card: i64, out: &str) {
+        let v: Value = serde_json::from_str(out).unwrap_or_default();
+        let new: HashSet<u64> = v["rows"].as_array().into_iter().flatten().filter_map(Value::as_array).flatten().map(|c| trace(card, &tilik_native::key_of(c))).collect();
+        if let Some(x) = book(self).all.iter_mut().find(|v| v.id == who.id) {
+            let left = SEEN.saturating_sub(x.seen.len());
+            x.seen.extend(new.into_iter().take(left));
+        }
+    }
+    pub fn guest_seen(&self, who: &Visitor) -> HashSet<u64> {
+        book(self).all.iter().find(|v| v.id == who.id).map(|v| v.seen.clone()).unwrap_or_default()
+    }
     /// Yang boleh ditambahkan tamu ini lewat suntingannya.
     pub fn deck_offer(&self, id: i64, who: &Visitor, ops: &[Op]) -> Res<Offer> {
         let mut out = Offer { pics: who.pics.clone(), ..Offer::default() };
@@ -193,8 +224,17 @@ pub fn fair(picked: &Value, ids: &HashSet<String>) -> bool {
     let one = |v: &Value| v.as_object().is_some_and(|m| m.len() == 2) && v["op"].is_string() && v["args"].as_array().is_some_and(|l| l.len() <= 1000 && l.iter().all(plain));
     picked.as_object().is_some_and(|m| m.iter().all(|(k, v)| ids.contains(k) && one(v)))
 }
-/// Bagian presentasi yang menyebut kolom di database.
-const HIDDEN: [&str; 2] = ["maps", "params"];
+/// Bagian presentasi yang menyebut kolom atau isi database.
+const HIDDEN: [&str; 3] = ["maps", "params", "colors"];
+/// Paling banyak isi data yang diingat untuk satu tamu.
+const SEEN: usize = 50_000;
+/// Tanda satu isi data di sebuah kartu, supaya isinya sendiri tidak perlu disimpan.
+pub fn trace(card: i64, key: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (card, key).hash(&mut h);
+    h.finish()
+}
 /// Kartu tanpa keterangan tentang asal datanya.
 pub fn card_view(c: &Card) -> Value {
     json!({ "id": c.id, "name": c.name, "description": c.description, "viz": c.viz, "ask": crate::share::gist(&c.ask), "trashed": c.trashed_at.is_some() })

@@ -6,8 +6,8 @@ use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, filled, get,
 use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Par, Rect, Run, Slide, T, Template, Told, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, tint, told, trim};
 use crate::facts::tell;
 use crate::frame::guest;
-use crate::live::{Line, Person, Save};
-use crate::model::{Chart, chart};
+use crate::live::{Dyes, Hues, Line, Person, Save};
+use crate::model::{Chart, Held, chart_with};
 use crate::past::Step;
 use crate::quill::{Mood, Quill, Wear};
 use crate::saves::{Meta, save_form, work};
@@ -116,6 +116,9 @@ pub struct Show {
     pub cards: Signal<Rc<HashMap<i64, Option<Rc<Card>>>>>,
     pool: Signal<Rc<Pool>>,
     made: Signal<Rc<Made>>,
+    /// Warna yang dicatat bersama presentasinya, menurut nomor kartu.
+    pub hues: Signal<Rc<Hues>>,
+    pub dyes: Signal<Rc<RefCell<Dyes>>>,
     pub books: Signal<Rc<Books>>,
     pub tick: Signal<u32>,
     /// Kapan datanya terakhir selesai dibaca, dalam milidetik.
@@ -203,7 +206,7 @@ impl Show {
         }
         let kept = sh.stay().borrow().tab.clone();
         let first = file.deck.slides.iter().find(|s| Some(&s.id) == kept.as_ref()).or(file.deck.slides.first()).map(|s| s.id.clone()).unwrap_or_default();
-        let (file, peeks, filters) = (Rc::new(file), signal(line.peeks), signal(Rc::new(line.filters.clone())));
+        let (file, hues, peeks, filters) = (Rc::new(file), Rc::new(line.hues.clone()), signal(line.peeks), signal(Rc::new(line.filters.clone())));
         let (saved, now) = (signal_with(file.clone(), SignalEquals::Never), signal_with(file.clone(), SignalEquals::Never));
         let (at, own, old) = (signal(first), signal_with(Rc::new(own), SignalEquals::Never), signal_with(None::<Rc<Old>>, SignalEquals::Never));
         let mut all: HashMap<i64, Option<Rc<Card>>> = file.deck.cards().into_iter().map(|c| (c, None)).collect();
@@ -229,6 +232,7 @@ impl Show {
             cards: signal_with(Rc::new(all), SignalEquals::Never),
             pool: signal_with(Rc::default(), SignalEquals::Never),
             made: signal_with(Rc::default(), SignalEquals::Never),
+            hues: signal(hues), dyes: signal_with(Rc::default(), SignalEquals::Never),
             books: signal_with(Rc::default(), SignalEquals::Never),
             tick: signal(0), read: signal(None), busy: signal(false), playing: signal(false), zone: signal(Zone::default()),
             home: Owner::current(),
@@ -822,12 +826,18 @@ impl Show {
             return a.error.map_or(Got::Wait, |e| Got::Fail(e.message));
         };
         let viz = viz_of(&card.viz, over);
-        let (made, name) = (self.made.get_untracked(), (key, viz.to_string()));
+        let none = Held::new();
+        let hues = self.hues.get();
+        let held = self.live().then(|| hues.get(&id.to_string()).unwrap_or(&none));
+        let (made, name) = (self.made.get_untracked(), (key, format!("{viz}{held:?}")));
         let mark = Rc::as_ptr(&res) as usize;
         if let Some((_, c)) = made.borrow().get(&name).filter(|m| m.0 == mark) {
             return Got::Chart(c.clone());
         }
-        let c = Rc::new(chart(res, &Card { viz, ..(*card).clone() }, &id.to_string()));
+        let c = Rc::new(chart_with(res, &Card { viz, ..(*card).clone() }, &id.to_string(), held));
+        if let Some(h) = held {
+            self.dye(id, &c, h);
+        }
         made.borrow_mut().insert(name, (mark, c.clone()));
         Got::Chart(c)
     }
@@ -839,10 +849,10 @@ impl Show {
         }
     }
     /// Tanda hasil yang dipakai sebuah slide. Gambarnya cukup dibuat lagi kalau tanda ini berubah.
-    pub fn marks(&self, s: &Slide) -> Vec<(i64, usize, bool)> {
+    pub fn marks(&self, s: &Slide) -> Vec<(i64, usize, bool, Option<Held>)> {
         cards_of(s).into_iter().map(|c| {
             let a = self.answer(c, &s.picked).unwrap_or_default();
-            (c, a.res.map_or(0, |r| Rc::as_ptr(&r) as usize), a.error.is_some() || self.card(c).is_none_or(|c| c.trashed))
+            (c, a.res.map_or(0, |r| Rc::as_ptr(&r) as usize), a.error.is_some() || self.card(c).is_none_or(|c| c.trashed), self.hues.with(|h| h.get(&c.to_string()).cloned()))
         }).collect()
     }
     pub fn draw(&self, s: &Slide, edit: bool, hide: Option<&str>) -> Sketch {

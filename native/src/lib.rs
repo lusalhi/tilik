@@ -132,6 +132,9 @@ pub fn open(port: u16, key: &str, dir: Option<std::path::PathBuf>) -> Result<(),
     let root = HEADS.iter().fold(platform::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f));
     frame::run(root, platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() })
 }
+/// Banyaknya warna untuk bagian-bagian sebuah grafik.
+pub use look::COLORS;
+pub use model::key_of;
 /// Isi ini masih presentasi yang bisa dibuka, dan ukurannya wajar.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fits(d: &serde_json::Map<String, serde_json::Value>) -> bool {

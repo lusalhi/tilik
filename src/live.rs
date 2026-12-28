@@ -2,6 +2,7 @@
 //! meneruskannya. Yang tersimpan di database selalu yang terbaru. Di sini hanya dicatat suntingan terakhir, untuk halaman yang tertinggal,
 //! dan siapa saja yang sedang membukanya.
 use crate::app::App;
+use crate::decks::Dye;
 use crate::guests::{self, Known, Visitor};
 use crate::ops::{self, Op};
 use crate::types::{Fail, Res};
@@ -46,6 +47,8 @@ struct Room {
     people: HashMap<String, Person>,
     /// Naik setiap kali yang tampil tentang orang-orangnya berubah.
     crowd: u64,
+    /// Naik setiap kali ada kiriman warna.
+    dyed: u64,
     /// Data yang boleh dipakai tamu.
     known: Known,
 }
@@ -101,6 +104,9 @@ pub struct Word {
     /// Tunggu sampai ada kabar baru. `crowd`: kabar terakhir tentang orang-orangnya yang sudah diketahui.
     wait: bool,
     crowd: u64,
+    /// Warna yang baru dibagikan halamannya, dan catatan warna terakhir yang sudah diketahuinya.
+    colors: Vec<Dye>,
+    dyed: u64,
 }
 
 fn word() -> Res<String> {
@@ -185,6 +191,7 @@ impl App {
         let r = hold(&desk.room);
         let mut v = json!(self.store.deck(id)?);
         (v["run"], v["rev"], v["page"]) = (json!(self.live.run), json!(r.rev), json!(who.map_or(String::new(), mark) + &word()?));
+        (v["colors"], v["dyed"]) = (self.deck_colors(id, who)?, json!(r.dyed));
         Ok(v)
     }
     /// Kerjakan suntingan dari sebuah halaman, dan jawab dengan semua yang belum diketahuinya.
@@ -220,7 +227,7 @@ impl App {
     fn deck_do(&self, id: i64, desk: &Desk, w: &mut Word, who: Option<&Visitor>) -> Res<()> {
         let mut r = hold(&desk.room);
         let r = &mut *r;
-        let was = (r.rev, r.crowd);
+        let was = (r.rev, r.crowd, r.dyed);
         // Kiriman yang diulang karena jawabannya tidak sampai tidak dikerjakan dua kali.
         let again = w.run == self.live.run && r.log.iter().any(|s| s.page == w.page && s.n == w.n);
         if !w.ops.is_empty() && !again {
@@ -258,7 +265,16 @@ impl App {
         if let Some(h) = w.here.take() {
             r.meet(&w.page, who, Some(h));
         }
-        if was != (r.rev, r.crowd) {
+        if !w.colors.is_empty() {
+            if let Some(v) = who {
+                let seen = self.guest_seen(v);
+                w.colors.retain(|d| seen.contains(&guests::trace(d.card, &d.key)));
+            }
+            self.store.dye_deck(id, std::mem::take(&mut w.colors))?;
+            // Juga kalau tidak ada yang tercatat, karena halamannya perlu tahu warna yang berlaku.
+            r.dyed += 1;
+        }
+        if was != (r.rev, r.crowd, r.dyed) {
             desk.bell.notify_waiters();
         }
         Ok(())
@@ -268,7 +284,7 @@ impl App {
         let mut r = hold(&desk.room);
         r.sweep();
         let known = w.run == self.live.run;
-        if !now && known && r.rev == w.since && r.crowd == w.crowd {
+        if !now && known && r.rev == w.since && r.crowd == w.crowd && r.dyed == w.dyed {
             return Ok(None);
         }
         let mut out = json!({ "run": self.live.run, "rev": r.rev, "crowd": r.crowd });
@@ -289,6 +305,9 @@ impl App {
                 }
                 out["deck"] = v;
             }
+        }
+        if !known || r.dyed != w.dyed {
+            (out["colors"], out["dyed"]) = (self.deck_colors(id, who)?, json!(r.dyed));
         }
         if ruled && who.is_some() {
             out["filters"] = json!(self.deck_filters(id)?);

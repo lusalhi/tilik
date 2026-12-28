@@ -7,9 +7,11 @@ use crate::ops::{Doc, Op, apply};
 use crate::past::{Step, Theirs, between};
 use crate::saves::work;
 use crate::slides::{File, Show};
+use crate::model::{Chart, Held};
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -73,6 +75,11 @@ impl Person {
     }
 }
 
+/// Warna yang dicatat bersama presentasinya, menurut nomor kartu.
+pub type Hues = BTreeMap<String, Held>;
+/// Warna yang baru dibagikan halaman ini, menurut kartu, kolom, dan isinya, dan apakah sudah dikirim.
+pub type Dyes = BTreeMap<(i64, String, String), (usize, bool)>;
+
 /// Yang diketahui halaman ini tentang isi di mesin.
 #[derive(Default)]
 pub struct Line {
@@ -97,16 +104,22 @@ pub struct Line {
     pub peeks: bool,
     /// Filter yang boleh diganti tamu.
     pub filters: Vec<Value>,
+    /// Warna yang sudah dicatat, dan nomor catatannya.
+    pub hues: Hues,
+    dyed: u64,
 }
 impl Line {
     /// Dari jawaban mesin saat presentasinya dibuka.
     pub fn read(v: &Value) -> Line {
         let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Line { run: text("run"), rev: v["rev"].as_u64().unwrap_or(0), page: text("page"), base: doc_in(v), peeks: v["peeks"] == true, filters: v["filters"].as_array().cloned().unwrap_or_default(), ..Line::default() }
+        Line { run: text("run"), rev: v["rev"].as_u64().unwrap_or(0), page: text("page"), base: doc_in(v), peeks: v["peeks"] == true, filters: v["filters"].as_array().cloned().unwrap_or_default(), hues: hues_in(v), dyed: v["dyed"].as_u64().unwrap_or(0), ..Line::default() }
     }
     pub fn page(&self) -> &str {
         &self.page
     }
+}
+fn hues_in(v: &Value) -> Hues {
+    serde_json::from_value(v["colors"].clone()).unwrap_or_default()
 }
 fn doc_in(v: &Value) -> Doc {
     let mut d = v["body"].as_object().cloned().unwrap_or_default();
@@ -226,7 +239,7 @@ impl Show {
                 let ask = {
                     let line = me.line.get_untracked();
                     let l = line.borrow();
-                    json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "wait": true })
+                    json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "dyed": l.dyed, "wait": true })
                 };
                 match post_on::<Value>(&wire, me.path(), ask).await {
                     Ok(v) => me.hear(&v, false),
@@ -275,7 +288,7 @@ impl Show {
     }
     fn wrap(l: &mut Line, ops: &[Op], keep: bool) -> Value {
         l.n += 1;
-        json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "n": l.n, "ops": ops, "keep": keep })
+        json!({ "run": l.run, "page": l.page, "since": l.rev, "crowd": l.crowd, "dyed": l.dyed, "n": l.n, "ops": ops, "keep": keep })
     }
     /// Kirim semua perubahan yang belum dikirim.
     pub fn push(&self) {
@@ -284,9 +297,9 @@ impl Show {
             return;
         }
         let ops = if self.old.with_untracked(Option::is_some) { Vec::new() } else { self.fresh() };
-        let here = self.here_now();
+        let (here, colors) = (self.here_now(), self.dyes_due());
         // Selama mengetik, kuncinya diperpanjang setiap kali ada yang dikirim.
-        if ops.is_empty() && line.borrow().told.as_ref() == Some(&here) {
+        if ops.is_empty() && colors.is_empty() && line.borrow().told.as_ref() == Some(&here) {
             return;
         }
         let named = ops.iter().any(|o| matches!(o, Op::Set { id, to, .. } if id.is_empty() && to.contains_key("name")));
@@ -297,6 +310,7 @@ impl Show {
             l.last = nsh_core::time::unix_ms();
             let mut body = Show::wrap(&mut l, &ops, keep);
             body["here"] = json!(here);
+            body["colors"] = colors.into();
             (l.sent, l.told) = (Some(ops), Some(here));
             body
         };
@@ -336,6 +350,32 @@ impl Show {
                 }
             }
         });
+    }
+    /// Catat warna yang baru dibagikan di grafik ini, supaya halaman lain memakai warna yang sama. Ini bukan suntingan, jadi tidak ikut
+    /// diurungkan.
+    pub fn dye(&self, card: i64, c: &Chart, held: &Held) {
+        let had = held.get(&c.by);
+        let dyes = self.dyes.get_untracked();
+        let mut all = dyes.borrow_mut();
+        let was = all.len();
+        for (k, slot) in c.new_colors().into_iter().filter(|(k, _)| !had.is_some_and(|h| h.contains_key(k))) {
+            all.entry((card, c.by.clone(), k)).or_insert((slot, false));
+        }
+        if all.len() > was {
+            self.soon();
+        }
+    }
+    /// Warna yang belum dikirim. Kartu yang baru dilihat di kotak pilih menunggu sampai dipasang.
+    fn dyes_due(&self) -> Vec<Value> {
+        let dyes = self.dyes.get_untracked();
+        if self.old.with_untracked(Option::is_some) || dyes.borrow().values().all(|d| d.1) {
+            return Vec::new();
+        }
+        let used = self.now.with_untracked(|f| f.deck.cards());
+        dyes.borrow_mut().iter_mut().filter(|(k, d)| !d.1 && used.contains(&k.0)).map(|((card, by, key), d)| {
+            d.1 = true;
+            json!({ "card": card, "by": by, "key": key, "slot": d.0 })
+        }).collect()
     }
     /// Perubahan yang belum dikirim. Sejak ini dianggap sudah dikirim.
     fn fresh(&self) -> Vec<Op> {
@@ -424,11 +464,18 @@ impl Show {
             let all: Vec<Person> = serde_json::from_value(v["people"].clone()).unwrap_or_default();
             all.into_iter().filter(|p| p.page != l.page).collect::<Vec<_>>()
         });
+        let hues = v["colors"].is_object().then(|| {
+            l.dyed = v["dyed"].as_u64().unwrap_or(0);
+            hues_in(v)
+        });
         let mut d = l.base.clone();
         apply(&mut d, l.sent.as_deref().unwrap_or_default());
         drop(held);
         if let Some(all) = people && self.people.with_untracked(|had| **had != all) {
             self.people.set(Rc::new(all));
+        }
+        if let Some(h) = hues && self.hues.with_untracked(|had| **had != h) {
+            self.hues.set(Rc::new(h));
         }
         if let Some(on) = v["peeks"].as_bool() {
             self.peeks.set(on);

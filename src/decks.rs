@@ -7,7 +7,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
 
 /// Tabel ini ditambahkan belakangan tanpa menaikkan versi penyimpanan, karena Tilik lama tetap bisa membuka datanya.
@@ -63,6 +63,18 @@ pub struct Picture {
     pub w: u32,
     pub h: u32,
     pub data: Vec<u8>,
+}
+
+/// Paling banyak warna yang dicatat untuk satu kolom sebuah kartu.
+const MOST_DYES: usize = 300;
+/// Warna untuk satu isi data di sebuah kartu. `by`: kolom yang menentukan warnanya.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Dye {
+    pub card: i64,
+    pub by: String,
+    pub key: String,
+    pub slot: usize,
 }
 
 /// Semua nomor yang disebut dengan nama itu di sebuah isi, misalnya "card" untuk pertanyaan dan "pic" untuk gambar.
@@ -247,6 +259,44 @@ impl Store {
         let kept = keep && history::record(&t, "deck", id, &old)?;
         t.commit()?;
         Ok(kept)
+    }
+
+    /// Catat warna yang baru dibagikan. Yang lebih dulu tercatat tidak pernah berubah. Ini bukan suntingan, jadi tidak masuk riwayat versi dan
+    /// tidak mengubah kapan presentasinya terakhir diubah.
+    pub fn dye_deck(&self, id: i64, new: Vec<Dye>) -> Res<()> {
+        let mut looks = HashMap::new();
+        for c in new.iter().map(|d| d.card).take(MOST_DYES) {
+            looks.entry(c).or_insert_with(|| self.card(c).map_or(Value::Null, |c| c.viz));
+        }
+        let mut c = self.conn();
+        let t = c.transaction()?;
+        let text: Option<String> = t.query_row("SELECT body FROM deck WHERE id = ?1", [id], |r| r.get(0)).optional()?.ok_or_else(|| Fail::not_found("The presentation"))?;
+        let mut body: Value = js(text);
+        let mut used = BTreeSet::new();
+        named(&body["slides"], "card", &mut used);
+        let mut did = false;
+        for d in new.into_iter().take(MOST_DYES).filter(|d| used.contains(&d.card) && d.slot < tilik_native::COLORS && d.by.len() <= 200 && d.key.len() <= 500) {
+            let all = &mut body["colors"][d.card.to_string()];
+            if all.as_object().is_some_and(|m| m.len() >= 8 && !m.contains_key(&d.by)) {
+                continue;
+            }
+            let set = &mut all[&d.by];
+            if set.as_object().is_some_and(|m| m.len() >= MOST_DYES || m.contains_key(&d.key)) {
+                continue;
+            }
+            // Dua halaman bisa bersamaan memilih warna yang sama untuk isi yang berbeda.
+            let look = &looks[&d.card];
+            let saved = if look["colors"]["by"].as_str().unwrap_or_default() == d.by { &look["colors"]["set"] } else { &Value::Null };
+            let taken: HashSet<u64> = [&*set, saved, &look["paint"]].into_iter().filter_map(Value::as_object).flat_map(|m| m.values().filter_map(Value::as_u64)).collect();
+            let slot = if taken.contains(&(d.slot as u64)) { (0..tilik_native::COLORS).find(|n| !taken.contains(&(*n as u64))).unwrap_or(d.slot) } else { d.slot };
+            set[&d.key] = json!(slot);
+            did = true;
+        }
+        if did {
+            t.execute("UPDATE deck SET body = ?2 WHERE id = ?1", params![id, body.to_string()])?;
+            t.commit()?;
+        }
+        Ok(())
     }
 
     /// Presentasi yang memakai sebuah pertanyaan, untuk peringatan sebelum dihapus.

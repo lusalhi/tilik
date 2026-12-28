@@ -187,7 +187,7 @@ fn slides(a: &Value, b: &Value) -> Vec<&'static str> {
         }
         s
     };
-    if both.iter().any(|(s, t)| but(s, &["notes", "picked"]) != but(t, &["notes", "picked"])) || but(a, &["slides", "template", "look", "params"]) != but(b, &["slides", "template", "look", "params"]) {
+    if both.iter().any(|(s, t)| but(s, &["notes", "picked"]) != but(t, &["notes", "picked"])) || but(a, &["slides", "template", "look", "params", "colors"]) != but(b, &["slides", "template", "look", "params", "colors"]) {
         out.push("content");
     }
     if a["params"] != b["params"] || both.iter().any(|(s, t)| s["picked"] != t["picked"]) {
