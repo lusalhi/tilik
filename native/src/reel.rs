@@ -1,6 +1,7 @@
 //! Halaman presentasi: bilah alatnya, daftar slide, catatan, dan tampilan layar penuh.
 use crate::app::{Page, Shell};
 use crate::ask::old_bar;
+use crate::clip;
 use crate::data::{Card, Fail, get, post};
 use crate::deck::{Dress, Slide, Template, W, H};
 use crate::easel::easel;
@@ -144,17 +145,26 @@ fn keys(s: Show) {
         let to = computed(move || if s.zone.get() == Zone::Canvas && s.typing.with(Option::is_none) { s.beside(by) } else { None });
         effect(move || if let Some(id) = to.get() {
             on_key_with(key, KeyOptions { over_focused: OverFocused::Always, ..hold() }, move |_| if free() {
-                s.pick(vec![id.clone()]);
+                s.pick(s.whole(std::slice::from_ref(&id)));
             });
         });
     }
     on("mod+d", calm(), |s| s.twin());
-    on("mod+c", calm(), |s| s.copy());
+    on("mod+c", calm(), clip::copy);
     on("mod+x", calm(), |s| {
-        s.copy();
+        clip::copy(s);
         s.remove();
     });
-    on("mod+v", calm(), |s| s.paste());
+    if cfg!(target_arch = "wasm32") {
+        // Di browser tombolnya dibiarkan, supaya halamannya menerima isi papan klip tanpa menanyakan izin.
+        on_host_event("paste", move |v| if free() {
+            clip::handed(s, v);
+        });
+    } else {
+        on("mod+v", calm(), clip::paste);
+    }
+    on("mod+g", calm(), |s| s.group());
+    on("mod+shift+g", calm(), |s| s.ungroup());
     on("mod+a", calm(), |s| {
         let ids = s.here.with_untracked(|h| h.els.iter().map(|e| e.id.clone()).collect());
         s.pick(ids);

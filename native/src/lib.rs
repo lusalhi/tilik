@@ -6,6 +6,7 @@ mod begin;
 mod bind;
 mod board;
 mod cells;
+mod clip;
 mod connect;
 mod copies;
 mod data;

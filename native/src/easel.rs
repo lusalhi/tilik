@@ -1,4 +1,5 @@
 //! Kanvas slide: menggambar, memilih, menggeser, mengubah ukuran, dan mengetik langsung di tempatnya.
+use crate::clip;
 use crate::data::dropped;
 use crate::deck::{El, GRIPS, Grip, H, Rect, Run, T, W, slide_to, stretch, told};
 use crate::hue::solid;
@@ -44,7 +45,7 @@ pub fn zooms(s: Show) -> View {
 #[derive(Clone)]
 enum Hold {
     /// Menggeser yang dipilih: kotak semula, letak semula tiap elemen, dan elemen lain untuk disejajarkan.
-    Move { tag: String, frame: Rect, from: Vec<(String, f64, f64)>, others: Vec<Rect>, moved: bool, again: bool },
+    Move { tag: String, frame: Rect, from: Vec<(String, f64, f64)>, others: Vec<Rect>, moved: bool, on: bool, again: bool },
     Size { tag: String, id: String, grip: Grip, was: Rect, others: Vec<Rect>, keep: bool },
     /// Menandai banyak elemen sekaligus dengan menarik kotak di tempat kosong.
     Net { x: f64, y: f64 },
@@ -139,16 +140,25 @@ pub fn easel(s: Show) -> View {
             };
             let was = s.sel.get_untracked();
             let on = was.contains(&el.id);
+            let mut all = s.whole(std::slice::from_ref(&el.id));
+            if !was.is_empty() && was.len() < all.len() && was.iter().all(|i| all.contains(i)) {
+                // Yang dipilih sudah satu anggota kelompok ini, jadi yang lain juga dipilih satu per satu.
+                all = vec![el.id.clone()];
+            }
             if e.modifiers.shift {
-                s.pick(if on { was.iter().filter(|i| **i != el.id).cloned().collect() } else { was.iter().cloned().chain([el.id.clone()]).collect() });
+                let mut left: Vec<String> = was.iter().filter(|i| !all.contains(i)).cloned().collect();
+                if !on {
+                    left.extend(all);
+                }
+                s.pick(left);
             } else if !on {
-                s.pick(vec![el.id.clone()]);
+                s.pick(all);
             }
             let ids = s.sel.get_untracked();
             let Some(frame) = untracked(|| s.frame()) else { return };
             let from = ids.iter().filter_map(|id| s.find(id).map(|(_, e)| (id.clone(), e.x, e.y))).collect();
             // Klik kedua di tulisan yang sudah dipilih berarti ingin mengetik.
-            *h1.borrow_mut() = Some(Hold::Move { tag: stroke(), frame, from, others: others(s, &ids), moved: false, again: on && was.len() == 1 && !e.modifiers.shift });
+            *h1.borrow_mut() = Some(Hold::Move { tag: stroke(), frame, from, others: others(s, &ids), moved: false, on, again: on && was.len() == 1 && !e.modifiers.shift });
         })
         .on_responder_move(move |e: &ResponderEvent| {
             let k = k.get_untracked();
@@ -190,10 +200,10 @@ pub fn easel(s: Show) -> View {
                         // Yang tampil di semua slide tidak ikut, supaya menghapus atau menggesernya tidak mengubah slide lain. Itu dipilih dengan klik.
                         let hit = |e: &&El| e.x < r.0 + r.2 && e.x + e.w > r.0 && e.y < r.1 + r.3 && e.y + e.h > r.1;
                         let ids = s.here.with_untracked(|h| h.els.iter().filter(hit).map(|e| e.id.clone()).collect::<Vec<_>>());
-                        s.pick(ids);
+                        s.pick(s.whole(&ids));
                     }
                 }
-                Some(Hold::Move { moved: false, again, from, .. }) if !e.modifiers.shift => {
+                Some(Hold::Move { moved: false, on, again, from, .. }) if !e.modifiers.shift => {
                     let (x, y) = to(e.location.x.0 as f64, e.location.y.0 as f64);
                     let Some((_, el)) = s.hit(x, y).filter(|h| from.iter().any(|f| f.0 == h.1.id)) else { return };
                     let twice = last.replace(Some((el.id.clone(), e.timestamp))).is_some_and(|l| l.0 == el.id && e.timestamp - l.1 < 450.0);
@@ -207,8 +217,10 @@ pub fn easel(s: Show) -> View {
                     if el.t == T::Text && (again || twice || el.ph) {
                         return write(s, &el, x - el.x, y - el.y, page);
                     }
-                    if from.len() > 1 {
-                        s.pick(vec![el.id]);
+                    if on && from.len() > 1 {
+                        // Klik di antara banyak yang dipilih menyisakan kelompoknya, lalu klik berikutnya elemennya saja.
+                        let all = s.whole(std::slice::from_ref(&el.id));
+                        s.pick(if all.len() == from.len() { vec![el.id] } else { all });
                     }
                 }
                 _ => {}
@@ -223,7 +235,7 @@ pub fn easel(s: Show) -> View {
             let (x, y) = to(e.position.x.0 as f64, e.position.y.0 as f64);
             s.finish();
             match s.hit(x, y) {
-                Some((_, el)) if !s.sel.with_untracked(|l| l.contains(&el.id)) => s.pick(vec![el.id]),
+                Some((_, el)) if !s.sel.with_untracked(|l| l.contains(&el.id)) => s.pick(s.whole(&[el.id])),
                 Some(_) => {}
                 None => s.pick(Vec::new()),
             }
@@ -318,9 +330,7 @@ fn menu(s: Show) -> Vec<Row> {
     let mut out = Vec::new();
     let one = s.sel.with_untracked(|l| if let [id] = &l[..] { s.find(id) } else { None });
     if s.sel.with_untracked(|l| l.is_empty()) {
-        if Show::can_paste() {
-            out.push(item("clipboard", "Paste", move || s.paste()));
-        }
+        out.push(item("clipboard", "Paste", move || clip::paste(s)));
         out.push(item("text", "Add text", move || picks::add_text(s)));
         if !s.tpl {
             out.push(item("copy", "Duplicate slide", move || s.copy_slide(&s.at.get_untracked())));
@@ -331,18 +341,26 @@ fn menu(s: Show) -> Vec<Row> {
         out.extend([item("pencil", "Edit text", move || s.start(&e.id)), Row::Line]);
     }
     out.extend([
-        item("copy", "Copy", move || s.copy()),
+        item("copy", "Copy", move || clip::copy(s)),
         item("scissors", "Cut", move || {
-            s.copy();
+            clip::copy(s);
             s.remove();
         }),
-    ]);
-    if Show::can_paste() {
-        out.push(item("clipboard", "Paste", move || s.paste()));
-    }
-    out.extend([
+        item("clipboard", "Paste", move || clip::paste(s)),
         item("copyPlus", "Duplicate", move || s.twin()),
         Row::Line,
+    ]);
+    let (tie, tied) = untracked(|| s.ties());
+    if tie {
+        out.push(item("group", "Group", move || s.group()));
+    }
+    if tied {
+        out.push(item("ungroup", "Ungroup", move || s.ungroup()));
+    }
+    if tie || tied {
+        out.push(Row::Line);
+    }
+    out.extend([
         item("front", "Bring to front", move || s.stack(true)),
         item("arrowUp", "Bring forward", move || s.shift(true)),
         item("arrowDown", "Send backward", move || s.shift(false)),

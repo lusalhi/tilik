@@ -3,7 +3,7 @@ use crate::app::Page;
 use crate::bind::wanted;
 use crate::board::{lay as put_filter, told};
 use crate::data::Card;
-use crate::deck::{El, From, H, Run, T, W, nine};
+use crate::deck::{El, From, H, Run, T, W, align, blend, nine, spread, units};
 use crate::display::SHAPES;
 use crate::edit::{shared_columns, slug};
 use crate::graph::native;
@@ -44,19 +44,21 @@ pub fn flag(name: &'static str, on: impl Fn() -> bool + Clone + 'static, set: im
 /// Isian angka. Panah atas dan bawah mengubahnya sedikit demi sedikit.
 pub fn num(name: &'static str, now: impl Fn() -> f64 + 'static, (low, high): (f64, f64), set: impl Fn(f64) + 'static) -> View {
     let now = computed(now);
-    let text = signal(now.get_untracked().to_string());
+    // Bukan angka: yang dipilih berbeda-beda, jadi kotaknya kosong.
+    let shown = move || now.with_untracked(|v| if v.is_nan() { String::new() } else { v.to_string() });
+    let text = signal(shown());
     let read = move || text.with_untracked(|t| t.trim().replace(',', ".").parse::<f64>().ok()).map(|v| v.clamp(low, high));
     // Yang sedang diketik tidak ditimpa selama artinya masih sama.
     effect(move || {
         let v = now.get();
         if read() != Some(v) {
-            text.set(v.to_string());
+            text.set(shown());
         }
     });
     let set = Rc::new(set);
     let (type_, step) = (set.clone(), set);
     let me = element_ref();
-    me.on_focus_out(move || text.set(now.get_untracked().to_string()));
+    me.on_focus_out(move || text.set(shown()));
     row().element_ref(&me).flex_1().min_w(p(0.0)).h(p(34.0)).px(p(10.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS))
         .child(bound(text, "", false).label(name).on_change(move |t: &str| {
             text.set(t.into());
@@ -69,7 +71,9 @@ pub fn num(name: &'static str, now: impl Fn() -> f64 + 'static, (low, high): (f6
                 "ArrowDown" => -1.0,
                 _ => return,
             } * if e.modifiers.shift { 10.0 } else { 1.0 };
-            step((now.get_untracked() + by).clamp(low, high));
+            if !now.get_untracked().is_nan() {
+                step((now.get_untracked() + by).clamp(low, high));
+            }
         }))
 }
 /// Penggeser untuk satu angka.
@@ -150,9 +154,11 @@ pub fn wells(s: Show, now: impl Fn() -> String + Clone + 'static, end: usize, se
     let edit = more.clone();
     row().flex_wrap().gap(p(8.0)).py(p(3.0)).child(dynamic(move || {
         let (theme, now) = (s.dress.get().theme.clone(), mine());
+        // Kosong: warna yang dipilih berbeda-beda, jadi tidak ada yang ditandai.
+        let mixed = now.is_empty();
         // Warna tulisan yang menyesuaikan sendiri ditandai di warna yang sama rupanya.
-        let now = if NAMED.iter().any(|(k, _)| *k == now) || read(&now).is_some() { now } else { NAMED.iter().find(|(k, _)| theme.paint(k) == theme.paint(&now)).map_or(now, |x| x.0.to_string()) };
-        let other = !NAMED.iter().any(|(k, _)| *k == now);
+        let now = if mixed || NAMED.iter().any(|(k, _)| *k == now) || read(&now).is_some() { now } else { NAMED.iter().find(|(k, _)| theme.paint(k) == theme.paint(&now)).map_or(now, |x| x.0.to_string()) };
+        let other = !mixed && !NAMED.iter().any(|(k, _)| *k == now);
         let mut out: Vec<View> = NAMED.iter().map(|(k, name)| {
             let pick = pick.clone();
             swatch(*name, (30.0, 30.0), theme.paint(k), now == *k, move || pick("", k))
@@ -172,9 +178,11 @@ pub fn pane(s: Show) -> View {
         match &ids[..] {
             [] => Vec::new(),
             [one] => s.find_now(one).map(|(from, e)| (one.clone(), name_of(&e), from, e.blank())).into_iter().collect(),
-            many => many.iter().map(|id| (id.clone(), "", From::Slide, false)).collect(),
+            many => many.iter().filter_map(|id| s.find_now(id).map(|(from, e)| (id.clone(), name_of(&e), from, false))).collect(),
         }
     });
+    // Dihitung di luar panelnya, supaya panelnya tidak disusun ulang selama ukurannya diketik.
+    let tied = computed(move || s.ties() == (false, true));
     let act = move |name: &'static str, sign: &'static str, go: fn(Show)| tool(name, 32.0, icon(sign, 15.0)).on_press(move || go(s));
     view().w(move || p(if crate::app::slim() { 256.0 } else { 296.0 })).flex_none().border_l(p(1.0)).border_l_color(LINE).child(scroll().flex_1().child(dynamic(move || {
         let all = what.get();
@@ -182,6 +190,7 @@ pub fn pane(s: Show) -> View {
             [] if s.tpl => "Look".to_string(),
             [] => "Slide".into(),
             [(_, name, ..)] => name.to_string(),
+            many if tied.get() => format!("Group of {}", many.len()),
             many => format!("{} items", many.len()),
         };
         let head = row().h(p(52.0)).pl(p(16.0)).pr(p(10.0)).child(say(title, 700, 15.0, 22.0).flex_1().truncate())
@@ -190,7 +199,7 @@ pub fn pane(s: Show) -> View {
             [] if s.tpl => crate::maker::look(s),
             [] => slide(s),
             [(id, _, from, _)] => one(s, id.clone(), *from),
-            _ => vec![sec("").child(about("Drag any of them to move them together."))],
+            _ => many(s),
         });
         view().child(head).children(body)
     })))
@@ -261,11 +270,7 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
             .when(e.t == T::Chart && !e.table(), |v| v.child(about("Template colors change along when you pick another template. Your own colors stay."))));
     }
     if matches!(e.t, T::Pic | T::Box | T::Art) {
-        let (a, b, c) = (set.clone(), set.clone(), set.clone());
-        out.push(sec("")
-            .when(e.t == T::Pic || e.t == T::Box && e.form.is_empty(), |v| v.child(slide_bar("Corners", move || el.with(|e| e.r), (0.0, 120.0), move |tag, v| a(tag, &|e| e.r = v))))
-            .child(slide_bar("Opacity", move || el.with(|e| e.o.map_or(100.0, f64::from)), (10.0, 100.0), move |tag, v| b(tag, &|e| e.o = (v < 100.0).then_some(v as u8))))
-            .when(e.t != T::Art && e.form != "line", |v| v.child(flag("Shadow", move || el.with(|e| e.shadow), move |on| c("", &|e| e.shadow = on)))));
+        out.push(surface(el, set.clone(), rounds(&e), casts(&e)));
     }
     if e.t == T::Pic && !s.tpl {
         let me = element_ref();
@@ -314,6 +319,82 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
     out
 }
 
+/// Bisa dilengkungkan sudutnya.
+fn rounds(e: &El) -> bool {
+    e.t == T::Pic || e.t == T::Box && e.form.is_empty()
+}
+/// Bisa diberi bayangan.
+fn casts(e: &El) -> bool {
+    e.t == T::Pic || e.t == T::Box && e.form != "line"
+}
+fn surface(el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 'static, round: bool, shade: bool) -> View {
+    let (a, b, c) = (set.clone(), set.clone(), set);
+    sec("")
+        .when(round, |v| v.child(slide_bar("Corners", move || el.with(|e| e.r), (0.0, 120.0), move |tag, v| a(tag, &|e| if rounds(e) {
+            e.r = v;
+        }))))
+        .child(slide_bar("Opacity", move || el.with(|e| e.o.map_or(100.0, f64::from)), (10.0, 100.0), move |tag, v| b(tag, &|e| e.o = (v < 100.0).then_some(v as u8))))
+        .when(shade, |v| v.child(flag("Shadow", move || el.with(|e| e.shadow), move |on| c("", &|e| if casts(e) {
+            e.shadow = on;
+        }))))
+}
+
+/// Pilihan untuk banyak elemen sekaligus.
+fn many(s: Show) -> Vec<View> {
+    let mut out = vec![arrange(s)];
+    let all = s.chosen();
+    // Elemen yang jenisnya cocok, dan satu elemen yang mewakilinya.
+    let part = |fits: fn(&El) -> bool| {
+        let ids: Rc<Vec<String>> = Rc::new(all.iter().filter(|e| fits(e)).map(|e| e.id.clone()).collect());
+        let seen = ids.clone();
+        let el = computed(move || blend(&seen.iter().filter_map(|id| s.find_now(id).map(|x| x.1)).collect::<Vec<_>>()));
+        let any = !ids.is_empty();
+        (any, el, move |tag: &str, f: &dyn Fn(&mut El)| s.change(&if tag.is_empty() { String::new() } else { format!("{tag} {}", ids.join(" ")) }, &ids, f))
+    };
+    let (words, el, set) = part(|e| e.t == T::Text);
+    if words {
+        out.push(letters(s, el, set.clone()));
+        out.push(sec("Text color").child(wells(s, move || el.with(|e| e.c.clone()), 0, move |tag, c| set(&if tag.is_empty() { String::new() } else { format!("color {tag}") }, &|e| e.c = c.clone()))));
+    }
+    let (fills, el, set) = part(|e| matches!(e.t, T::Box | T::Chart));
+    if fills {
+        let name = if all.iter().any(|e| e.t == T::Chart) { "Shape and chart color" } else { "Shape color" };
+        out.push(sec(name).child(wells(s, move || el.with(|e| e.c.clone()), 0, move |tag, c| set(&if tag.is_empty() { String::new() } else { format!("fill {tag}") }, &|e| e.c = c.clone()))));
+    }
+    let (solids, el, set) = part(|e| matches!(e.t, T::Pic | T::Box | T::Art));
+    if solids {
+        out.push(surface(el, set, all.iter().any(rounds), all.iter().any(casts)));
+    }
+    out
+}
+/// Ratakan, samakan jaraknya, dan kelompokkan.
+fn arrange(s: Show) -> View {
+    let line = |name: &'static str, sign: &'static str, tall: bool, at: i8| tool(name, 32.0, icon(sign, 16.0)).on_press(move || s.arrange(|l| align(l, tall, at)));
+    let apart = |name: &'static str, sign: &'static str, tall: bool| view().child(dynamic(move || {
+        // Jaraknya baru ada artinya mulai dari tiga.
+        s.now.with(|_| ());
+        let on = untracked(|| units(&s.chosen()).len() > 2);
+        tool(name, 32.0, icon(sign, 16.0)).opacity(if on { 1.0f32 } else { 0.35 }).on_press(move || s.arrange(|l| spread(l, tall)))
+    }));
+    let ties = computed(move || s.ties());
+    sec("Arrange")
+        .child(row().flex_wrap().gap(p(1.0)).ml(p(-7.0))
+            .child(line("Align left edges", "edgeLeft", true, -1)).child(line("Align centers", "edgeMid", true, 0)).child(line("Align right edges", "edgeRight", true, 1))
+            .child(line("Align top edges", "edgeTop", false, -1)).child(line("Align middles", "edgeMiddle", false, 0)).child(line("Align bottom edges", "edgeBottom", false, 1))
+            .child(apart("Space evenly across", "gapAcross", true)).child(apart("Space evenly down", "gapDown", false)))
+        .child(dynamic(move || {
+            let (tie, tied) = ties.get();
+            let mut out = Vec::new();
+            if tie {
+                out.push(button(Kind::Soft, "group", "Group").flex_1().justify_center().on_press(move || s.group()));
+            }
+            if tied {
+                out.push(button(Kind::Soft, "ungroup", "Ungroup").flex_1().justify_center().on_press(move || s.ungroup()));
+            }
+            (!out.is_empty()).then(|| row().gap(p(8.0)).children(out))
+        }))
+}
+
 /// Tampil di slide ini saja, atau di semua slide.
 fn shown(s: Show, id: String, from: From, el: Memo<El>) -> View {
     let all = from == From::Every;
@@ -327,7 +408,7 @@ fn shown(s: Show, id: String, from: From, el: Memo<El>) -> View {
                 if let Some(i) = l.els.iter().position(|e| e.id == id) {
                     let e = l.els.remove(i);
                     // Yang dipasang dari slide pembuka jelas ingin kelihatan di sana juga.
-                    d.every.push(El { cover: opens, kit: false, ..e });
+                    d.every.push(El { cover: opens, kit: false, g: String::new(), ..e });
                 }
             } else if let Some(i) = d.every.iter().position(|e| e.id == id) {
                 let e = d.every.remove(i);
@@ -362,22 +443,28 @@ fn corner(el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 'static) 
 fn text(s: Show, id: String, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 'static) -> Vec<View> {
     let me = element_ref();
     let at = me;
-    let (a, b, c, d) = (set.clone(), set.clone(), set.clone(), set);
-    let head = s.dress.with_untracked(|d| d.theme.called().to_string());
-    let fonts = select(s.sh, "Font", move || el.with(|e| e.f), vec![(true, format!("Headings ({head})")), (false, format!("Text ({SANS})"))], move |f| a("", &|e| e.f = f));
     let mut out = Vec::new();
     if !s.tpl {
         out.push(sec("").child(button(Kind::Soft, "number", "Insert a number").element_ref(&me).justify_center().on_press(move || picks::insert(s, id.clone(), &at))));
     }
-    out.push(sec("Font").child(fonts)
+    out.push(letters(s, el, set));
+    out
+}
+/// Pilihan hurufnya.
+fn letters(s: Show, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 'static) -> View {
+    let (a, b, c, d) = (set.clone(), set.clone(), set.clone(), set);
+    let head = s.dress.with_untracked(|d| d.theme.called().to_string());
+    let fonts = select(s.sh, "Font", move || el.with(|e| e.f), vec![(true, format!("Headings ({head})")), (false, format!("Text ({SANS})"))], move |f| a("", &|e| e.f = f));
+    sec("Font").child(fonts)
         .child(row().gap(p(10.0))
             .child(row().flex_1().gap(p(8.0)).child(label("Size")).child(num("Size", move || el.with(|e| e.s), (6.0, 400.0), move |v| b("size", &|e| e.s = v))))
             .child(seg_icons("Align", move || el.with(|e| e.a.clone()), &[("", "Align left", "alignLeft"), ("mid", "Align center", "alignMid"), ("end", "Align right", "alignRight")], move |v| c("", &|e| e.a = v.into()))))
         .child(when(move || el.with(|e| !e.f), move || {
             let d = d.clone();
-            flag("Bold", move || el.with(|e| e.b >= 600), move |on| d("", &|e| e.b = if on { 700 } else { 0 }))
-        })));
-    out
+            flag("Bold", move || el.with(|e| e.b >= 600), move |on| d("", &|e| if !e.f {
+                e.b = if on { 700 } else { 0 };
+            }))
+        }))
 }
 /// Pilihan yang hanya bergambar.
 fn seg_icons(name: &'static str, now: impl Fn() -> String + Clone + 'static, all: &'static [(&'static str, &'static str, &'static str)], on: impl Fn(&'static str) + Clone + 'static) -> View {

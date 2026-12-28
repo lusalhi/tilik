@@ -126,6 +126,10 @@ pub async fn send_file<T: DeserializeOwned + Send + 'static>(path: String, file:
 pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
     e.uris.first().and_then(|u| local(u))
 }
+/// Berkas yang disalin di pengelola berkas.
+pub async fn copied() -> Vec<Handed> {
+    nsh_core::element::clipboard_files().await.iter().filter_map(|u| local(u)).collect()
+}
 /// Alamat `file:` menjadi letak berkas di komputer ini.
 fn local(uri: &str) -> Option<Handed> {
     let rest = uri.strip_prefix("file://")?;

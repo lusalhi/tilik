@@ -71,6 +71,8 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 - **Send as PowerPoint or PDF.** In PowerPoint, text, shapes and tables stay editable, and most charts stay charts. Charts that PowerPoint doesn't have, such as flow, heatmap and map, are sent as shapes. Before it writes a file, Tilik reads your data again, so the numbers are the latest.
 - **Templates.** Six are included. Make your own with your colors, heading font and logo, and choose which kinds of slide it has, such as a cover, a chart, or four numbers. Slides follow their template when you change it.
 - **From PowerPoint.** Make a template from a PPTX or POTX file. Tilik takes over its colors, heading font, backgrounds, shapes, logo and slide layouts. It tells you when something could not be taken over.
+- **Work on several items at once.** Select them with `Shift` or by dragging a box around them. Then line them up, space them evenly, group them, or change their font, color and shadow together. Click an item in a selected group to change only that one. In PowerPoint the items of a group are separate.
+- **Paste from other apps.** Paste a picture, a screenshot or text straight onto a slide. If an empty spot for it is selected, it goes there.
 - **Present full screen,** with your notes kept out of view.
 
 | Keys | What they do |
@@ -79,6 +81,7 @@ Start from a dashboard, and every card becomes a chart, a table or a number on a
 | `Ctrl` `M` | New slide of the same kind. After a cover, a slide with a chart |
 | `Delete` | Delete what you selected, or the slide you just clicked in the list |
 | `Tab`, `Shift` `Tab` | Select the next or previous item, after you click the slide |
+| `Ctrl` `G`, `Ctrl` `Shift` `G` | Group the selected items, or ungroup them |
 | `Ctrl` `]`, `Ctrl` `[` | Bring the selection one step forward, or send it one step backward |
 | `Ctrl` `Shift` `]`, `Ctrl` `Shift` `[` | Bring it to the front, or send it to the back |
 

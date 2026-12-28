@@ -103,6 +103,10 @@ pub type Handed = PickedFile;
 pub fn dropped(e: &FileDropEvent) -> Option<Handed> {
     e.files.first().cloned()
 }
+/// Browser tidak memberikannya di sini. Yang ditempel datang lewat halamannya, lihat clip.rs.
+pub async fn copied() -> Vec<Handed> {
+    Vec::new()
+}
 pub async fn choose_file() -> Result<Option<Handed>, String> {
     Ok(pick_files(FilePickRequest::new(false, 1).max_size(MOST as u64).filter(FileFilter::new("Tables", crate::upload::TYPES))).await.into_iter().next())
 }

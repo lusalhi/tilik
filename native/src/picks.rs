@@ -137,7 +137,7 @@ fn flat(x: &Item) -> bool {
 
 // Menambah isi
 
-fn fresh(s: Show, e: El) -> El {
+pub fn fresh(s: Show, e: El) -> El {
     // Di pembuat template, yang ditambahkan sendiri terkunci di tempatnya.
     El { fix: s.tpl, ..e }
 }
@@ -347,6 +347,14 @@ pub fn fill_by(s: Show, e: &El, me: &ElementRef) {
     let e = e.clone();
     s.sh.panel_by(me, if e.num { 356.0 } else { 264.0 }, move || filler(s, &e));
 }
+/// Isi tempat kosong untuk gambar di slide ini.
+pub fn hang(s: Show, at: &str, id: &str, x: &Picture) {
+    s.edit("", |d| for o in d.slides.iter_mut().flat_map(|l| &mut l.els).filter(|o| o.id == id) {
+        (o.t, o.want) = (T::Pic, String::new());
+        wear(o, x);
+    });
+    s.pick_on(at, vec![id.into()]);
+}
 fn filler(s: Show, e: &El) -> View {
     let (sh, e) = (s.sh, e.clone());
     if e.num {
@@ -367,13 +375,7 @@ fn filler(s: Show, e: &El) -> View {
     }
     if e.want == "picture" {
         let at = s.at.get_untracked();
-        return album(s, Rc::new(move |x| {
-            s.edit("", |d| for o in d.slides.iter_mut().flat_map(|l| &mut l.els).filter(|o| o.id == e.id) {
-                (o.t, o.want) = (T::Pic, String::new());
-                wear(o, &x);
-            });
-            s.pick_on(&at, vec![e.id.clone()]);
-        }));
+        return album(s, Rc::new(move |x| hang(s, &at, &e.id, &x)));
     }
     let want = e.want.clone();
     asked(s, &want, Rc::new(move |id| {
@@ -441,13 +443,23 @@ impl Picture {
 pub fn wear(e: &mut El, x: &Picture) {
     (e.pic, e.pw, e.tall, e.alt) = (Some(x.id), x.w, x.h, x.name.clone());
 }
+/// Letak ini, atau sedikit di sampingnya kalau sudah ada elemen yang persis di sana.
+pub fn beside(s: Show, on: &str, (mut x, mut y): (f64, f64)) -> (f64, f64) {
+    s.now.with_untracked(|f| if let Some(l) = f.deck.slides.iter().find(|l| l.id == on) {
+        while x < W - 40.0 && y < H - 40.0 && l.els.iter().any(|e| (e.x, e.y) == (x, y)) {
+            (x, y) = (x + 16.0, y + 16.0);
+        }
+    });
+    (x, y)
+}
 /// on: slide tempat gambarnya ditaruh, karena yang terbuka bisa berganti selama gambarnya dikirim.
-fn put_picture(s: Show, on: &str, x: &Picture, at: Option<(f64, f64)>) {
+pub fn put_picture(s: Show, on: &str, x: &Picture, at: Option<(f64, f64)>) {
     let (mut left, mut top, w, h) = fitted(x.w, x.h);
     if let Some((x, y)) = at.filter(|(x, y)| (0.0..=W).contains(x) && (0.0..=H).contains(y)) {
         // Tengahnya di titik itu, tapi tidak keluar dari slidenya.
         (left, top) = ((x - w / 2.0).clamp(0.0, W - w).round(), (y - h / 2.0).clamp(0.0, H - h).round());
     }
+    (left, top) = beside(s, on, (left, top));
     let mut e = fresh(s, El { t: T::Pic, x: left, y: top, w, h, ..El::default() });
     wear(&mut e, x);
     s.add_to(on, vec![e]);

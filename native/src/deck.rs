@@ -132,6 +132,9 @@ pub struct El {
     /// Bagian jenis slide yang sudah diubah pengguna, jadi tidak ikut dilepas.
     #[serde(skip_serializing_if = "plain")]
     pub mine: bool,
+    /// Nama kelompoknya. Yang sekelompok dipilih dan digeser bersama.
+    #[serde(skip_serializing_if = "plain")]
+    pub g: String,
     /// Di template: ikut tampil di slide, tapi terkunci.
     #[serde(skip_serializing_if = "plain")]
     pub fix: bool,
@@ -354,8 +357,18 @@ impl Deck {
     }
     /// Slide baru dari satu jenis, dengan tempat kosong yang tinggal diisi.
     pub fn slide(&mut self, k: &Kind) -> Slide {
-        let els = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), mine: false, ..e.clone() }).collect();
+        let mut els: Vec<El> = k.els.iter().filter(|e| !e.fix).map(|e| El { id: self.next(), kit: !e.blank(), mine: false, ..e.clone() }).collect();
+        self.regroup(&mut els);
         Slide { id: self.next(), kind: k.id.clone(), back: k.back.clone(), els, ..Slide::default() }
+    }
+    /// Beri nama baru untuk tiap kelompok di antara elemen yang akan ditambahkan, supaya tidak bercampur dengan yang sudah ada. Yang tinggal sendirian dilepas.
+    pub fn regroup(&mut self, els: &mut [El]) {
+        let was: Vec<String> = els.iter().map(|e| e.g.clone()).collect();
+        let mut names: BTreeMap<&str, String> = BTreeMap::new();
+        for (e, g) in els.iter_mut().zip(&was).filter(|x| !x.1.is_empty()) {
+            let alone = was.iter().filter(|o| *o == g).count() < 2;
+            e.g = names.entry(g).or_insert_with(|| if alone { String::new() } else { self.next() }).clone();
+        }
     }
     /// Salinan dengan pengenal baru.
     pub fn copy(&mut self, s: &Slide) -> Slide {
@@ -499,6 +512,89 @@ pub fn nudge_order(l: &mut Vec<El>, ids: &[String], up: bool, every: bool) {
     }
     if !up {
         l.reverse();
+    }
+}
+
+/// Pengenal elemen ini beserta semua yang sekelompok dengannya.
+pub fn mates(l: &[El], id: &str) -> Vec<String> {
+    match l.iter().find(|e| e.id == id) {
+        Some(e) if !e.g.is_empty() => l.iter().filter(|o| o.g == e.g).map(|o| o.id.clone()).collect(),
+        _ => vec![id.into()],
+    }
+}
+/// Jadikan elemen-elemen ini satu kelompok. Semuanya naik ke lapisan yang paling atas di antaranya, supaya tidak ada yang terselip.
+pub fn bundle(l: &mut Vec<El>, ids: &[String], name: &str) {
+    let Some(top) = l.iter().rposition(|e| ids.contains(&e.id)) else { return };
+    let above = l.split_off(top + 1);
+    let (mine, rest): (Vec<El>, Vec<El>) = l.drain(..).partition(|e| ids.contains(&e.id));
+    l.extend(rest.into_iter().chain(mine.into_iter().map(|e| El { g: name.into(), ..e })).chain(above));
+}
+
+/// Kotak yang mengelilingi semuanya.
+pub fn around<'a>(all: impl IntoIterator<Item = &'a El>) -> Option<Rect> {
+    let r = all.into_iter().map(|e| (e.x, e.y, e.x + e.w, e.y + e.h)).reduce(|r, e| (r.0.min(e.0), r.1.min(e.1), r.2.max(e.2), r.3.max(e.3)))?;
+    Some((r.0, r.1, r.2 - r.0, r.3 - r.1))
+}
+/// Yang dirapikan bersama: tiap kelompok bergerak utuh, kecuali kalau yang dipilih memang hanya satu kelompok.
+pub fn units(all: &[El]) -> Vec<Vec<&El>> {
+    let apart = all.first().is_some_and(|f| all.iter().all(|e| e.g == f.g));
+    let mut out: Vec<Vec<&El>> = Vec::new();
+    for e in all {
+        match out.iter_mut().find(|u| !apart && !e.g.is_empty() && u[0].g == e.g) {
+            Some(u) => u.push(e),
+            None => out.push(vec![e]),
+        }
+    }
+    out
+}
+/// Letak baru sebuah elemen: pengenalnya, kiri, dan atas.
+pub type Put = (String, f64, f64);
+fn shifted(u: &[&El], tall: bool, by: f64) -> impl Iterator<Item = Put> {
+    u.iter().map(move |e| if tall { (e.id.clone(), (e.x + by).round(), e.y) } else { (e.id.clone(), e.x, (e.y + by).round()) })
+}
+/// Ratakan ke tepi atau ke tengah kotak yang mengelilingi semuanya.
+/// tall: garisnya tegak, jadi yang bergeser kiri kanannya. at: -1 untuk kiri atau atas, 0 untuk tengah, 1 untuk kanan atau bawah.
+pub fn align(all: &[El], tall: bool, at: i8) -> Vec<Put> {
+    let side = |r: Rect| if tall { (r.0, r.2) } else { (r.1, r.3) };
+    let Some((from, size)) = around(all).map(side) else { return Vec::new() };
+    let part = (at as f64 + 1.0) / 2.0;
+    units(all).iter().flat_map(|u| {
+        let (a, w) = around(u.iter().copied()).map(side).unwrap_or_default();
+        shifted(u, tall, from + (size - w) * part - a).collect::<Vec<_>>()
+    }).collect()
+}
+/// Samakan jarak di antaranya. Yang paling pinggir tetap di tempatnya.
+pub fn spread(all: &[El], tall: bool) -> Vec<Put> {
+    let side = |r: Rect| if tall { (r.0, r.2) } else { (r.1, r.3) };
+    let mut rows: Vec<(Vec<&El>, f64, f64)> = units(all).into_iter().map(|u| {
+        let (a, w) = around(u.iter().copied()).map(side).unwrap_or_default();
+        (u, a, w)
+    }).collect();
+    let Some((from, size)) = around(all).map(side).filter(|_| rows.len() > 2) else { return Vec::new() };
+    rows.sort_by(|a, b| (a.1 + a.2 / 2.0).total_cmp(&(b.1 + b.2 / 2.0)));
+    let gap = (size - rows.iter().map(|u| u.2).sum::<f64>()) / (rows.len() - 1) as f64;
+    let mut at = from;
+    rows.iter().flat_map(|(u, a, w)| {
+        let by = at - a;
+        at += w + gap;
+        shifted(u, tall, by).collect::<Vec<_>>()
+    }).collect()
+}
+
+/// Satu elemen yang mewakili beberapa, untuk pilihan di panel. Yang berbeda-beda: warna kosong, ukuran huruf NaN, dan rata "-".
+pub fn blend(all: &[El]) -> El {
+    let Some(first) = all.first() else { return El::default() };
+    let same = |f: fn(&El, &El) -> bool| all.iter().all(|e| f(e, first));
+    let color = |e: &El| if !e.c.is_empty() { e.c.clone() } else { if e.t == T::Text { "ink" } else { "p" }.into() };
+    El {
+        c: if all.iter().all(|e| color(e) == color(first)) { color(first) } else { String::new() },
+        s: if same(|e, f| e.s == f.s) { first.s } else { f64::NAN },
+        a: if same(|e, f| e.a == f.a) { first.a.clone() } else { "-".into() },
+        f: all.iter().all(|e| e.f),
+        // Tebalnya hanya berarti untuk tulisan yang bukan judul.
+        b: all.iter().filter(|e| !e.f).map(|e| e.b).min().unwrap_or(first.b),
+        shadow: all.iter().all(|e| e.shadow),
+        ..first.clone()
     }
 }
 
@@ -678,6 +774,59 @@ mod tests {
         assert_eq!(says(&other, "B"), 2);
         assert_eq!((other.els[0].t, other.els[0].c.as_str(), other.els[0].kit), (T::Box, "x", false));
         assert!(other.els.iter().all(|e| e.t != T::Art));
+    }
+
+    fn boxes(l: &[(&str, f64, f64, &str)]) -> Vec<El> {
+        l.iter().map(|(id, x, w, g)| El { id: id.to_string(), t: T::Box, x: *x, y: *x, w: *w, h: *w, g: g.to_string(), ..El::default() }).collect()
+    }
+    #[test]
+    fn items_line_up_with_the_edges_of_the_selection() {
+        let all = boxes(&[("a", 10.0, 20.0, ""), ("b", 50.0, 50.0, ""), ("c", 30.0, 10.0, "")]);
+        let xs = |l: Vec<Put>| l.iter().map(|p| p.1).collect::<Vec<_>>();
+        assert_eq!(xs(align(&all, true, -1)), [10.0, 10.0, 10.0]);
+        assert_eq!(xs(align(&all, true, 0)), [45.0, 30.0, 50.0]);
+        assert_eq!(xs(align(&all, true, 1)), [80.0, 50.0, 90.0]);
+        // Mendatar: hanya atasnya yang berubah.
+        assert_eq!(align(&all, false, -1)[1], ("b".into(), 50.0, 10.0));
+        assert!(align(&[], true, 0).is_empty());
+    }
+    #[test]
+    fn gaps_become_equal_and_the_outer_items_stay() {
+        let all = boxes(&[("c", 90.0, 10.0, ""), ("a", 0.0, 20.0, ""), ("b", 22.0, 30.0, "")]);
+        assert_eq!(spread(&all, true), [("a".into(), 0.0, 0.0), ("b".into(), 40.0, 22.0), ("c".into(), 90.0, 90.0)]);
+        assert!(spread(&all[..2], true).is_empty());
+    }
+    #[test]
+    fn a_group_moves_as_one_unless_it_is_all_there_is() {
+        let all = boxes(&[("a", 10.0, 10.0, "g"), ("b", 30.0, 10.0, "g"), ("c", 100.0, 10.0, "")]);
+        // Jarak di dalam kelompoknya tetap.
+        assert_eq!(align(&all, true, 1).iter().map(|p| p.1).collect::<Vec<_>>(), [80.0, 100.0, 100.0]);
+        assert_eq!(align(&all[..2], true, -1).iter().map(|p| p.1).collect::<Vec<_>>(), [10.0, 10.0]);
+    }
+    #[test]
+    fn a_group_stays_together_and_copies_get_their_own() {
+        let mut l = boxes(&[("a", 0.0, 1.0, ""), ("b", 0.0, 1.0, ""), ("c", 0.0, 1.0, ""), ("d", 0.0, 1.0, "")]);
+        bundle(&mut l, &["a".into(), "c".into()], "g1");
+        assert_eq!(l.iter().map(|e| &*e.id).collect::<String>(), "bacd");
+        assert_eq!(mates(&l, "c"), ["a", "c"]);
+        assert_eq!(mates(&l, "d"), ["d"]);
+
+        let mut d = Deck { seq: 4, ..Deck::default() };
+        let mut two: Vec<El> = l.iter().filter(|e| !e.g.is_empty()).cloned().collect();
+        d.regroup(&mut two);
+        assert!(two[0].g == two[1].g && !two[0].g.is_empty() && two[0].g != "g1");
+        // Satu anggota yang disalin sendirian bukan kelompok lagi.
+        let mut one = vec![l[1].clone()];
+        d.regroup(&mut one);
+        assert_eq!(one[0].g, "");
+    }
+    #[test]
+    fn mixed_choices_are_not_shown_as_one() {
+        let one = |s: f64, c: &str| El { t: T::Text, s, c: c.into(), ..El::default() };
+        let e = blend(&[one(20.0, ""), one(20.0, "ink")]);
+        assert_eq!((e.s, &*e.c, &*e.a), (20.0, "ink", ""));
+        let e = blend(&[one(20.0, ""), El { a: "mid".into(), b: 700, ..one(30.0, "p") }]);
+        assert!(e.s.is_nan() && e.c.is_empty() && e.a == "-" && e.b == 0);
     }
 
     #[test]

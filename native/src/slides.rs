@@ -3,7 +3,7 @@
 use crate::app::{Page, Shell};
 use crate::ask::{book_of, db_of};
 use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
-use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Rect, Run, Slide, T, Template, W, Worn, cards_of, layers, nudge_order, split, told};
+use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Rect, Run, Slide, T, Template, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, told};
 use crate::facts::tell;
 use crate::model::{Chart, chart};
 use crate::saves::{Meta, save_form, work};
@@ -110,7 +110,6 @@ pub struct Show {
 }
 
 thread_local! {
-    static CLIP: RefCell<Vec<El>> = RefCell::default();
     static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Kapan elemen terakhir digeser dengan panah, dan nama gerakannya.
     static NUDGED: RefCell<(f64, String)> = RefCell::default();
@@ -372,11 +371,12 @@ impl Show {
         let Some(picked) = slide else { return };
         let mut ids = Vec::new();
         self.edit("", |d| {
-            let new: Vec<El> = all.into_iter().map(|e| {
+            let mut new: Vec<El> = all.into_iter().map(|e| {
                 let mut e = El { id: d.next(), ..e };
                 self.fit(&mut e, &dress, &picked);
                 e
             }).collect();
+            d.regroup(&mut new);
             ids = new.iter().map(|e| e.id.clone()).collect();
             if let Some(s) = d.slides.iter_mut().find(|s| s.id == at) {
                 s.els.extend(new);
@@ -398,7 +398,8 @@ impl Show {
         });
         self.pick(Vec::new());
     }
-    fn chosen(&self) -> Vec<El> {
+    /// Semua yang dipilih, dari yang paling bawah. Yang tampil di semua slide di belakang.
+    pub fn chosen(&self) -> Vec<El> {
         let ids = self.sel.get_untracked();
         let mut all: Vec<El> = self.here.with_untracked(|s| s.els.clone());
         all.extend(self.every.with_untracked(|e| (**e).clone()));
@@ -414,29 +415,60 @@ impl Show {
             }).collect());
         }
     }
-    pub fn copy(&self) {
-        let all = self.chosen();
-        if !all.is_empty() {
-            CLIP.set(all);
-        }
+    /// Elemen-elemen ini beserta semua yang sekelompok.
+    pub fn whole(&self, ids: &[String]) -> Vec<String> {
+        self.here.with_untracked(|h| {
+            let mut out: Vec<String> = Vec::new();
+            for id in ids.iter().flat_map(|id| mates(&h.els, id)) {
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            out
+        })
     }
-    pub fn can_paste() -> bool {
-        CLIP.with_borrow(|c| !c.is_empty())
-    }
-    pub fn paste(&self) {
-        let all = CLIP.with_borrow(Clone::clone);
-        if all.is_empty() {
+    /// Jadikan yang dipilih satu kelompok. Yang tampil di semua slide tidak bisa ikut.
+    pub fn group(&self) {
+        let (ids, at) = (self.sel.get_untracked(), self.at.get_untracked());
+        if !untracked(|| self.ties()).0 {
             return;
         }
-        // Kalau yang aslinya ada di slide ini, salinannya digeser sedikit supaya kelihatan.
-        let near = self.here.with_untracked(|s| all.iter().any(|e| s.els.iter().any(|x| (x.x, x.y) == (e.x, e.y))));
-        let by = if near { 16.0 } else { 0.0 };
-        let all: Vec<El> = all.into_iter().map(|e| {
-            let (x, y) = (e.x + by, e.y + by);
-            e.twin(x, y)
-        }).collect();
-        CLIP.set(all.clone());
-        self.add(all);
+        self.edit("", |d| {
+            let name = d.next();
+            if let Some(s) = d.slides.iter_mut().find(|s| s.id == at) {
+                bundle(&mut s.els, &ids, &name);
+                // Bagian jenis slide yang dikelompokkan sendiri ikut tetap ada saat jenisnya diganti.
+                s.els.iter_mut().filter(|e| e.kit && ids.contains(&e.id)).for_each(|e| e.mine = true);
+            }
+        });
+    }
+    /// Lepas semua kelompok yang dipilih.
+    pub fn ungroup(&self) {
+        if untracked(|| self.ties()).1 {
+            let ids = self.whole(&self.sel.get_untracked());
+            let at = self.at.get_untracked();
+            self.edit("", |d| for e in d.slides.iter_mut().filter(|s| s.id == at).flat_map(|s| &mut s.els).filter(|e| ids.contains(&e.id)) {
+                e.g.clear();
+            });
+        }
+    }
+    /// Apakah yang dipilih bisa dikelompokkan, dan apakah ada kelompok yang bisa dilepas.
+    pub fn ties(&self) -> (bool, bool) {
+        let ids = self.sel.get();
+        self.here.with(|h| {
+            let mine: Vec<&El> = h.els.iter().filter(|e| ids.contains(&e.id)).collect();
+            let tied = |e: &&El| mates(&h.els, &e.id).len() > 1;
+            let one = mine.first().is_some_and(|f| tied(f) && mine.iter().all(|e| e.g == f.g) && mates(&h.els, &f.id).len() == mine.len());
+            (ids.len() > 1 && mine.len() == ids.len() && !one, mine.iter().any(tied))
+        })
+    }
+    /// Pindahkan yang dipilih ke letak yang dihitung dari semuanya sekaligus.
+    pub fn arrange(&self, f: impl Fn(&[El]) -> Vec<crate::deck::Put>) {
+        let to = f(&self.chosen());
+        let ids: Vec<String> = to.iter().map(|p| p.0.clone()).collect();
+        self.change("", &ids, |e| if let Some(p) = to.iter().find(|p| p.0 == e.id) {
+            (e.x, e.y) = (p.1, p.2);
+        });
     }
     /// Pindahkan yang dipilih ke paling depan atau paling belakang.
     pub fn stack(&self, front: bool) {
@@ -483,10 +515,7 @@ impl Show {
     pub fn frame(&self) -> Option<Rect> {
         let ids = self.sel.get();
         let (here, every) = (self.here.get(), self.every.get());
-        let all: Vec<&El> = here.els.iter().chain(every.iter()).filter(|e| ids.contains(&e.id)).collect();
-        let first = all.first()?;
-        let r = all.iter().fold((first.x, first.y, first.x + first.w, first.y + first.h), |r, e| (r.0.min(e.x), r.1.min(e.y), r.2.max(e.x + e.w), r.3.max(e.y + e.h)));
-        Some((r.0, r.1, r.2 - r.0, r.3 - r.1))
+        around(here.els.iter().chain(every.iter()).filter(|e| ids.contains(&e.id)))
     }
 
     // Mengetik

@@ -92,6 +92,20 @@ addEventListener("popstate", () => {
   pos = to;
   arrive();
 });
+/** Yang ditempel di luar kotak tulisan, misalnya ke sebuah slide. Browser hanya memberikannya tanpa bertanya lewat peristiwa ini. */
+addEventListener("paste", async (e) => {
+  if (!player || e.composedPath()[0].closest?.("input, textarea, [contenteditable]")) return;
+  const text = e.clipboardData.getData("text/plain"), file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+  // Lembar kerja juga menyertakan potret isinya, dan di situ yang dicari tulisannya. Berkas yang disalin menyertakan namanya.
+  const picture = file && (!text || text.split(/[\r\n]/)[0] === file.name) ? file : null;
+  const data = picture && picture.size <= 50 << 20 ? await new Promise((done) => {
+    const r = new FileReader();
+    r.onload = () => done(r.result);
+    r.onerror = () => done("");
+    r.readAsDataURL(picture);
+  }) : "";
+  player.hostEvent("paste", picture ? { picture: data, name: picture.name } : { text });
+});
 addEventListener("beforeunload", (e) => { save(); if (busy) e.preventDefault(); });
 
 /** Ganti isi halaman dengan sebuah pesan. */

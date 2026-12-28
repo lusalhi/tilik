@@ -1,6 +1,6 @@
 //! Data dari mesin Tilik.
 pub use crate::bind::{Picked, filled};
-pub use crate::net::{Handed, Wire, bytes, choose, choose_file, dropped, file_name, send_file, upload};
+pub use crate::net::{Handed, Wire, bytes, choose, choose_file, copied, dropped, file_name, send_file, upload};
 use crate::frame::guest;
 use crate::net::{base, key, reach};
 use serde::{Deserialize, Serialize};
