@@ -183,7 +183,7 @@ fn put_card(s: Show, id: i64, spot: Option<El>) {
 /// Judul slide yang masih kosong memakai nama datanya.
 fn title(l: &mut Slide, name: &str) {
     if let Some(e) = l.els.iter_mut().find(|e| e.t == T::Text && e.f && !e.num && e.ph) {
-        (e.ph, e.runs) = (false, vec![Run::word(name)]);
+        e.fill(vec![Run::word(name)]);
     }
 }
 /// Daftar pertanyaan tersimpan.
@@ -323,7 +323,7 @@ fn numbers(s: Show, take: TakeFact) -> View {
 }
 /// Angka baru sebagai tulisan besar, dengan namanya di bawah.
 fn put_number(s: Show, l: Link, f: &Fact, _: &str) {
-    let big = El { t: T::Text, f: true, s: 96.0, x: 240.0, y: 190.0, w: 480.0, h: 100.0, a: "mid".into(), runs: vec![Run::Live { live: l, s: f.short.clone() }], ..El::default() };
+    let big = El { t: T::Text, f: true, s: 96.0, x: 240.0, y: 190.0, w: 480.0, h: 100.0, a: "mid".into(), runs: vec![Run::live(l, f.short.clone())], ..El::default() };
     let name = El { t: T::Text, s: 24.0, b: 600, x: 240.0, y: 300.0, w: 480.0, h: 33.0, a: "mid".into(), runs: vec![Run::word(&f.name)], ..El::default() };
     s.add(vec![big, name]);
 }
@@ -364,10 +364,10 @@ fn filler(s: Show, e: &El) -> View {
             s.edit("", |d| if let Some(one) = d.slides.iter_mut().find(|x| x.id == at) {
                 for x in &mut one.els {
                     if x.id == e.id {
-                        (x.ph, x.runs) = (false, vec![Run::Live { live: l.clone(), s: f.short.clone() }]);
+                        (x.ph, x.runs) = (false, vec![Run::live(l.clone(), f.short.clone())]);
                     } else if x.tag == e.tag && e.tag > 0 && x.ph && !x.num {
                         // Namanya ikut terisi.
-                        (x.ph, x.runs) = (false, vec![Run::word(&f.name)]);
+                        x.fill(vec![Run::word(&f.name)]);
                     }
                 }
             });
@@ -386,12 +386,13 @@ fn filler(s: Show, e: &El) -> View {
 /// Cara menulis satu angka yang mengikuti data, atau ganti angkanya.
 pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
     let Some((_, e)) = s.find(id) else { return };
-    let Some(Run::Live { live, s: was }) = e.runs.get(nth).cloned() else { return };
+    let Some(Run::Live { live, s: was, .. }) = e.runs.get(nth).cloned() else { return };
     let fact = untracked(|| facts_of(s, live.card)).and_then(|all| all.into_iter().find(|f| f.id == live.what || live.what.is_empty()));
     let put = {
         let id = id.to_string();
         move |r: Run| s.change("", std::slice::from_ref(&id), |e| if let Some(x) = e.runs.get_mut(nth) {
-            *x = r.clone();
+            // Gayanya tetap.
+            *x = r.clone().dressed(x.look());
         })
     };
     let mut rows = Vec::new();
@@ -401,7 +402,7 @@ pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
             for (how, t) in [("short", f.short.clone()), ("", f.full.clone())] {
                 let (put, l) = (put.clone(), Link { how: how.into(), ..live.clone() });
                 let shown = t.clone();
-                rows.push(choice(t, live.how == how, move || put(Run::Live { live: l.clone(), s: shown.clone() })));
+                rows.push(choice(t, live.how == how, move || put(Run::live(l.clone(), shown.clone()))));
             }
             rows.push(Row::Line);
         }
@@ -415,7 +416,7 @@ pub fn number(s: Show, id: &str, nth: usize, (x, y): (f64, f64)) {
                 let again = again.clone();
                 numbers(s, Rc::new(move |l, f, _| {
                     sh.shut();
-                    again(Run::Live { live: l, s: f.short.clone() });
+                    again(Run::live(l, f.short.clone()));
                 }))
             });
         }),
@@ -720,7 +721,7 @@ fn branch(d: &mut Deck, from: &Slide, id: &str, v: &Value) -> Slide {
     x.picked.insert(id.into(), json!({ "op": "=", "args": [v] }));
     if let Some(e) = x.els.iter_mut().find(|e| e.t == T::Text && e.f && !e.num && !e.kit) {
         if e.ph {
-            (e.ph, e.runs) = (false, vec![Run::word(&name)]);
+            e.fill(vec![Run::word(&name)]);
         } else {
             e.runs.insert(0, Run::word(&format!("{name}: ")));
         }

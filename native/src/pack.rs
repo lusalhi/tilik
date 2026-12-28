@@ -1,6 +1,6 @@
 //! Presentasi dalam bentuk yang siap ditulis mesin jadi PowerPoint atau PDF. Angkanya sudah ditulis, warnanya sudah
 //! dihitung, dan letaknya sudah tetap, jadi berkasnya sama dengan yang tampil di layar.
-use crate::deck::{Dress, El, From, Kind, Layer, Link, Slide, T, kind_layers, layers, told};
+use crate::deck::{Dress, El, From, Kind, Layer, Link, Par, Sign, Slide, T, Told, kind_layers, layers, told};
 use crate::graph::{drawing, graph, ink, strokes};
 use crate::hue::{Rgb, Theme, hex, solid};
 use crate::look::*;
@@ -35,7 +35,7 @@ impl Pack<'_> {
         f(&Stage { dress: self.dress, every: self.every, chart: &|e| (self.chart)(s, e), live: &|l| (self.live)(s, l), edit: false, hide: None })
     }
     fn title(&self, s: &Slide) -> String {
-        s.els.iter().find(|e| is_title(e) && !e.ph).map(|e| told(&e.runs, |l| (self.live)(s, l)).0.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+        s.els.iter().find(|e| is_title(e) && !e.ph).map(|e| told(&e.runs, |l| (self.live)(s, l)).s.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
     }
 
     pub fn pdf(&self) -> Value {
@@ -252,11 +252,11 @@ fn heavy(t: &Theme) -> bool {
 /// Tulisan. ask: contoh di jenis slide, jadi yang ditulis ajakannya.
 fn text(l: &Layer, s: &Stage, spot: Option<u32>, ask: bool) -> Option<Value> {
     let (e, t) = (l.el, &s.dress.theme);
-    let (text, spans) = if ask && e.ph { (e.hint.clone(), Vec::new()) } else { told(&e.runs, s.live) };
-    if text.trim().is_empty() {
+    let said = if ask && e.ph { Told::from(e.hint.as_str()) } else { told(&e.runs, s.live) };
+    if said.s.trim().is_empty() {
         return None;
     }
-    let lines = lay(e, &text, &spans, t);
+    let lines = lay(e, &said, t);
     let Type { size, line, rise: (up, down), family, weight, .. } = &lines.face;
     // Arial punya sedikit jarak bawaan antar barisnya.
     let natural = if family == "Arial" { 1.149 } else { up + down };
@@ -270,9 +270,24 @@ fn text(l: &Layer, s: &Stage, spot: Option<u32>, ask: bool) -> Option<Value> {
     // Dilebihkan sedikit supaya baris yang pas tidak turun karena pembulatan.
     let slack = 2.0;
     let mut v = json!({
-        "t": "text", "x": e.x - [0.0, slack / 2.0, slack][side], "y": y, "w": e.w + slack, "h": if e.hint.is_empty() { lines.tall } else { e.h }, "s": text, "size": size,
+        "t": "text", "x": e.x - [0.0, slack / 2.0, slack][side], "y": y, "w": e.w + slack, "h": if e.hint.is_empty() { lines.tall } else { e.h }, "s": said.s, "size": size,
         "bold": if e.f { heavy(t) } else { *weight >= 600 }, "head": e.f, "c": ink(solid(t.over(l.below).text(&e.c))), "a": side, "line": line / natural, "fit": !e.hint.is_empty(), "spot": spot,
     });
+    if !said.looks.is_empty() || !e.li.is_empty() {
+        let over = t.over(l.below);
+        let mut at = 0;
+        let pars: Vec<Value> = said.s.split('\n').enumerate().map(|(i, line)| {
+            let (a, b) = (at, at + line.len());
+            at = b + 1;
+            let Par { k, lv } = e.li.get(i).copied().unwrap_or_default();
+            let runs: Vec<Value> = said.cut(a, b).into_iter().map(|(p, q, look)| {
+                let c = solid(over.text(if look.c.is_empty() { &e.c } else { &look.c }));
+                json!({ "s": said.s[p..q], "b": if e.f { heavy(t) } else { lines.face.with(&look, false).weight >= 600 }, "i": look.i, "u": look.u, "c": ink(c) })
+            }).collect();
+            json!({ "li": match k { Sign::None => "", Sign::Dot => "dot", Sign::Num => "num" }, "lv": lv, "runs": runs })
+        }).collect();
+        (v["pars"], v["step"]) = (pars.into(), lines.step.into());
+    }
     dim(e, &mut v);
     Some(v)
 }
@@ -320,7 +335,7 @@ pub fn shaped(charts: &[Rc<Chart>]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deck::{Deck, Run};
+    use crate::deck::{Deck, Flair, Run};
 
     fn fill(s: &mut Slide) {
         for (i, e) in s.els.iter_mut().filter(|e| e.t == T::Text && e.ph).enumerate() {
@@ -336,6 +351,21 @@ mod tests {
     }
     fn items<'a>(v: &'a Value, k: &str) -> Vec<&'a Value> {
         v["items"].as_array().unwrap().iter().filter(|i| i["t"] == k).collect()
+    }
+
+    #[test]
+    fn bullets_and_styled_words_are_sent_per_paragraph() {
+        let d = Dress::tilik("nila");
+        let plain = El { t: T::Text, w: 300.0, s: 20.0, runs: vec![Run::word("One\nTwo")], ..El::default() };
+        let rich = El { runs: vec![Run::word("One "), Run::part("big", Flair { b: Some(true), i: true, c: "#ff0000".into(), ..Flair::default() }), Run::word("\nTwo")], li: vec![Par { k: Sign::Dot, lv: 0 }, Par { k: Sign::Num, lv: 1 }], ..plain.clone() };
+        let (v, pdf) = packed(&d, &[], &[Slide { els: vec![plain, rich], ..Slide::default() }]);
+        let all = items(&v["slides"][0], "text");
+        assert!(all[0].get("pars").is_none());
+        let pars = &all[1]["pars"];
+        assert_eq!((pars[0]["li"].as_str(), pars[1]["li"].as_str(), pars[1]["lv"].as_u64(), all[1]["step"].as_f64()), (Some("dot"), Some("num"), Some(1), Some(29.0)));
+        assert_eq!((pars[0]["runs"][0]["b"].as_bool(), &pars[0]["runs"][1]), (Some(false), &json!({ "s": "big", "b": true, "i": true, "u": false, "c": "#ff0000ff" })));
+        let word = pdf["sheets"][0]["ops"].as_array().unwrap().iter().find(|o| o["s"] == "big").unwrap().clone();
+        assert_eq!((word["i"].as_bool(), word["b"].as_u64(), word["font"].as_str()), (Some(true), Some(700), Some(SANS)));
     }
 
     #[test]
@@ -411,7 +441,7 @@ mod tests {
         assert_eq!(name_of(" ", &[]), "Slides");
     }
     fn heading_of(e: &El) -> String {
-        told(&e.runs, |_| None).0
+        told(&e.runs, |_| None).s
     }
 
     #[test]

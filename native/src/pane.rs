@@ -3,7 +3,7 @@ use crate::app::Page;
 use crate::bind::wanted;
 use crate::board::{lay as put_filter, told};
 use crate::data::Card;
-use crate::deck::{El, From, H, Run, T, W, align, blend, nine, spread, units};
+use crate::deck::{El, From, H, Run, Sign, T, W, align, blend, nine, spread, units};
 use crate::display::SHAPES;
 use crate::edit::{shared_columns, slug};
 use crate::graph::native;
@@ -14,6 +14,7 @@ use crate::model::{Chart, blocked, shape_of};
 use crate::over::{Row, item, select};
 use crate::picks;
 use crate::query::Pick;
+use crate::quill::Wear;
 use crate::slides::{Show, stroke, viz_of};
 use crate::soft::*;
 use crate::stage::Got;
@@ -249,6 +250,7 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
     }
     if e.t == T::Text {
         out.extend(text(s, id.clone(), el, set.clone()));
+        out.push(sec("Color").child(ink_wells(s, el)));
     }
     let still = matches!(e.t, T::Pic | T::Box) || e.t == T::Text && !e.ph && !e.runs.iter().any(|r| matches!(r, Run::Live { .. }));
     if still && (e.t != T::Text || from == From::Every) || still && s.tpl && e.fix {
@@ -257,10 +259,9 @@ fn one(s: Show, id: String, from: From) -> Vec<View> {
     if matches!(e.t, T::Pic | T::Box) {
         out.push(corner(el, set.clone()));
     }
-    if matches!(e.t, T::Box | T::Chart | T::Text | T::Hole) && !(e.t == T::Hole && !s.tpl) {
+    if matches!(e.t, T::Box | T::Chart | T::Hole) && !(e.t == T::Hole && !s.tpl) {
         let paint = set.clone();
-        let bare = if e.t == T::Text { "ink" } else { "p" };
-        let now = move || el.with(|e| if e.c.is_empty() { bare.to_string() } else { e.c.clone() });
+        let now = move || el.with(|e| if e.c.is_empty() { "p".to_string() } else { e.c.clone() });
         let put = move |tag: &str, c: String| paint(&if tag.is_empty() { String::new() } else { format!("color {tag}") }, &|e| e.c = c.clone());
         let flip = put.clone();
         let (a, b) = (now, put.clone());
@@ -353,8 +354,8 @@ fn many(s: Show) -> Vec<View> {
     };
     let (words, el, set) = part(|e| e.t == T::Text);
     if words {
-        out.push(letters(s, el, set.clone()));
-        out.push(sec("Text color").child(wells(s, move || el.with(|e| e.c.clone()), 0, move |tag, c| set(&if tag.is_empty() { String::new() } else { format!("color {tag}") }, &|e| e.c = c.clone()))));
+        out.push(letters(s, el, set));
+        out.push(sec("Text color").child(ink_wells(s, el)));
     }
     let (fills, el, set) = part(|e| matches!(e.t, T::Box | T::Chart));
     if fills {
@@ -366,6 +367,14 @@ fn many(s: Show) -> Vec<View> {
         out.push(surface(el, set, all.iter().any(rounds), all.iter().any(casts)));
     }
     out
+}
+/// Warna tulisan: bagian yang ditandai saat mengetik, atau semuanya.
+fn ink_wells(s: Show, el: Memo<El>) -> View {
+    let now = move || {
+        let own = el.with(|e| if partly(s) { if e.c.is_empty() { "ink".into() } else { e.c.clone() } } else { e.tone() });
+        if partly(s) { s.mood.with(|m| m.color()).map_or(String::new(), |c| if c.is_empty() { own } else { c }) } else { own }
+    };
+    wells(s, now, 0, move |tag, c| s.wear(&if tag.is_empty() { String::new() } else { format!("color {tag}") }, &Wear::Color(c)))
 }
 /// Ratakan, samakan jaraknya, dan kelompokkan.
 fn arrange(s: Show) -> View {
@@ -452,19 +461,55 @@ fn text(s: Show, id: String, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) 
 }
 /// Pilihan hurufnya.
 fn letters(s: Show, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 'static) -> View {
-    let (a, b, c, d) = (set.clone(), set.clone(), set.clone(), set);
+    let (a, b, c) = (set.clone(), set.clone(), set);
     let head = s.dress.with_untracked(|d| d.theme.called().to_string());
     let fonts = select(s.sh, "Font", move || el.with(|e| e.f), vec![(true, format!("Headings ({head})")), (false, format!("Text ({SANS})"))], move |f| a("", &|e| e.f = f));
     sec("Font").child(fonts)
         .child(row().gap(p(10.0))
             .child(row().flex_1().gap(p(8.0)).child(label("Size")).child(num("Size", move || el.with(|e| e.s), (6.0, 400.0), move |v| b("size", &|e| e.s = v))))
             .child(seg_icons("Align", move || el.with(|e| e.a.clone()), &[("", "Align left", "alignLeft"), ("mid", "Align center", "alignMid"), ("end", "Align right", "alignRight")], move |v| c("", &|e| e.a = v.into()))))
-        .child(when(move || el.with(|e| !e.f), move || {
-            let d = d.clone();
-            flag("Bold", move || el.with(|e| e.b >= 600), move |on| d("", &|e| if !e.f {
-                e.b = if on { 700 } else { 0 };
-            }))
-        }))
+        .child(row().gap(p(8.0)).child(styles(s, el)).child(points(s, el)))
+}
+/// Yang sedang diketik diatur menurut bagian yang ditandai. Selain itu seluruh tulisannya.
+fn partly(s: Show) -> bool {
+    s.typing.with(Option::is_some) && s.mood.with(|m| !m.blank)
+}
+/// Tebal, miring, dan garis bawah. Huruf judul hanya punya satu ketebalan.
+fn styles(s: Show, el: Memo<El>) -> View {
+    let bold = move || if partly(s) { s.mood.with(|m| m.bold(el.with(|e| e.b >= 600))) } else { el.with(El::bold) };
+    let slant = move || if partly(s) { s.mood.with(|m| m.looks.iter().all(|l| l.i)) } else { el.with(El::slant) };
+    let line = move || if partly(s) { s.mood.with(|m| m.looks.iter().all(|l| l.u)) } else { el.with(El::line) };
+    strip("Style").child(when(move || el.with(|e| !e.f), move || press("Bold", "mod+b", "bold", bold, move |on| s.wear("", &Wear::Bold(on)))))
+        .child(press("Italic", "mod+i", "italic", slant, move |on| s.wear("", &Wear::Italic(on))))
+        .child(press("Underline", "mod+u", "underline", line, move |on| s.wear("", &Wear::Line(on))))
+}
+/// Poin dan nomor, dan tingkatnya.
+fn points(s: Show, el: Memo<El>) -> View {
+    let sign = computed(move || if s.typing.with(Option::is_some) { s.mood.with(|m| m.sign()) } else { el.with(El::sign) });
+    let list = move |name: &'static str, keys: &'static str, art: &'static str, k: Sign| press(name, keys, art, move || sign.get() == Some(k), move |on| s.mark(|p| p.sign(if on { k } else { Sign::None })));
+    let step = move |name: &'static str, keys: &'static str, art: &'static str, by: i8| press(name, keys, art, || false, move |_| s.mark(|p| p.step(by)));
+    strip("List").child(list("Bullets", "mod+shift+8", "list", Sign::Dot)).child(list("Numbers", "mod+shift+7", "listNumbers", Sign::Num))
+        .child(when(move || sign.get() != Some(Sign::None), move || row().flex_grow(2.0).gap(p(2.0)).child(step("Move out", "shift+tab", "outdent", -1)).child(step("Move in", "tab", "indent", 1))))
+}
+fn strip(name: &'static str) -> View {
+    row().accessible(true).label(name).flex_1().gap(p(2.0)).p(p(3.0)).rounded(p(8.0)).bg(WASH)
+}
+/// Nama tombol papan ketiknya, seperti yang ditulis di keyboardnya.
+fn caps(keys: &str) -> String {
+    keys.split('+').map(|k| match k {
+        "mod" if apple() => "\u{2318}".into(),
+        "mod" => "Ctrl".into(),
+        "shift" => "Shift".into(),
+        "tab" => "Tab".into(),
+        k => k.to_uppercase(),
+    }).collect::<Vec<String>>().join(" ")
+}
+/// Satu tombol yang menyala atau mati.
+fn press(name: &'static str, keys: &'static str, art: &'static str, on: impl Fn() -> bool + 'static, go: impl Fn(bool) + 'static) -> View {
+    let is = computed(on);
+    row().flex_grow(1.0).min_w(p(26.0)).h(p(28.0)).justify_center().rounded(p(6.0)).soft().bg(move || if is.get() { CARD } else { WASH }).text_color(move || if is.get() { INK } else { INK2 }).cursor_pointer()
+        .focusable(true).accessible(true).role(AccessibilityRole::Button).accessibility_state(move || AccessibilityState { selected: is.get(), ..AccessibilityState::default() })
+        .label(name).tooltip(hint(&format!("{name} ({keys})", keys = caps(keys)))).on_press(move || go(!is.get_untracked())).child(icon(art, 15.0))
 }
 /// Pilihan yang hanya bergambar.
 fn seg_icons(name: &'static str, now: impl Fn() -> String + Clone + 'static, all: &'static [(&'static str, &'static str, &'static str)], on: impl Fn(&'static str) + Clone + 'static) -> View {

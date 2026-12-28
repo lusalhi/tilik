@@ -1,5 +1,5 @@
 //! Menggambar satu slide. Layar, daftar slide, presentasi, dan ekspor memakai gambar yang sama.
-use crate::deck::{Dress, El, From, H, Layer, Link, Slide, T, W, layers, told};
+use crate::deck::{Dress, El, Flair, From, H, Layer, Link, Par, Sign, Slide, T, Told, W, labels, layers, told};
 use crate::format::num;
 use crate::hue::{Over, Rgb, Theme, blend, contrast, solid};
 use crate::kinds::art;
@@ -45,37 +45,47 @@ pub struct Type {
     /// Tinggi baris, sebagai kelipatan ukurannya.
     pub line: f64,
     pub rise: (f64, f64),
+    pub slant: bool,
 }
+/// Tebal huruf sebagian kata yang ditebalkan, dan yang tidak ditebalkan di tulisan yang tebal.
+pub const BOLD: u16 = 700;
+pub const EVEN: u16 = 500;
 impl Type {
     pub fn css(&self) -> String {
-        format!("{} {:.2}px '{}'", self.weight, self.size, self.family)
+        format!("{}{} {:.2}px '{}'", if self.slant { "italic " } else { "" }, self.weight, self.size, self.family)
+    }
+    /// Huruf yang sama dengan gaya sebagian katanya. Huruf judul hanya punya satu ketebalan.
+    pub fn with(&self, look: &Flair, head: bool) -> Type {
+        let weight = match look.b.filter(|_| !head) {
+            Some(true) => self.weight.max(BOLD),
+            Some(false) => EVEN,
+            None => self.weight,
+        };
+        Type { weight, slant: look.i, ..self.clone() }
     }
     pub fn of(e: &El, t: &Theme) -> Type {
         if e.f {
-            Type { family: t.font.clone(), weight: t.weight, size: e.s * t.by, line: 1.06, rise: t.rise }
+            Type { family: t.font.clone(), weight: t.weight, size: e.s * t.by, line: 1.06, rise: t.rise, slant: false }
         } else {
-            Type { family: t.body.clone(), weight: if e.b == 0 { 500 } else { e.b }, size: e.s, line: 1.35, rise: t.sits }
+            Type { family: t.body.clone(), weight: if e.b == 0 { 500 } else { e.b }, size: e.s, line: 1.35, rise: t.sits, slant: false }
         }
     }
     fn wide(&self, s: &str) -> f64 {
-        long(s, &self.family, self.weight) * self.size / 100.0
+        long(s, &self.family, self.weight, self.slant) * self.size / 100.0
     }
 }
-/// Lebar sepotong tulisan.
-pub fn span_of(t: &Type, s: &str) -> f64 {
-    t.wide(s)
-}
-thread_local! { static WIDTHS: RefCell<HashMap<(String, u16), HashMap<String, f64>>> = RefCell::default(); }
+type Face = (String, u16, bool);
+thread_local! { static WIDTHS: RefCell<HashMap<Face, HashMap<String, f64>>> = RefCell::default(); }
 /// Lebar tulisan berukuran 100. Diingat, karena slide digambar ulang tiap kali ada yang digeser.
-fn long(s: &str, family: &str, weight: u16) -> f64 {
-    let key = (family.to_string(), weight);
+fn long(s: &str, family: &str, weight: u16, slant: bool) -> f64 {
+    let key = (family.to_string(), weight, slant);
     if let Some(w) = WIDTHS.with(|m| m.borrow().get(&key).and_then(|m| m.get(s)).copied()) {
         return w;
     }
     #[cfg(not(test))]
-    let w = span(s, &format!("{weight} 100px '{family}'"));
+    let w = span(s, &format!("{}{weight} 100px '{family}'", if slant { "italic " } else { "" }));
     #[cfg(test)]
-    let w = s.chars().count() as f64 * 55.0;
+    let w = s.chars().count() as f64 * if weight >= 700 { 60.0 } else { 55.0 };
     WIDTHS.with(|m| {
         let mut m = m.borrow_mut();
         let m = m.entry(key).or_default();
@@ -91,44 +101,88 @@ pub fn forget() {
     WIDTHS.with(|m| m.borrow_mut().clear());
 }
 
+/// Sepotong baris yang gayanya sama.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bit {
+    pub s: String,
+    pub x: f64,
+    pub w: f64,
+    pub face: Type,
+    pub look: Flair,
+}
+/// Tanda di depan sebuah paragraf: titik, atau nomornya.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub k: Sign,
+    pub s: String,
+    pub x: f64,
+}
 /// Satu baris tulisan: isinya, letaknya di dalam elemennya, dan bagian yang mengikuti data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub s: String,
+    /// Awalnya di seluruh tulisannya, dalam byte.
+    pub at: usize,
     pub x: f64,
     pub y: f64,
     pub marks: Vec<(f64, f64, usize)>,
+    pub bits: Vec<Bit>,
+    pub sign: Option<Mark>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lines {
     pub face: Type,
     pub rows: Vec<Row>,
     pub tall: f64,
+    /// Lebar satu tingkat poin.
+    pub step: f64,
+    /// Jarak tiap paragraf dari tepi kirinya.
+    pub pads: Vec<f64>,
 }
-/// Pecah tulisan jadi baris-baris selebar w. Hasilnya awal dan akhir tiap baris.
-fn folds(s: &str, w: f64, wide: impl Fn(&str) -> f64) -> Vec<(usize, usize)> {
+impl Lines {
+    /// Letak kursor di titik ini, dalam byte dari awal tulisannya.
+    pub fn caret(&self, x: f64, y: f64) -> usize {
+        let i = ((y / (self.face.size * self.face.line)).floor().max(0.0) as usize).min(self.rows.len().saturating_sub(1));
+        let Some(r) = self.rows.get(i) else { return 0 };
+        let mut best = ((r.x - x).abs(), 0);
+        let mut from = 0;
+        for b in &r.bits {
+            for k in b.s.char_indices().map(|c| c.0).chain([b.s.len()]) {
+                let d = (b.x + b.face.wide(&b.s[..k]) - x).abs();
+                if d < best.0 {
+                    best = (d, from + k);
+                }
+            }
+            from += b.s.len();
+        }
+        r.at + best.1
+    }
+}
+/// Pecah tulisan jadi baris-baris selebar w. Hasilnya awal dan akhir tiap baris, dan urutan paragrafnya.
+fn folds(s: &str, w: impl Fn(usize) -> f64, wide: impl Fn(usize, usize) -> f64) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut at = 0;
-    for para in s.split('\n') {
+    for (n, para) in s.split('\n').enumerate() {
+        let w = w(n);
         let (from, end) = (at, at + para.len());
         at = end + 1;
         let (mut start, mut last) = (from, from);
         let stops = para.match_indices(' ').map(|(i, _)| from + i).chain([end]);
         for stop in stops {
-            if wide(&s[start..stop]) <= w || last == start && !s[start..stop].contains(' ') && wide(&s[start..stop]) <= w {
+            if wide(start, stop) <= w {
                 last = stop;
                 continue;
             }
             if last > start {
-                out.push((start, last));
+                out.push((start, last, n));
                 start = (last + 1).min(stop);
             }
             // Satu kata yang lebih lebar dari kotaknya dipotong di tengah.
-            while wide(&s[start..stop]) > w {
+            while wide(start, stop) > w {
                 let mut cut = start;
                 for (i, c) in s[start..stop].char_indices() {
                     let next = start + i + c.len_utf8();
-                    if wide(&s[start..next]) > w && cut > start {
+                    if wide(start, next) > w && cut > start {
                         break;
                     }
                     cut = next;
@@ -136,47 +190,80 @@ fn folds(s: &str, w: f64, wide: impl Fn(&str) -> f64) -> Vec<(usize, usize)> {
                 if cut >= stop {
                     break;
                 }
-                out.push((start, cut));
+                out.push((start, cut, n));
                 start = cut;
             }
             last = stop;
         }
-        out.push((start, end.max(start)));
+        out.push((start, end.max(start), n));
     }
     out
 }
 /// Susun tulisan di dalam elemennya. Tulisan di tempat bawaan jenis slide mengecil kalau tidak muat, seperti di PowerPoint.
-pub fn lay(e: &El, s: &str, spans: &[(usize, usize)], t: &Theme) -> Lines {
+pub fn lay(e: &El, said: &Told, t: &Theme) -> Lines {
+    let s = said.s.as_str();
     let mut face = Type::of(e, t);
     let first = face.size;
     let shrinks = !e.hint.is_empty();
-    let lines = loop {
+    let par = |n: usize| e.li.get(n).copied().unwrap_or_default();
+    let names = if e.li.is_empty() { Vec::new() } else { labels(&e.li, s.split('\n')) };
+    let wide = |face: &Type, a: usize, b: usize| if said.looks.is_empty() { face.wide(&s[a..b]) } else { said.cut(a, b).iter().map(|(p, q, l)| face.with(l, e.f).wide(&s[*p..*q])).sum() };
+    // Nomor yang panjang, misalnya 10, tetap muat di depan tulisannya.
+    let step = |face: &Type| names.iter().enumerate().filter(|(i, _)| par(*i).k == Sign::Num).map(|(_, n)| face.wide(n) + face.size * 0.35).fold(face.size * 1.3, f64::max);
+    let pad = |step: f64, n: usize| match par(n) {
+        Par { k: Sign::None, .. } => 0.0,
+        Par { lv, .. } => step * (lv as f64 + 1.0),
+    };
+    let (lines, step) = loop {
+        let step = step(&face);
         // Sedikit kelonggaran supaya tulisan yang pas tidak turun baris karena pembulatan.
-        let lines = folds(s, e.w + 0.5, |s| face.wide(s));
+        let lines = folds(s, |n| (e.w - pad(step, n)).max(face.size) + 0.5, |a, b| wide(&face, a, b));
         let broken = shrinks && face.size > first * 0.5 && {
             let tall = lines.len() as f64 * face.size * face.line;
             // Kata yang terpotong di tengah juga berarti hurufnya terlalu besar.
             tall > e.h.max(first * face.line) + 2.0 || lines.windows(2).any(|l| l[0].1 == l[1].0)
         };
         if !broken {
-            break lines;
+            break (lines, step);
         }
         face.size = (face.size * 0.94).max(first * 0.5);
     };
     let line = face.size * face.line;
     let up = (line - (face.rise.0 + face.rise.1) * face.size) / 2.0 + face.rise.0 * face.size;
-    let rows = lines.iter().enumerate().map(|(i, &(a, b))| {
-        let text = &s[a..b];
-        let free = e.w - face.wide(text);
-        let x = match e.a.as_str() {
+    let mut last = usize::MAX;
+    let rows = lines.iter().enumerate().map(|(i, &(a, b, n))| {
+        let pad = pad(step, n);
+        let free = e.w - pad - wide(&face, a, b);
+        let x = pad + match e.a.as_str() {
             "mid" => free / 2.0,
             "end" => free,
             _ => 0.0,
         };
-        let marks = spans.iter().enumerate().filter(|(_, (p, q))| *p < b && *q > a).map(|(n, (p, q))| (x + face.wide(&s[a..(*p).max(a)]), x + face.wide(&s[a..(*q).min(b)]), n)).collect();
-        Row { s: text.into(), x, y: i as f64 * line + up, marks }
+        let marks = said.nums.iter().enumerate().filter(|(_, (p, q))| *p < b && *q > a).map(|(n, (p, q))| (x + wide(&face, a, (*p).max(a)), x + wide(&face, a, (*q).min(b)), n)).collect();
+        let mut at = x;
+        let bits = said.cut(a, b).into_iter().map(|(p, q, look)| {
+            let face = face.with(&look, e.f);
+            let w = face.wide(&s[p..q]);
+            at += w;
+            Bit { s: s[p..q].into(), x: at - w, w, face, look }
+        }).collect();
+        let new = std::mem::replace(&mut last, n) != n;
+        let sign = Some(par(n).k).filter(|k| new && *k != Sign::None).map(|k| Mark { k, s: names[n].clone(), x: x - step });
+        Row { s: s[a..b].into(), at: a, x, y: i as f64 * line + up, marks, bits, sign }
     }).collect();
-    Lines { tall: lines.len() as f64 * line, face, rows }
+    Lines { tall: lines.len() as f64 * line, face, rows, step, pads: (0..s.split('\n').count()).map(|n| pad(step, n)).collect() }
+}
+/// Gambar tanda sebuah paragraf. Gayanya mengikuti kata pertamanya, seperti di PowerPoint.
+pub fn draw_sign(g: &mut Sketch, r: &Row, face: &Type, head: bool, ink: impl Fn(&str) -> AdaptiveColor) {
+    let Some(m) = &r.sign else { return };
+    let look = r.bits.first().map(|b| b.look.clone()).unwrap_or_default();
+    let color = ink(&look.c);
+    if m.k == Sign::Dot {
+        let u = face.size;
+        g.fill(crate::sketch::circle(m.x + u * 0.18, r.y - u * 0.3, u * 0.13), color);
+    } else {
+        g.word(&m.s, m.x, r.y, face.with(&look, head).css(), color);
+    }
 }
 
 /// Bentuk kotak dengan lengkung sudut yang boleh lonjong.
@@ -464,13 +551,24 @@ pub fn element(g: &mut Sketch, l: &Layer, s: &Stage) {
     let area = (0.0, 0.0, e.w, e.h);
     match e.t {
         T::Text => {
-            let (text, spans) = if e.ph { (e.hint.clone(), Vec::new()) } else { told(&e.runs, s.live) };
-            let (ink, lines) = (solid(t.over(l.below).text(&e.c)), lay(e, &text, &spans, t));
-            let ink = if e.ph { fade(ink, 0.74, 0.74) } else { ink };
+            let said = if e.ph { Told::from(e.hint.as_str()) } else { told(&e.runs, s.live) };
+            let (over, lines) = (t.over(l.below), lay(e, &said, t));
+            let ink = |c: &str| {
+                let ink = solid(over.text(if c.is_empty() { &e.c } else { c }));
+                if e.ph { fade(ink, 0.74, 0.74) } else { ink }
+            };
+            let size = lines.face.size;
             for r in &lines.rows {
                 if !r.s.is_empty() {
-                    g.word(&r.s, r.x, r.y, lines.face.css(), ink);
+                    draw_sign(g, r, &lines.face, e.f, ink);
                 }
+                for b in &r.bits {
+                    g.word(&b.s, b.x, r.y, b.face.css(), ink(&b.look.c));
+                    if b.look.u {
+                        g.rect(b.x, r.y + size * 0.1, b.w, (size * 0.055).max(1.0), 0.0, ink(&b.look.c));
+                    }
+                }
+                let ink = ink("");
                 for (a, b, _) in r.marks.iter().filter(|_| s.edit) {
                     let y = r.y + lines.face.size * 0.14 + 1.0;
                     g.ops.push(Op::Stroke { d: format!("M{a:.1} {y:.1}H{b:.1}"), color: ink, width: 2.0, dash: &[0.1, 5.0], round: true });
@@ -619,23 +717,41 @@ mod tests {
     fn text_folds_at_spaces_and_new_lines() {
         // Tiap huruf selebar 11.
         let e = El { s: 20.0, w: 66.0, h: 300.0, runs: vec![Run::word("x")], ..El::default() };
-        let rows = |s: &str| lay(&e, s, &[], &dress().theme).rows.into_iter().map(|r| r.s).collect::<Vec<_>>();
+        let rows = |s: &str| lay(&e, &s.into(), &dress().theme).rows.into_iter().map(|r| r.s).collect::<Vec<_>>();
         assert_eq!(rows("one two three"), ["one", "two", "three"]);
         assert_eq!(rows("ab cd ef"), ["ab cd", "ef"]);
         assert_eq!(rows("ab\n\ncd"), ["ab", "", "cd"]);
         assert_eq!(rows("abcdefgh ij"), ["abcdef", "gh ij"]);
         assert_eq!(rows(""), [""]);
-        let mid = lay(&El { a: "mid".into(), ..e.clone() }, "ab", &[(1, 2)], &dress().theme);
+        let mid = lay(&El { a: "mid".into(), ..e.clone() }, &Told { nums: vec![(1, 2)], ..Told::from("ab") }, &dress().theme);
         assert_eq!((mid.rows[0].x, &mid.rows[0].marks), (22.0, &vec![(33.0, 44.0, 0)]));
+    }
+
+    #[test]
+    fn bullets_push_their_text_in_and_styles_stay_on_their_words() {
+        let e = El { t: T::Text, w: 200.0, h: 20.0, s: 20.0, li: vec![Par { k: Sign::Dot, lv: 0 }, Par { k: Sign::Num, lv: 1 }], ..El::default() };
+        let mut t = Told::from("One two three ");
+        t.push("four", Flair { b: Some(true), i: true, ..Flair::default() });
+        t.push("\nLast\nPlain", Flair::default());
+        let l = lay(&e, &t, &dress().theme);
+        assert_eq!((l.step, &l.pads[..]), (29.0, &[29.0, 58.0, 0.0][..]));
+        assert_eq!(l.rows.iter().map(|r| r.sign.as_ref().map(|m| (m.s.as_str(), m.x))).collect::<Vec<_>>(), [Some(("\u{2022}", 0.0)), None, Some(("a.", 29.0)), None]);
+        assert_eq!(l.rows.iter().map(|r| r.x).collect::<Vec<_>>(), [29.0, 29.0, 58.0, 0.0]);
+        let last = l.rows[1].bits.last().unwrap();
+        assert_eq!((last.s.as_str(), last.face.css().starts_with("italic 700 ")), ("four", true));
+        // Kursor jatuh di huruf yang ditunjuk, juga di baris kedua sebuah poin.
+        assert_eq!(l.caret(last.x, 30.0), 14);
+        assert_eq!(l.caret(0.0, 60.0), 19);
+        assert_eq!(l.caret(900.0, 900.0), t.s.len());
     }
 
     #[test]
     fn a_long_title_shrinks_to_its_spot() {
         let e = El { s: 40.0, w: 220.0, h: 50.0, hint: "Write a title".into(), ..El::default() };
-        let l = lay(&e, "one two three four", &[], &dress().theme);
+        let l = lay(&e, &"one two three four".into(), &dress().theme);
         assert!(l.face.size < 30.0 && l.face.size >= 20.0, "{}", l.face.size);
         // Tulisan yang dipasang sendiri tidak mengecil.
-        assert_eq!(lay(&El { hint: String::new(), ..e }, "one two three four", &[], &dress().theme).face.size, 40.0);
+        assert_eq!(lay(&El { hint: String::new(), ..e }, &"one two three four".into(), &dress().theme).face.size, 40.0);
     }
 
     #[test]

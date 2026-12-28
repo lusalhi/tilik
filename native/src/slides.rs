@@ -3,9 +3,10 @@
 use crate::app::{Page, Shell};
 use crate::ask::{book_of, db_of};
 use crate::data::{Card, Fail, Item, Last, Picked, Res, Tile, asked, get, last, post, put, run};
-use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Rect, Run, Slide, T, Template, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, told};
+use crate::deck::{Deck, Dress, El, From, Guide, H, Kind, Link, Par, Rect, Run, Slide, T, Template, Told, W, Worn, cards_of, around, bundle, layers, mates, nudge_order, split, tint, told, trim};
 use crate::facts::tell;
 use crate::model::{Chart, chart};
+use crate::quill::{Mood, Quill, Wear};
 use crate::saves::{Meta, save_form, work};
 use crate::sketch::Sketch;
 use crate::stage::{Got, Stage, lay, slide};
@@ -46,6 +47,7 @@ pub struct Answer {
 pub struct Typing {
     pub id: String,
     pub was: Vec<Run>,
+    pub quill: Quill,
 }
 /// Bagian halaman yang terakhir dipakai. Menentukan arti tombol Tab dan Delete.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -82,7 +84,9 @@ pub struct Show {
     pub at: Signal<String>,
     pub sel: Signal<Rc<Vec<String>>>,
     pub typing: Signal<Option<Typing>>,
-    pub typed: Signal<String>,
+    pub typed: Signal<Rc<(Told, Vec<Par>)>>,
+    /// Gaya dan tanda paragraf di tempat kursornya.
+    pub mood: Signal<Mood>,
     /// Letak kursor terakhir di tulisan yang dipilih, dalam satuan UTF-16.
     pub caret: Signal<Option<(String, u32)>>,
     pub guides: Signal<Rc<Vec<Guide>>>,
@@ -177,7 +181,7 @@ pub fn dress_of(d: &Deck, own: &[Template]) -> Dress {
 
 /// Judul yang tertulis di sebuah slide. Kosong kalau belum ditulis.
 pub fn heading(s: &Slide) -> String {
-    s.els.iter().find(|e| e.t == T::Text && e.f && !e.num && !e.ph).map(|e| told(&e.runs, |_| None).0.trim().to_string()).unwrap_or_default()
+    s.els.iter().find(|e| e.t == T::Text && e.f && !e.num && !e.ph).map(|e| told(&e.runs, |_| None).s.trim().to_string()).unwrap_or_default()
 }
 impl Show {
     pub fn new(sh: Shell, file: File, id: Option<i64>, tpl: bool, cards: Vec<Card>, own: Vec<Template>) -> Show {
@@ -193,7 +197,7 @@ impl Show {
             past: signal_with(Vec::new(), SignalEquals::Never),
             next: signal_with(Vec::new(), SignalEquals::Never),
             sel: signal(Rc::default()),
-            typing: signal(None), typed: signal(String::new()), caret: signal(None),
+            typing: signal(None), typed: signal(Rc::default()), mood: signal(Mood::default()), caret: signal(None),
             guides: signal(Rc::default()), area: signal((0.0, 0.0)), zoom: signal(0.0),
             dress: computed(move || Rc::new(now.with(|f| if tpl {
                 let look = f.deck.look.clone().unwrap_or_default();
@@ -350,8 +354,8 @@ impl Show {
     /// Tinggi tulisan buatan sendiri mengikuti isinya.
     fn fit(&self, e: &mut El, d: &Dress, picked: &Picked) {
         if e.t == T::Text && e.hint.is_empty() {
-            let (text, spans) = untracked(|| told(&e.runs, |l| self.tell(l, picked)));
-            e.h = lay(e, &text, &spans, &d.theme).tall.ceil();
+            let said = untracked(|| told(&e.runs, |l| self.tell(l, picked)));
+            e.h = lay(e, &said, &d.theme).tall.ceil();
         }
     }
     pub fn change_slide(&self, tag: &str, f: impl FnOnce(&mut Slide)) {
@@ -527,11 +531,14 @@ impl Show {
         }
         self.finish();
         let picked = self.here.get_untracked().picked.clone();
-        let text = if e.ph { String::new() } else { untracked(|| told(&e.runs, |l| self.tell(l, &picked)).0) };
+        let said = if e.ph { Told::default() } else { untracked(|| told(&e.runs, |l| self.tell(l, &picked))) };
+        let at = self.caret.get_untracked().filter(|c| c.0 == id).map_or(usize::MAX, |c| c.1 as usize);
+        let quill = Quill::new(&said, &e.li, at, (e.b >= 600 && !e.f, e.f));
         batch(|| {
             self.pick(vec![id.into()]);
-            self.typed.set(text);
-            self.typing.set(Some(Typing { id: id.into(), was: e.runs }));
+            self.typed.set(Rc::new(quill.read()));
+            self.mood.set(quill.mood());
+            self.typing.set(Some(Typing { id: id.into(), was: e.runs, quill }));
         });
     }
     /// Selesai mengetik. Tulisan bawaan yang dikosongkan kembali jadi tempat kosong, dan buatan sendiri yang kosong dihapus.
@@ -541,7 +548,8 @@ impl Show {
     /// keep: tulisan yang kosong dibiarkan, karena akan langsung diisi.
     fn settle(&self, keep: bool) {
         let Some(t) = self.typing.get_untracked() else { return };
-        let text = self.typed.get_untracked();
+        let (said, pars) = (*self.typed.get_untracked()).clone();
+        let text = &said.s;
         self.typing.set(None);
         let Some((_, e)) = self.find(&t.id) else { return };
         if text.is_empty() && e.hint.is_empty() && !keep {
@@ -554,10 +562,78 @@ impl Show {
             return;
         }
         let picked = self.here.get_untracked().picked.clone();
-        let runs = untracked(|| split(&t.was, |l| self.tell(l, &picked), &text));
+        let runs = untracked(|| tint(split(&t.was, |l| self.tell(l, &picked), text), &said));
         // Tulisan yang tidak diubah tidak perlu jadi langkah baru.
-        if untracked(|| told(&t.was, |l| self.tell(l, &picked)).0) != text || e.ph != text.is_empty() {
-            self.change("", &[t.id], |e| (e.ph, e.runs) = (text.is_empty(), runs.clone()));
+        if untracked(|| told(&t.was, |l| self.tell(l, &picked))).same(&said) && trim(e.li.clone()) == pars && e.ph == text.is_empty() {
+            return;
+        }
+        self.change("", &[t.id], |e| (e.ph, e.runs, e.li) = (text.is_empty(), runs.clone(), pars.clone()));
+    }
+    /// Isi tulisan yang sedang diketik berubah, atau kursornya berpindah.
+    pub fn heard(&self) {
+        let Some(t) = self.typing.get_untracked() else { return };
+        batch(|| {
+            let now = t.quill.read();
+            if self.typed.with_untracked(|x| **x != now) {
+                self.typed.set(Rc::new(now));
+            }
+            let mood = t.quill.mood();
+            if self.mood.with_untracked(|m| *m != mood) {
+                self.mood.set(mood);
+            }
+            self.caret.set(Some((t.id.clone(), t.quill.caret())));
+        });
+    }
+    /// Tulisan yang sedang diketik, kalau yang diubah hanya bagian yang ditandai. Yang masih kosong diubah seluruhnya.
+    fn part(&self) -> Option<Quill> {
+        self.typing.get_untracked().filter(|_| self.mood.with_untracked(|m| !m.blank)).map(|t| t.quill)
+    }
+    fn words(&self) -> Vec<String> {
+        self.chosen().into_iter().filter(|e| e.t == T::Text).map(|e| e.id).collect()
+    }
+    /// Ubah gaya yang ditandai saat mengetik, atau seluruh tulisan yang dipilih. tag: langkah yang menyatu, misalnya selama warnanya digeser.
+    pub fn wear(&self, tag: &str, w: &Wear) {
+        if let Some(q) = self.part() {
+            q.wear(w, false);
+            // Kotak isian warna tetap memegang kursornya.
+            if tag.is_empty() {
+                q.pad.focus();
+            }
+            return;
+        }
+        let ids = self.words();
+        self.change(&if tag.is_empty() { String::new() } else { format!("{tag} {}", ids.join(" ")) }, &ids, |e| {
+            match w {
+                Wear::Bold(_) if e.f => return,
+                Wear::Bold(on) => e.b = if *on { 700 } else { 0 },
+                Wear::Color(c) => e.c = c.clone(),
+                _ => {}
+            }
+            let (base, all) = (e.b >= 600, w.clone());
+            e.wear(|l| match &all {
+                Wear::Color(_) => l.c.clear(),
+                all => all.on(l, base),
+            });
+        });
+        self.resume(w);
+    }
+    /// Setelah seluruh tulisannya diubah, yang diketik berikutnya ikut.
+    fn resume(&self, w: &Wear) {
+        let Some(t) = self.typing.get_untracked() else { return };
+        match w {
+            Wear::Bold(on) => t.quill.rebase(*on),
+            Wear::Color(_) => {}
+            _ => t.quill.wear(w, false),
+        }
+        t.quill.pad.focus();
+    }
+    /// Ubah tanda paragraf yang ditandai saat mengetik, atau semua paragraf yang dipilih.
+    pub fn mark(&self, f: impl Fn(Par) -> Par) {
+        if let Some(t) = self.typing.get_untracked() {
+            t.quill.mark(f);
+            t.quill.pad.focus();
+        } else {
+            self.change("", &self.words(), |e| e.mark(&f));
         }
     }
     /// Pasang angka yang mengikuti data di dalam tulisan yang dipilih, di tempat kursor terakhirnya.
@@ -567,8 +643,8 @@ impl Show {
         let picked = self.here.get_untracked().picked.clone();
         let at = self.caret.get_untracked().filter(|c| c.0 == id).map(|c| c.1);
         let runs = if e.ph { Vec::new() } else { e.runs.clone() };
-        let runs = untracked(|| place(&runs, |l| self.tell(l, &picked), at, Run::Live { live, s }));
-        self.change("", &[id.to_string()], |e| (e.ph, e.runs) = (false, runs.clone()));
+        let runs = untracked(|| place(&runs, |l| self.tell(l, &picked), at, Run::live(live, s)));
+        self.change("", &[id.to_string()], |e| e.fill(runs.clone()));
     }
 
     // Slidenya
@@ -858,7 +934,7 @@ impl Show {
         for x in &mut deck.slides {
             let picked = x.picked.clone();
             for r in x.els.iter_mut().flat_map(|e| &mut e.runs) {
-                if let Run::Live { live, s } = r && let Some(t) = untracked(|| self.tell(live, &picked)) {
+                if let Run::Live { live, s, .. } = r && let Some(t) = untracked(|| self.tell(live, &picked)) {
                     *s = t;
                 }
             }
@@ -996,7 +1072,7 @@ fn place(runs: &[Run], live: impl Fn(&Link) -> Option<String>, at: Option<u32>, 
     let Some(mut left) = at.map(|a| a as usize) else {
         let mut out = runs.to_vec();
         // Angka tidak boleh menempel ke kata sebelumnya.
-        if let Some(Run::Word(w)) = out.last_mut().filter(|r| matches!(r, Run::Word(w) if !w.ends_with(char::is_whitespace))) {
+        if let Some(Run::Word(w) | Run::Part { w, .. }) = out.last_mut() && !w.ends_with(char::is_whitespace) {
             w.push(' ');
         }
         out.push(new);
@@ -1005,25 +1081,26 @@ fn place(runs: &[Run], live: impl Fn(&Link) -> Option<String>, at: Option<u32>, 
     let (mut out, mut new) = (Vec::new(), Some(new));
     for r in runs {
         let shown = match r {
-            Run::Word(w) => w.clone(),
-            Run::Live { live: l, s } => live(l).unwrap_or_else(|| s.clone()),
+            Run::Live { live: l, s, .. } => live(l).unwrap_or_else(|| s.clone()),
+            word => word.text().into(),
         };
         let long = shown.encode_utf16().count();
         if new.is_some() && left <= long {
-            match r {
-                Run::Word(w) => {
-                    let mut units = 0;
-                    let cut = w.char_indices().find(|(_, c)| {
-                        let here = units >= left;
-                        units += c.len_utf16();
-                        here
-                    }).map_or(w.len(), |(i, _)| i);
-                    let parts = [Some(Run::word(&w[..cut])), new.take(), Some(Run::word(&w[cut..]))];
-                    out.extend(parts.into_iter().flatten().filter(|r| !matches!(r, Run::Word(w) if w.is_empty())));
-                }
+            // Angkanya memakai gaya tulisan di sekitarnya.
+            let new = new.take().map(|n| n.dressed(r.look()));
+            if let Run::Live { .. } = r {
                 // Di dalam angka lain: taruh sesudahnya, kecuali kursornya tepat di depannya.
-                live if left == 0 => out.extend([new.take(), Some(live.clone())].into_iter().flatten()),
-                live => out.extend([Some(live.clone()), new.take()].into_iter().flatten()),
+                let both = [Some(r.clone()), new];
+                if left == 0 { out.extend(both.into_iter().rev().flatten()) } else { out.extend(both.into_iter().flatten()) }
+            } else {
+                let mut units = 0;
+                let cut = shown.char_indices().find(|(_, c)| {
+                    let here = units >= left;
+                    units += c.len_utf16();
+                    here
+                }).map_or(shown.len(), |(i, _)| i);
+                let part = |s: &str| (!s.is_empty()).then(|| Run::part(s, r.look()));
+                out.extend([part(&shown[..cut]), new, part(&shown[cut..])].into_iter().flatten());
             }
         } else {
             out.push(r.clone());
@@ -1037,10 +1114,11 @@ fn place(runs: &[Run], live: impl Fn(&Link) -> Option<String>, at: Option<u32>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deck::Flair;
 
     #[test]
     fn a_number_lands_where_the_caret_was() {
-        let live = |card: i64| Run::Live { live: Link { card, ..Link::default() }, s: "12".into() };
+        let live = |card: i64| Run::live(Link { card, ..Link::default() }, "12");
         let none = |_: &Link| None;
         let runs = [Run::word("Caf\u{e9} \u{1f600} sold"), live(1)];
         assert_eq!(place(&runs, none, Some(8), live(2)), [Run::word("Caf\u{e9} \u{1f600} "), live(2), Run::word("sold"), live(1)]);
@@ -1049,6 +1127,9 @@ mod tests {
         assert_eq!(place(&runs, none, Some(99), live(2))[1..], [live(1), live(2)]);
         assert_eq!(place(&[Run::word("Sold")], none, None, live(2)), [Run::word("Sold "), live(2)]);
         assert_eq!(place(&[], none, Some(0), live(2)), [live(2)]);
+        // Di tengah kata yang bergaya, angkanya ikut bergaya.
+        let red = Flair { c: "#ff0000".into(), ..Flair::default() };
+        assert_eq!(place(&[Run::part("Sold", red.clone())], none, Some(2), live(2)), [Run::part("So", red.clone()), live(2).dressed(red.clone()), Run::part("ld", red)]);
     }
 
     #[test]

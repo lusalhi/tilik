@@ -46,12 +46,120 @@ pub struct Link {
 pub enum Run {
     Word(String),
     /// `s`: tulisannya saat angka ini dipasang. Dipakai selama datanya belum terbaca.
-    Live { live: Link, s: String },
+    Live { live: Link, s: String, #[serde(flatten)] look: Flair },
+    /// Tulisan biasa dengan gaya sendiri.
+    Part { w: String, #[serde(flatten)] look: Flair },
 }
 impl Run {
     pub fn word(s: &str) -> Run {
         Run::Word(s.into())
     }
+    pub fn part(s: &str, look: Flair) -> Run {
+        if look == Flair::default() { Run::word(s) } else { Run::Part { w: s.into(), look } }
+    }
+    pub fn live(live: Link, s: impl Into<String>) -> Run {
+        Run::Live { live, s: s.into(), look: Flair::default() }
+    }
+    /// Tulisannya, seperti yang terakhir dicatat.
+    pub fn text(&self) -> &str {
+        match self {
+            Run::Word(s) | Run::Live { s, .. } | Run::Part { w: s, .. } => s,
+        }
+    }
+    pub fn look(&self) -> Flair {
+        match self {
+            Run::Word(_) => Flair::default(),
+            Run::Live { look, .. } | Run::Part { look, .. } => look.clone(),
+        }
+    }
+    pub fn dressed(self, look: Flair) -> Run {
+        match self {
+            Run::Word(w) | Run::Part { w, .. } => Run::part(&w, look),
+            Run::Live { live, s, .. } => Run::Live { live, s, look },
+        }
+    }
+}
+
+/// Gaya sebagian tulisan, yang berbeda dari gaya elemennya.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flair {
+    /// Tebal atau tidak. Kosong: mengikuti elemennya.
+    #[serde(skip_serializing_if = "plain")]
+    pub b: Option<bool>,
+    #[serde(skip_serializing_if = "plain")]
+    pub i: bool,
+    #[serde(skip_serializing_if = "plain")]
+    pub u: bool,
+    #[serde(skip_serializing_if = "plain")]
+    pub c: String,
+}
+
+/// Tanda di depan sebuah paragraf.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sign {
+    #[default]
+    None,
+    Dot,
+    Num,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Par {
+    #[serde(skip_serializing_if = "plain")]
+    pub k: Sign,
+    /// Tingkatnya. 0 yang paling luar.
+    #[serde(skip_serializing_if = "plain")]
+    pub lv: u8,
+}
+impl Par {
+    /// Tingkat terdalam. PowerPoint juga mengenal lima tingkat di jenis slidenya.
+    pub const DEEP: u8 = 4;
+    pub fn sign(self, k: Sign) -> Par {
+        if k == Sign::None { Par::default() } else { Par { k, ..self } }
+    }
+    /// Lebih dalam atau lebih luar. Hanya untuk yang bertanda.
+    pub fn step(self, by: i8) -> Par {
+        if self.k == Sign::None { self } else { Par { lv: self.lv.saturating_add_signed(by).min(Par::DEEP), ..self } }
+    }
+}
+/// Yang tertulis di depan tiap paragraf. lines: isi paragrafnya. Yang kosong tidak ikut dihitung, seperti di PowerPoint.
+pub fn labels<'a>(pars: &[Par], lines: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = [0usize; Par::DEEP as usize + 1];
+    lines.enumerate().map(|(i, line)| {
+        let Par { k, lv } = pars.get(i).copied().unwrap_or_default();
+        let lv = lv.min(Par::DEEP) as usize;
+        if k != Sign::Num {
+            seen[lv..].fill(0);
+            return if k == Sign::Dot { "\u{2022}".into() } else { String::new() };
+        }
+        seen[lv + 1..].fill(0);
+        let n = seen[lv] + 1;
+        if !line.is_empty() {
+            seen[lv] = n;
+        }
+        match lv % 3 {
+            0 => format!("{n}."),
+            1 => format!("{}.", letters(n)),
+            _ => format!("{}.", roman(n)),
+        }
+    }).collect()
+}
+fn letters(n: usize) -> String {
+    // Setelah z, PowerPoint mengulang hurufnya: aa, bb, cc.
+    let c = (b'a' + ((n - 1) % 26) as u8) as char;
+    c.to_string().repeat((n - 1) / 26 + 1)
+}
+fn roman(mut n: usize) -> String {
+    let mut out = String::new();
+    for (v, s) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+        while n >= v {
+            out += s;
+            n -= v;
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -75,6 +183,9 @@ pub struct El {
     // Tulisan.
     #[serde(skip_serializing_if = "plain")]
     pub runs: Vec<Run>,
+    /// Tanda tiap paragrafnya, dari yang pertama. Yang tidak disebut tidak bertanda.
+    #[serde(skip_serializing_if = "plain")]
+    pub li: Vec<Par>,
     /// Ukuran huruf.
     #[serde(skip_serializing_if = "plain")]
     pub s: f64,
@@ -156,6 +267,68 @@ impl El {
     /// Isinya angka saja.
     fn number(&self) -> bool {
         matches!(self.runs.as_slice(), [Run::Live { .. }])
+    }
+    /// Tanda semua paragrafnya, sebanyak paragrafnya.
+    pub fn pars(&self) -> Vec<Par> {
+        let n = 1 + self.runs.iter().map(|r| r.text().matches('\n').count()).sum::<usize>();
+        (0..n).map(|i| self.li.get(i).copied().unwrap_or_default()).collect()
+    }
+    /// Ubah tanda semua paragrafnya.
+    pub fn mark(&mut self, f: impl Fn(Par) -> Par) {
+        self.li = trim(self.pars().into_iter().map(f).collect());
+    }
+    /// Isi tulisannya. Tanda di tempat kosong menjadi tanda semua paragraf yang mengisinya.
+    pub fn fill(&mut self, runs: Vec<Run>) {
+        let first = self.li.first().copied().filter(|_| self.ph).unwrap_or_default();
+        (self.ph, self.runs) = (false, runs);
+        if first != Par::default() {
+            self.mark(|_| first);
+        }
+    }
+    /// Gaya tiap bagian yang terlihat.
+    fn looks(&self) -> impl Iterator<Item = Flair> {
+        self.runs.iter().filter(|r| !r.text().trim().is_empty()).map(Run::look)
+    }
+    fn all(&self, or: bool, f: impl Fn(&Flair) -> bool) -> bool {
+        let mut any = false;
+        let all = self.looks().all(|l| {
+            any = true;
+            f(&l)
+        });
+        if any { all } else { or }
+    }
+    pub fn bold(&self) -> bool {
+        self.all(self.b >= 600, |l| l.b.unwrap_or(self.b >= 600))
+    }
+    pub fn slant(&self) -> bool {
+        self.all(false, |l| l.i)
+    }
+    pub fn line(&self) -> bool {
+        self.all(false, |l| l.u)
+    }
+    /// Warna semua tulisannya. Kosong: berbeda-beda.
+    pub fn tone(&self) -> String {
+        let own = if self.c.is_empty() { "ink" } else { &self.c };
+        let mut all: Vec<String> = self.looks().map(|l| if l.c.is_empty() { own.into() } else { l.c }).collect();
+        all.dedup();
+        match &all[..] {
+            [] => own.into(),
+            [one] => one.clone(),
+            _ => String::new(),
+        }
+    }
+    /// Tanda semua paragrafnya. Kosong: berbeda-beda.
+    pub fn sign(&self) -> Option<Sign> {
+        let all = self.pars();
+        all.iter().all(|p| p.k == all[0].k).then(|| all[0].k)
+    }
+    /// Ubah gaya semua tulisannya.
+    pub fn wear(&mut self, f: impl Fn(&mut Flair)) {
+        self.runs = std::mem::take(&mut self.runs).into_iter().map(|r| {
+            let mut look = r.look();
+            f(&mut look);
+            r.dressed(look)
+        }).collect();
     }
     pub fn table(&self) -> bool {
         self.t == T::Chart && matches!(self.viz["type"].as_str(), Some("table" | "pivot"))
@@ -394,7 +567,14 @@ impl Deck {
                 }
                 if let Some(i) = have.iter().position(fits) {
                     let o = have.remove(i);
-                    *e = if e.ph { El { ph: false, runs: o.runs, ..e.clone() } } else { El { id: e.id.clone(), x: e.x, y: e.y, w: e.w, h: e.h, ..o } };
+                    *e = if e.ph { {
+                        let mut n = e.clone();
+                        n.fill(o.runs);
+                        if !o.li.is_empty() {
+                            n.li = o.li;
+                        }
+                        n
+                    } } else { El { id: e.id.clone(), x: e.x, y: e.y, w: e.w, h: e.h, ..o } };
                 }
             }
         }
@@ -427,31 +607,105 @@ impl Deck {
 pub fn cards_of(s: &Slide) -> Vec<i64> {
     let mut out: Vec<i64> = s.els.iter().flat_map(|e| e.card.into_iter().chain(e.runs.iter().filter_map(|r| match r {
         Run::Live { live, .. } => Some(live.card),
-        Run::Word(_) => None,
+        _ => None,
     }))).collect();
     out.sort_unstable();
     out.dedup();
     out
 }
 
-/// Tulisan yang tampil, dan letak tiap angka yang mengikuti data di dalamnya.
-pub fn told(runs: &[Run], live: impl Fn(&Link) -> Option<String>) -> (String, Vec<(usize, usize)>) {
-    let (mut s, mut spans) = (String::new(), Vec::new());
-    for r in runs {
-        match r {
-            Run::Word(w) => s += w,
-            Run::Live { live: l, s: was } => {
-                let from = s.len();
-                s += &live(l).unwrap_or_else(|| was.clone());
-                spans.push((from, s.len()));
+/// Tulisan yang tampil, letak tiap angka yang mengikuti data di dalamnya, dan letak tiap bagian yang bergaya sendiri.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Told {
+    pub s: String,
+    pub nums: Vec<(usize, usize)>,
+    pub looks: Vec<(usize, usize, Flair)>,
+}
+impl std::convert::From<&str> for Told {
+    fn from(s: &str) -> Told {
+        Told { s: s.into(), ..Told::default() }
+    }
+}
+impl Told {
+    /// Tambah sepotong di ujungnya.
+    pub fn push(&mut self, s: &str, look: Flair) {
+        // Pergantian barisnya sendiri tidak bergaya, sama seperti saat diketik.
+        for (i, line) in s.split('\n').enumerate() {
+            if i > 0 {
+                self.s.push('\n');
+            }
+            let from = self.s.len();
+            self.s += line;
+            if line.is_empty() || look == Flair::default() {
+                continue;
+            }
+            match self.looks.last_mut().filter(|l| l.1 == from && l.2 == look) {
+                Some(l) => l.1 = self.s.len(),
+                None => self.looks.push((from, self.s.len(), look.clone())),
             }
         }
     }
-    (s, spans)
+    /// Tulisan dan gayanya sama. Letak angkanya tidak dibandingkan.
+    pub fn same(&self, o: &Told) -> bool {
+        self.s == o.s && self.looks == o.looks
+    }
+    /// Potong bagian ini menurut gayanya.
+    pub fn cut(&self, a: usize, b: usize) -> Vec<(usize, usize, Flair)> {
+        let (mut out, mut at) = (Vec::new(), a);
+        for (p, q, look) in self.looks.iter().filter(|l| l.0 < b && l.1 > a) {
+            let (p, q) = ((*p).max(a), (*q).min(b));
+            if p > at {
+                out.push((at, p, Flair::default()));
+            }
+            out.push((p, q, look.clone()));
+            at = q;
+        }
+        if at < b {
+            out.push((at, b, Flair::default()));
+        }
+        out
+    }
+}
+pub fn told(runs: &[Run], live: impl Fn(&Link) -> Option<String>) -> Told {
+    let mut out = Told::default();
+    for r in runs {
+        if let Run::Live { live: l, s: was, look } = r {
+            let from = out.s.len();
+            out.push(&live(l).unwrap_or_else(|| was.clone()), look.clone());
+            out.nums.push((from, out.s.len()));
+        } else {
+            out.push(r.text(), r.look());
+        }
+    }
+    out
+}
+/// Tanda paragraf tanpa sisa kosong di ujungnya.
+pub fn trim(mut l: Vec<Par>) -> Vec<Par> {
+    while l.last().is_some_and(plain) {
+        l.pop();
+    }
+    l
+}
+/// Pasang lagi gaya tiap bagian tulisan yang selesai diketik.
+pub fn tint(runs: Vec<Run>, t: &Told) -> Vec<Run> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    for r in runs {
+        let end = at + r.text().len();
+        let all = t.cut(at, end);
+        if let Run::Live { .. } = r {
+            // Sebuah angka hanya punya satu gaya.
+            let look = all.into_iter().next().map(|x| x.2).unwrap_or_default();
+            out.push(r.dressed(look));
+        } else {
+            out.extend(all.into_iter().map(|(a, b, look)| Run::part(&t.s[a..b], look)));
+        }
+        at = end;
+    }
+    out
 }
 /// Pecah lagi tulisan yang selesai diketik. Angka yang masih utuh tetap mengikuti datanya, yang diubah jadi tulisan biasa.
 pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) -> Vec<Run> {
-    let (was, spans) = told(old, live);
+    let Told { s: was, nums, .. } = told(old, live);
     let links = old.iter().filter_map(|r| if let Run::Live { live, .. } = r { Some(live) } else { None });
     // Awal dan akhir yang tidak disentuh letaknya pasti. Di antaranya, angka yang sama bisa muncul lebih dari sekali.
     let head = same(was.chars(), text.chars());
@@ -459,7 +713,7 @@ pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) ->
     // Angka yang ditempeli angka lain sudah jadi angka yang berbeda.
     let glued = |s: &str, a: usize, b: usize| s[..a].ends_with(|c: char| c.is_ascii_digit()) || s[b..].starts_with(|c: char| c.is_ascii_digit());
     let (mut out, mut from) = (Vec::new(), 0);
-    for (link, (a, b)) in links.zip(spans) {
+    for (link, (a, b)) in links.zip(nums) {
         let shown = &was[a..b];
         let fits = |i: &usize| *i >= from && (glued(&was, a, b) || !glued(text, *i, *i + shown.len()));
         let at = if shown.is_empty() {
@@ -477,7 +731,7 @@ pub fn split(old: &[Run], live: impl Fn(&Link) -> Option<String>, text: &str) ->
         if i > from {
             out.push(Run::word(&text[from..i]));
         }
-        out.push(Run::Live { live: link.clone(), s: shown.into() });
+        out.push(Run::live(link.clone(), shown));
         from = i + shown.len();
     }
     if from < text.len() {
@@ -585,7 +839,7 @@ pub fn spread(all: &[El], tall: bool) -> Vec<Put> {
 pub fn blend(all: &[El]) -> El {
     let Some(first) = all.first() else { return El::default() };
     let same = |f: fn(&El, &El) -> bool| all.iter().all(|e| f(e, first));
-    let color = |e: &El| if !e.c.is_empty() { e.c.clone() } else { if e.t == T::Text { "ink" } else { "p" }.into() };
+    let color = |e: &El| if e.t == T::Text { e.tone() } else if !e.c.is_empty() { e.c.clone() } else { "p".into() };
     El {
         c: if all.iter().all(|e| color(e) == color(first)) { color(first) } else { String::new() },
         s: if same(|e, f| e.s == f.s) { first.s } else { f64::NAN },
@@ -594,6 +848,13 @@ pub fn blend(all: &[El]) -> El {
         // Tebalnya hanya berarti untuk tulisan yang bukan judul.
         b: all.iter().filter(|e| !e.f).map(|e| e.b).min().unwrap_or(first.b),
         shadow: all.iter().all(|e| e.shadow),
+        // Dua baris yang mewakili semuanya.
+        runs: vec![Run::part("-\n-", Flair { b: Some(all.iter().filter(|e| !e.f).all(El::bold)), i: all.iter().all(El::slant), u: all.iter().all(El::line), c: String::new() })],
+        li: match all.iter().map(El::sign).reduce(|a, b| a.filter(|_| a == b)).flatten() {
+            Some(k) => trim(vec![Par { k, lv: 0 }; 2]),
+            // Berbeda-beda: dua paragraf yang tandanya juga berbeda.
+            None => vec![Par { k: Sign::Dot, lv: 0 }, Par { k: Sign::Num, lv: 0 }],
+        },
         ..first.clone()
     }
 }
@@ -732,7 +993,7 @@ mod tests {
     #[test]
     fn numbers_and_tables_go_to_their_own_spots() {
         let (dress, mut d) = (Dress::tilik("nila"), Deck::default());
-        let live = Run::Live { live: Link { card: 2, ..Link::default() }, s: "42".into() };
+        let live = Run::live(Link { card: 2, ..Link::default() }, "42");
         let table = El { t: T::Chart, card: Some(3), viz: json!({ "type": "table" }), ..text("", false) };
         let s = Slide { els: vec![text("Hello", true), El { runs: vec![live.clone()], ..text("", true) }, table], ..Slide::default() };
         let n = d.change(&s, dress.kind("Big number").unwrap());
@@ -862,11 +1123,75 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_is_saved_as_before_and_styled_text_comes_back() {
+        let look = Flair { b: Some(true), c: "p~40".into(), ..Flair::default() };
+        let e = El { t: T::Text, runs: vec![Run::word("Up "), Run::part("a lot", look.clone()), Run::live(Link { card: 3, ..Link::default() }, "12").dressed(Flair { i: true, ..Flair::default() })], li: vec![Par { k: Sign::Num, lv: 1 }], ..El::default() };
+        let v = json!(e);
+        assert_eq!(v["runs"][0], "Up ");
+        assert_eq!(v["runs"][1], json!({ "w": "a lot", "b": true, "c": "p~40" }));
+        assert_eq!(v["li"], json!([{ "k": "num", "lv": 1 }]));
+        assert_eq!(serde_json::from_value::<El>(v).unwrap(), e);
+        // Yang tersimpan sebelum ada gaya per kata.
+        let old: El = serde_json::from_value(json!({ "t": "text", "runs": ["Up ", { "live": { "card": 3 }, "s": "12" }] })).unwrap();
+        assert_eq!(old.runs, [Run::word("Up "), Run::live(Link { card: 3, ..Link::default() }, "12")]);
+        assert!(json!(old).get("li").is_none());
+    }
+    #[test]
+    fn numbers_in_a_list_count_per_level() {
+        let par = |c: char| match c {
+            '.' => Par { k: Sign::Dot, lv: 0 },
+            '-' => Par::default(),
+            c => Par { k: Sign::Num, lv: c as u8 - b'0' },
+        };
+        let run = |s: &str, lines: &str| labels(&s.chars().map(par).collect::<Vec<_>>(), lines.split('|')).join(" ");
+        assert_eq!(run("0011200", "a|b|c|d|e|f|g"), "1. 2. a. b. i. 3. 4.");
+        assert_eq!(run("0-0", "a|b|c"), "1.  1.");
+        assert_eq!(run("0.0", "a|b|c"), "1. \u{2022} 1.");
+        // Baris yang kosong tidak memakan nomor.
+        assert_eq!(run("000", "a||c"), "1. 2. 2.");
+        assert_eq!((letters(27), roman(14)), ("aa".into(), "xiv".into()));
+    }
+    #[test]
+    fn styles_stay_on_their_words_and_numbers_stay_linked() {
+        let red = Flair { c: "#ff0000".into(), ..Flair::default() };
+        let mut t = Told::from("Up ");
+        t.push("12\nmore", red.clone());
+        assert_eq!(t.looks, [(3, 5, red.clone()), (6, 10, red.clone())]);
+        let live = Run::live(Link { card: 1, ..Link::default() }, "12");
+        assert_eq!(tint(vec![Run::word("Up "), live.clone(), Run::word("\nmore")], &t), [Run::word("Up "), live.dressed(red.clone()), Run::word("\n"), Run::part("more", red)]);
+    }
+    #[test]
+    fn an_empty_spot_passes_its_bullets_on() {
+        let dot = Par { k: Sign::Dot, lv: 0 };
+        let mut e = El { ph: true, li: vec![dot], ..text("", false) };
+        e.fill(vec![Run::word("One\nTwo")]);
+        assert_eq!((e.ph, &e.li[..]), (false, &[dot, dot][..]));
+        // Yang sudah berisi mengikuti isinya sendiri.
+        e.fill(vec![Run::word("One\nTwo\nThree")]);
+        assert_eq!(e.li, [dot, dot]);
+        e.mark(|p| p.step(1));
+        assert_eq!(e.li, [Par { lv: 1, ..dot }, Par { lv: 1, ..dot }]);
+        e.mark(|p| p.sign(Sign::None));
+        assert!(e.li.is_empty());
+    }
+    #[test]
+    fn several_texts_are_bold_only_when_all_of_them_are() {
+        let bold = El { runs: vec![Run::part("One", Flair { b: Some(true), ..Flair::default() }), Run::word("\n")], ..text("", false) };
+        assert!(bold.bold() && !text("Two", false).bold());
+        assert!(blend(&[bold.clone(), El { b: 700, ..text("Two", false) }]).bold());
+        assert!(!blend(&[bold.clone(), text("Two", false)]).bold());
+        assert_eq!(blend(&[bold.clone(), text("Two", false)]).sign(), Some(Sign::None));
+        let mut dots = bold.clone();
+        dots.mark(|p| p.sign(Sign::Dot));
+        assert_eq!((dots.sign(), blend(&[dots.clone(), bold]).sign()), (Some(Sign::Dot), None));
+    }
+
+    #[test]
     fn typing_keeps_the_numbers_that_were_not_touched() {
-        let live = |card: i64, s: &str| Run::Live { live: Link { card, ..Link::default() }, s: s.into() };
+        let live = |card: i64, s: &str| Run::live(Link { card, ..Link::default() }, s);
         let old = [Run::word("Revenue "), live(1, "10"), Run::word(" of "), live(2, "20")];
         let now = |l: &Link| (l.card == 1).then(|| "12".to_string());
-        assert_eq!(told(&old, now), ("Revenue 12 of 20".into(), vec![(8, 10), (14, 16)]));
+        assert_eq!(told(&old, now), Told { nums: vec![(8, 10), (14, 16)], ..Told::from("Revenue 12 of 20") });
         assert_eq!(split(&old, now, "Up to 12 from 20!"), [Run::word("Up to "), live(1, "12"), Run::word(" from "), live(2, "20"), Run::word("!")]);
         assert_eq!(split(&old, now, "Up to 13 from 20"), [Run::word("Up to 13 from "), live(2, "20")]);
         assert!(split(&old, now, "").is_empty());

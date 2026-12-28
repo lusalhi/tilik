@@ -94,6 +94,11 @@ impl Pen<'_> {
     }
     fn word(&mut self, g: &mut Surface, t: &Word) {
         let all = self.faces.set(&t.s, &t.font, t.b, t.z, t.gap);
+        if t.i {
+            // Hurufnya dimiringkan dari garis dasarnya, sama seperti di layar.
+            let lean = 14f64.to_radians().tan();
+            g.push_transform(&Transform::from_row(1.0, 0.0, -lean as f32, 1.0, (lean * t.y) as f32, 0.0));
+        }
         // Tepinya digambar sebagai garis, supaya tulisannya tidak tercatat dua kali.
         for halo in [true, false] {
             let mut x = t.x;
@@ -110,6 +115,9 @@ impl Pen<'_> {
                 g.draw_glyphs(point(x, t.y), &p.glyphs, p.font.clone(), &p.text, t.z as f32, halo);
                 x += p.wide;
             }
+        }
+        if t.i {
+            g.pop();
         }
     }
     fn draw(&mut self, g: &mut Surface, ops: &[Op]) {

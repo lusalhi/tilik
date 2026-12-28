@@ -1,17 +1,21 @@
 //! Kanvas slide: menggambar, memilih, menggeser, mengubah ukuran, dan mengetik langsung di tempatnya.
 use crate::clip;
 use crate::data::dropped;
-use crate::deck::{El, GRIPS, Grip, H, Rect, Run, T, W, slide_to, stretch, told};
+use crate::deck::{Dress, El, Flair, GRIPS, Grip, H, Rect, Run, T, W, slide_to, stretch, told};
 use crate::hue::solid;
 use crate::look::*;
 use crate::over::{Row, choice, item, risky};
 use crate::picks;
+use crate::quill::code;
+use crate::sketch::Sketch;
 use crate::slides::{Show, Zone, stroke};
 use crate::soft::*;
-use crate::stage::{Lines, lay, sized};
+use crate::stage::{Lines, draw_sign, lay, sized};
 use crate::ui::*;
-use nsh_core::element::input;
+use nsh_base::rich_editor::view::{PartStyles, RichEditorChange, RichEditorSelection, RichEditorStyles, rich_editor};
+use nsh_base::text_view::PartStyle;
 use nsh_core::prelude::*;
+use nsh_core::element::StyleRefinement;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -59,23 +63,7 @@ fn others(s: Show, but: &[String]) -> Vec<Rect> {
 }
 /// Letak kursor di sebuah tulisan yang ditunjuk, dalam satuan UTF-16.
 fn caret_at(l: &Lines, text: &str, x: f64, y: f64) -> u32 {
-    let line = l.face.size * l.face.line;
-    let i = ((y / line).floor().max(0.0) as usize).min(l.rows.len().saturating_sub(1));
-    let mut from = 0;
-    for r in &l.rows[..i] {
-        from = text[from..].find(&r.s).map_or(from, |k| from + k + r.s.len());
-    }
-    let Some(r) = l.rows.get(i) else { return 0 };
-    from = text[from..].find(&r.s).map_or(from, |k| from + k);
-    let wide = |s: &str| crate::stage::span_of(&l.face, s);
-    let mut best = (f64::MAX, 0);
-    for k in r.s.char_indices().map(|c| c.0).chain([r.s.len()]) {
-        let d = (r.x + wide(&r.s[..k]) - x).abs();
-        if d < best.0 {
-            best = (d, k);
-        }
-    }
-    text[..from + best.1].encode_utf16().count() as u32
+    text[..l.caret(x, y)].encode_utf16().count() as u32
 }
 
 pub fn easel(s: Show) -> View {
@@ -309,13 +297,13 @@ pub fn easel(s: Show) -> View {
 /// Mulai mengetik di titik yang diklik, atau atur angkanya kalau yang diklik angka yang mengikuti data.
 fn write(s: Show, el: &El, x: f64, y: f64, page: (f64, f64)) {
     let (dress, picked) = (s.dress.get_untracked(), s.here.get_untracked().picked.clone());
-    let (text, spans) = untracked(|| told(&el.runs, |l| s.tell(l, &picked)));
-    let lines = lay(el, &text, &spans, &dress.theme);
+    let said = untracked(|| told(&el.runs, |l| s.tell(l, &picked)));
+    let lines = lay(el, &said, &dress.theme);
     let line = lines.face.size * lines.face.line;
     if !el.ph && let Some(n) = number_at(el, &lines, line, x, y) {
         return picks::number(s, &el.id, n, page);
     }
-    let caret = if el.ph { 0 } else { caret_at(&lines, &text, x, y) };
+    let caret = if el.ph { 0 } else { caret_at(&lines, &said.s, x, y) };
     s.caret.set(Some((el.id.clone(), caret)));
     s.start(&el.id);
 }
@@ -415,44 +403,98 @@ fn grip(s: Show, g: Grip, hold: Rc<RefCell<Option<Hold>>>, k: Memo<f64>, spot: M
         .child(view().w(p(14.0)).h(p(14.0)).rounded(p(4.5)).bg(HALO).items_center().justify_center().child(view().w(p(11.0)).h(p(11.0)).rounded(p(3.0)).border(p(2.0)).border_color(PICK).bg(HALO)))
 }
 
-/// Kotak ketik tepat di atas tulisannya, dengan huruf dan warna yang sama.
+/// Penyunting tepat di atas tulisannya, dengan huruf, warna, dan poin yang sama. Poinnya digambar sendiri supaya sama dengan di slidenya.
 fn writer(s: Show, id: String, k: Memo<f64>, spot: Memo<(f64, f64)>) -> View {
-    let el = computed(move || s.find_now(&id).map(|x| x.1));
-    let lines = computed(move || el.with(|e| e.as_ref().map(|e| s.typed.with(|t| lay(e, t, &[], &s.dress.get().theme)))));
-    let get = move |f: fn(&Lines) -> f64| lines.with(|l| l.as_ref().map_or(0.0, f));
-    let at = move || el.with(|e| e.as_ref().map(rect)).unwrap_or_default();
+    let Some(quill) = s.typing.with_untracked(|t| t.as_ref().map(|t| t.quill.clone())) else { return view() };
+    let el = computed(move || s.find_now(&id).map(|x| x.1).unwrap_or_default());
+    // Yang diketik belum masuk ke elemennya, jadi tandanya juga diambil dari yang sedang diketik.
+    let lines = computed(move || el.with(|e| s.typed.with(|t| lay(&El { li: t.1.clone(), ..e.clone() }, &t.0, &s.dress.get().theme))));
+    let at = move || el.with(rect);
+    // Warna sebenarnya dari sebuah nama warna, di atas alasnya.
     let ink = computed(move || {
         let (here, every, dress) = (s.here.get(), s.every.get(), s.dress.get());
-        el.with(|e| e.as_ref().map(|e| {
-            let all = crate::deck::layers(&dress, &every, &here);
-            let below = all.iter().find(|l| l.el.id == e.id).map_or("bg", |l| l.below);
-            dress.theme.over(below).text(&e.c)
-        })).unwrap_or_default()
+        let below = el.with(|e| crate::deck::layers(&dress, &every, &here).iter().find(|l| l.el.id == e.id).map_or("bg".to_string(), |l| l.below.to_string()));
+        Inks { dress, below, own: el.with(|e| e.c.clone()) }
     });
-    let mine = el.with_untracked(|e| e.as_ref().map(|e| e.id.clone())).unwrap_or_default();
-    let own = mine.clone();
-    let start = move || s.caret.get_untracked().filter(|c| c.0 == own).map_or(s.typed.with_untracked(|t| t.encode_utf16().count() as u32), |c| c.1);
-    let tall = move || get(|l| l.tall).max(get(|l| l.face.size * l.face.line));
-    let me = mine.clone();
-    let face = computed(move || (lines.with(|l| l.as_ref().map_or(500, |l| l.face.weight)), el.with(|e| e.as_ref().map_or(String::new(), |e| e.a.clone()))));
+    let looks = move || {
+        let (k, ink) = (k.get(), ink.get());
+        let part = |f: &dyn Fn(StyleRefinement) -> StyleRefinement| PartStyle(f(StyleRefinement::default()).into());
+        lines.with(|l| el.with(|e| {
+            let face = &l.face;
+            let mut out = RichEditorStyles::default();
+            let main = solid(ink.of(""));
+            out.root = Some(part(&|x| x.p(p(0.0)).text_color(main)));
+            out.content = Some(part(&|x| x.p(p(0.0)).gap(p(0.0))));
+            out.caret = Some(part(&|x| x.bg(main)));
+            out.selection = Some(part(&|x| x.bg(fade(PICK, 0.28, 0.28))));
+            out.placeholder = Some(part(&|x| x.text_color(fade(main, 0.6, 0.6))));
+            let par = |pad: f64| {
+                let x = StyleRefinement::default().m(p(0.0)).p(p(0.0)).pl(p(pad * k)).font_family(SharedString::from(face.family.clone())).font_weight(FontWeight(face.weight))
+                    .text_size(p(face.size * k)).line_height(p(face.size * face.line * k)).text_color(main);
+                match e.a.as_str() {
+                    "mid" => x.text_center(),
+                    "end" => x.text_right(),
+                    _ => x,
+                }.into()
+            };
+            let mut nodes = std::collections::BTreeMap::from([("paragraph".to_string(), par(0.0))]);
+            let mut marks = std::collections::BTreeMap::new();
+            s.typed.with(|t| {
+                for (p, pad) in t.1.iter().zip(&l.pads) {
+                    nodes.insert(format!("paragraph[li={}]", code(*p)), par(*pad));
+                }
+                for (_, _, look) in t.0.looks.iter().filter(|x| !x.2.c.is_empty()) {
+                    marks.insert(format!("ink[c={}]", look.c), StyleRefinement::default().text_color(solid(ink.of(&look.c))).into());
+                }
+            });
+            for on in [true, false] {
+                let bold = face.with(&Flair { b: Some(on), ..Flair::default() }, e.f).weight;
+                marks.insert(format!("bold[on={on}]"), StyleRefinement::default().font_weight(FontWeight(bold)).into());
+            }
+            marks.insert("italic".into(), StyleRefinement::default().italic().into());
+            marks.insert("line".into(), StyleRefinement::default().underline().into());
+            (out.nodes, out.marks) = (Some(PartStyles(nodes)), Some(PartStyles(marks)));
+            out
+        }))
+    };
+    crate::quill::listen(move |what| if what == "save" {
+        if s.tpl { crate::maker::save(s) } else { s.save() }
+    } else {
+        s.finish();
+        s.zone.set(Zone::Canvas);
+    });
+    let tall = move || lines.with(|l| l.tall.max(l.face.size * l.face.line));
+    // Tanda poinnya boleh keluar dari kotaknya, misalnya di tulisan yang rata tengah.
+    const OUT: f64 = 200.0;
+    let signs = canvas(move || {
+        let (mut g, ink, k) = (Sketch::default(), ink.get(), k.get());
+        lines.with(|l| if l.rows.iter().any(|r| r.sign.is_some()) {
+            g.ops.push(crate::sketch::Op::Grow { x: OUT * k, y: 0.0, by: k });
+            l.rows.iter().for_each(|r| draw_sign(&mut g, r, &l.face, el.with(|e| e.f), |c| solid(ink.of(c))));
+            g.ops.push(crate::sketch::Op::Back);
+        });
+        g.painter(false)
+    });
     view().absolute().left(move || p(spot.get().0 + at().0 * k.get())).top(move || p(spot.get().1 + at().1 * k.get())).w(move || p(at().2 * k.get())).h(move || p(tall() * k.get()))
         .child(view().absolute().inset(p(-5.0)).rounded(p(3.0)).border(p(1.5)).border_color(PICK).pointer_events(PointerEvents::None))
-        .child(dynamic(move || {
-            let (weight, align) = face.get();
-            let me = me.clone();
-            input().multiline(true).w_full().h_full().p(p(0.0)).auto_focus(true).label("Text on the slide")
-            .font_family(move || SharedString::from(lines.with(|l| l.as_ref().map_or(SANS.into(), |l| l.face.family.clone()))))
-            .font_weight(FontWeight(weight)).when(align == "mid", |v| v.text_center()).when(align == "end", |v| v.text_right())
-            .text_size(move || p(get(|l| l.face.size) * k.get())).line_height(move || p(get(|l| l.face.size * l.face.line) * k.get()))
-            .text_color(move || solid(ink.get()))
-            .placeholder(el.with_untracked(|e| e.as_ref().map(|e| e.hint.clone())).filter(|h| !h.is_empty()).unwrap_or("Write here".into()))
-            .placeholder_color(move || fade(solid(ink.get()), 0.6, 0.6).light)
-            .default_value(s.typed.get_untracked()).selected_range((start(), start()))
-            .on_change(move |t: &str| s.typed.set(t.into()))
-            .on_selection_change(move |x: &Selection| s.caret.set(Some((me.clone(), x.start))))
-            .on_key_down(move |e: &KeyEvent| if &*e.key == "Escape" {
-                s.finish();
-                s.zone.set(Zone::Canvas);
-            })
-        }))
+        .child(signs.absolute().left(move || p(-OUT * k.get())).top(p(0.0)).w(move || p((at().2 + OUT) * k.get())).h(move || p(tall() * k.get())).pointer_events(PointerEvents::None))
+        .child(rich_editor().editor(quill.pad.clone()).auto_focus(true).accessibility_label("Text on the slide").w_full()
+            // Dilebihkan sedikit, supaya pembulatan tingginya tidak memunculkan batang gulir.
+            .h(move || p(tall() * k.get() + 8.0))
+            .placeholder(el.with_untracked(|e| SharedString::from(if e.hint.is_empty() { "Write here".into() } else { e.hint.clone() })))
+            .styles(looks)
+            .on_change(move |_: &RichEditorChange| s.heard())
+            .on_selection_change(move |_: &RichEditorSelection| s.heard()))
+}
+/// Warna di tempat tulisannya berada.
+#[derive(Clone, PartialEq)]
+struct Inks {
+    dress: Rc<Dress>,
+    below: String,
+    own: String,
+}
+impl Inks {
+    fn of(&self, c: &str) -> crate::hue::Rgb {
+        self.dress.theme.over(&self.below).text(if c.is_empty() { &self.own } else { c })
+    }
 }

@@ -41,7 +41,7 @@ pub fn copy(s: Show) {
         return;
     }
     let picked = s.here.get_untracked().picked.clone();
-    let words: Vec<String> = untracked(|| els.iter().filter(|e| e.t == T::Text && !e.ph).map(|e| told(&e.runs, |l| s.tell(l, &picked)).0).filter(|t| !t.trim().is_empty()).collect());
+    let words: Vec<String> = untracked(|| els.iter().filter(|e| e.t == T::Text && !e.ph).map(|e| told(&e.runs, |l| s.tell(l, &picked)).s).filter(|t| !t.trim().is_empty()).collect());
     let text = if words.is_empty() { format!("Tilik slide, {}", crate::format::count(els.len() as i64, "item")) } else { words.join("\n") };
     CLIP.set(Clip { els, text: plain(&text), alone: false });
     s.home.run(|| spawn(async move {
@@ -148,9 +148,9 @@ fn write(s: Show, on: &str, text: String) {
     let long = text.chars().count() > LONGEST;
     let text: String = text.chars().take(LONGEST).collect();
     if let Some(id) = spot(s, on, |e| e.t == T::Text && e.ph && !e.num) {
-        s.change("", &[id], |e| (e.ph, e.runs) = (false, vec![Run::word(&text)]));
+        s.change("", &[id], |e| e.fill(vec![Run::word(&text)]));
     } else {
-        let mut e = s.dress.with_untracked(|d| placed(&text, |e| lay(e, &text, &[], &d.theme).tall));
+        let mut e = s.dress.with_untracked(|d| placed(&text, |e| lay(e, &text.as_str().into(), &d.theme).tall));
         (e.x, e.y) = picks::beside(s, on, (e.x, e.y));
         s.add_to(on, vec![picks::fresh(s, e)]);
     }

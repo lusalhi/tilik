@@ -3,13 +3,14 @@ use crate::app::{Page, Shell};
 use crate::ask::old_bar;
 use crate::clip;
 use crate::data::{Card, Fail, get, post};
-use crate::deck::{Dress, Slide, Template, W, H};
+use crate::deck::{Dress, El, Sign, Slide, T, Template, W, H};
 use crate::easel::easel;
 use crate::format::{ago, count};
 use crate::look::*;
 use crate::over::{Row, groups, item, risky};
 use crate::pane::pane;
 use crate::picks;
+use crate::quill::Wear;
 use crate::saves::{Meta, history, save_form, work};
 use crate::sketch::Sketch;
 use crate::slides::{File, Show, Zone};
@@ -149,6 +150,12 @@ fn keys(s: Show) {
             });
         });
     }
+    // Selama mengetik, tombol yang sama diurus penyuntingnya untuk bagian yang ditandai.
+    on("mod+b", calm(), |s| style(s, El::bold, Wear::Bold));
+    on("mod+i", calm(), |s| style(s, El::slant, Wear::Italic));
+    on("mod+u", calm(), |s| style(s, El::line, Wear::Line));
+    on("mod+shift+7", calm(), |s| dots(s, Sign::Num));
+    on("mod+shift+8", calm(), |s| dots(s, Sign::Dot));
     on("mod+d", calm(), |s| s.twin());
     on("mod+c", calm(), clip::copy);
     on("mod+x", calm(), |s| {
@@ -187,6 +194,19 @@ fn keys(s: Show) {
             });
         }
     }
+}
+
+/// Nyalakan atau matikan gaya semua tulisan yang dipilih.
+fn style(s: Show, now: fn(&El) -> bool, make: fn(bool) -> Wear) {
+    let one = crate::deck::blend(&words(s));
+    s.wear("", &make(!now(&one)));
+}
+fn dots(s: Show, k: Sign) {
+    let on = crate::deck::blend(&words(s)).sign() == Some(k);
+    s.mark(|p| p.sign(if on { Sign::None } else { k }));
+}
+fn words(s: Show) -> Vec<El> {
+    s.chosen().into_iter().filter(|e| e.t == T::Text).collect()
 }
 
 /// Tombol di bilah atas. Di jendela yang sempit tinggal ikonnya.
