@@ -4,7 +4,19 @@ The notes of each release. `tools/package/notes.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
-## Next
+## 0.10.0
+
+**Edit slides together.** Send a link to people on your network, and edit the same slides at the same time in the browser. Tilik now saves every change to your slides by itself.
+
+**This is a pre-release.** Automated tests install, update and remove the Windows package on Windows, and start and update the Linux package. The browser tests of editing slides together ran on Linux only. Nobody has tried Tilik by hand on a Mac yet, and Macs with an Intel processor and macOS 14 and 15 were not tested. Updating an installed Tilik through the backup server has not been tried yet. Please open an issue if something does not work.
+
+### Update from 0.9.0
+
+- **Windows and Linux:** Tilik gets this version by itself. Press **Restart to update** when it appears.
+- **macOS:** download the new app and put it in place of the old one.
+- **If your network blocks GitHub:** version 0.9.0 doesn't know the backup server yet. Install this version yourself once, or put its package in your update folder.
+
+### New in 0.10.0
 
 **Edit slides together**
 - People on the same network can edit slides with you in their own browser. Choose **Edit together** in the menu of the slides, send them the address, and let them in. They don't need Tilik.
@@ -15,7 +27,7 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 - Tilik saves every change to your slides right away, so there is no save button anymore. The version history keeps a version about every ten minutes while you edit.
 
 **Updates**
-- If your network blocks GitHub, Tilik now gets new versions from its own backup server. On such a network, install this version yourself once. After that it works by itself.
+- If your network blocks GitHub, Tilik now gets new versions from its own backup server. This works from this version on.
 
 **Connected databases**
 - Connecting PostgreSQL, MySQL or Oracle is much faster. Tilik used to read rows from every table and view first. Now it only reads the names of tables and columns, and looks at what is inside a table when you first use it.
