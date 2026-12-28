@@ -64,10 +64,12 @@ jobs:
       # Satu sistem yang gagal tidak menghentikan dua lainnya.
       fail-fast: false
       matrix:
-        include:
-          - { name: Linux, os: ubuntu-latest }
-          - { name: Windows, os: windows-latest }
-          - { name: macOS, os: macos-latest }
+        # macOS hanya diuji lewat tombol "Run workflow", karena mesinnya di GitHub sering lama didapat.
+        # Pilih branch main di sana sebelum menerbitkan versi baru.
+        include: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch'
+          && '[{"name":"Linux","os":"ubuntu-latest"},{"name":"Windows","os":"windows-latest"},{"name":"macOS","os":"macos-latest"}]'
+          || '[{"name":"Linux","os":"ubuntu-latest"},{"name":"Windows","os":"windows-latest"}]') }}
     defaults:
       run:
         shell: bash
