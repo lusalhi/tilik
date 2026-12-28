@@ -155,7 +155,7 @@ pub fn updates(sh: Shell) -> View {
     let news = sh.news;
     let source = move || news.with(|n| n.source.clone());
     let says = move || SharedString::from(sh.boot.with(|b| news.with(|n| n.text(&b.version))));
-    let note = "Tilik asks GitHub once a day and sends none of your data. A folder can also be on your network.";
+    let note = "Tilik asks GitHub once a day, or its backup server if your network blocks GitHub. It sends none of your data. A folder can also be on your network.";
     let all = [("github", "GitHub", ""), ("folder", "Folder", "folder"), ("off", "Off", "")].map(|(v, t, i)| (v.to_string(), t, i)).to_vec();
     let act = dynamic(move || {
         let n = news.get();

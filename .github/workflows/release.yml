@@ -51,6 +51,15 @@ jobs:
           tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$v" --jq ".[] | select(.ref == \"refs/tags/v$v\") | .ref")
           if [ -n "$tag" ]; then echo "::error::The tag v$v already exists"; exit 1; fi
 
+      - name: Check that the backup server can be updated
+        if: inputs.publish
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python3 tools/package/mirror.py --check
+
       - name: Install Rust
         run: |
           rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown
@@ -249,3 +258,28 @@ jobs:
           if [[ $v == 0.* ]]; then pre=true; else pre=false; fi
           gh release create "v$v" dist/Tilik-* --draft --prerelease=$pre --target "$GITHUB_SHA" --title "Tilik $v" --notes-file catatan.md
           gh release edit "v$v" --draft=false
+
+  # Terpisah dari penerbitan, supaya bisa diulang sendiri kalau gagal.
+  mirror:
+    name: Copy to the backup server
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: Package *
+          path: dist
+          merge-multiple: true
+
+      - name: Upload the packages
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python3 tools/package/mirror.py dist

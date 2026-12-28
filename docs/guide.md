@@ -126,7 +126,7 @@ Uploaded files are copied into a local DuckDB database, `my-files.duckdb`, in Ti
 - **Anyone with the link can see the dashboard.** There is no password. Besides what is drawn, they can read the full results behind its cards, including columns that a chart doesn't show. Columns that you hid in a table are left out. The connection is not encrypted, so others on an untrusted network, such as public Wi-Fi, could read along.
 - **Slides open only for the people you let in.** They can read the slides, the notes, and the full results behind the charts, but not the queries or your databases. While **Let them add your peeks** is on, that goes for the results of all your saved peeks, not only the ones on the slides, and for the values in the columns that your filters use. This connection is not encrypted either: someone who listens in on the network could read along, or take over the place of a person you let in.
 - **Only for your account.** Every time it starts, Tilik makes a new random key and gives it only to its own window and to the browser pages it opens itself. Websites and other accounts on the same computer don't have that key, so Tilik refuses them.
-- **Updates use the internet.** Unless you choose a folder or turn updates off in **Settings > Updates**, Tilik asks GitHub for new versions once a day. On Windows and Linux it also downloads them from there. None of your data is sent. Like any website, GitHub sees your IP address, and that the request comes from Tilik.
+- **Updates use the internet.** Unless you choose a folder or turn updates off in **Settings > Updates**, Tilik asks GitHub for new versions once a day. On Windows and Linux it also downloads them from there. If GitHub can't be reached, Tilik asks its backup server at `tilik.lusalhi.dev` instead. None of your data is sent. Like any website, they see your IP address, and that the request comes from Tilik.
 - **Read-only.** Tilik opens your databases in read-only mode. For databases that matter, connect with a user that can only read as well. This matters most on Oracle, where a function already stored in the database can write even inside a read-only query.
 - **No login.** Anyone who can use your computer account can open Tilik, and programs that run under your account can read its data folder.
 - **Connections to your databases.** For PostgreSQL and MySQL, Tilik uses encryption when the server supports it, but doesn't check the server's certificate. Oracle connections are not encrypted. On a network you don't fully trust, choose **Require, and verify the certificate** when you add the database.
@@ -160,11 +160,11 @@ On Windows and Linux, Tilik updates itself. It gets a new version in the backgro
 
 Choose where updates come from in **Settings > Updates**:
 
-- **GitHub** asks this repository's Releases page once a day.
+- **GitHub** asks this repository's Releases page once a day. If your network blocks GitHub, Tilik gets the same packages from its backup server, `https://tilik.lusalhi.dev`. If only approved sites work on your network, ask for that address to be allowed.
 - **Folder** looks in a folder on your computer or network, for computers without internet access. Put the package from the Releases page there without renaming it. Tilik runs what it finds, so use a folder that only people you trust can change.
 - **Off** never looks.
 
-Each update takes the whole package, 30 to 40 MB, from GitHub or from your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your peeks, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
+Each update takes the whole package, 30 to 50 MB, from GitHub, the backup server or your folder. Before a new version opens your data, Tilik copies `tilik.db`, which holds your peeks, dashboards and settings, to `tilik-before-update.db` in the data folder. If the new version can't start, Tilik puts back the old version and that copy by itself. Uploaded files are not part of the copy.
 
 Tilik can't replace itself in a folder it may not write to, such as `Program Files`. It then only tells you about the new version.
 
