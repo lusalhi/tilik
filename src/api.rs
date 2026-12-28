@@ -23,7 +23,7 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -152,11 +152,13 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/update", get(update_state).post(update_do))
         .route("/api/sources", get(sources).post(source_add))
         .route("/api/sources/test", post(source_test))
+        .route("/api/sources/schemas", post(source_schemas))
         .route("/api/sources/{id}", put(source_edit).delete(source_drop))
         .route("/api/sources/{id}/sync", post(source_sync))
         .route("/api/sources/{id}/schema", get(source_schema))
         .route("/api/tables/{id}", get(table_one).put(table_edit).delete(table_drop))
         .route("/api/tables/{id}/insight", get(table_insight))
+        .route("/api/tables/study", post(table_study))
         .route("/api/tables/{id}/update", post(file_update).delete(file_stop))
         .route("/api/origins", get(origins))
         .route("/api/fields/{id}", put(field_edit))
@@ -416,6 +418,15 @@ async fn source_test(State(a): Ax, Json(mut s): Json<SourceIn>) -> Out {
     Ok(Json(json!({ "version": v })))
 }
 
+/// Skema yang bisa dipilih, juga sebelum sambungannya disimpan.
+async fn source_schemas(State(a): Ax, Json(mut s): Json<SourceIn>) -> Out {
+    let d = s.engine.ok_or_else(|| Fail::new("Pick a database type."))?;
+    check_spec(d, &mut s.spec)?;
+    fill_password(&a, s.id, &mut s.spec)?;
+    let all = Engine::new(d, &s.spec).schemas().await?;
+    Ok(Json(json!(all.into_iter().map(|(name, tables)| json!({ "name": name, "tables": tables })).collect::<Vec<_>>())))
+}
+
 async fn source_add(State(a): Ax, Json(mut s): Json<SourceIn>) -> Out {
     let d = s.engine.ok_or_else(|| Fail::new("Pick a database type."))?;
     check_spec(d, &mut s.spec)?;
@@ -536,8 +547,30 @@ fn copy_of(a: &App, t: &Table) -> Res<Option<Copy>> {
     Ok(a.store.copies()?.into_iter().find(|c| c.name.as_ref() == Some(&t.name)))
 }
 
+#[derive(Deserialize)]
+struct StudyIn {
+    tables: Vec<i64>,
+    /// Paling lama ditunggu sekian detik. Sisanya tetap dikerjakan di belakang layar.
+    wait: Option<u64>,
+}
+
+/// Kenali isi tabel yang sedang dipakai. `new` benar kalau ada yang baru dikenali, jadi kolomnya perlu dibaca lagi.
+async fn table_study(State(a): Ax, Json(s): Json<StudyIn>) -> Out {
+    let app = a.clone();
+    let job = tokio::spawn(async move { futures_util::future::join_all(s.tables.iter().map(|t| app.study(*t))).await.contains(&true) });
+    let new = match s.wait {
+        Some(n) => tokio::time::timeout(Duration::from_secs(n), job).await.is_ok_and(|r| r.unwrap_or(false)),
+        None => job.await.unwrap_or(false),
+    };
+    Ok(Json(json!({ "new": new })))
+}
+
 async fn table_insight(State(a): Ax, Path(id): Path<i64>) -> Out {
     a.study(id).await;
+    // Nama di tabel yang dirujuk juga dipakai ringkasannya.
+    let meta = a.store.meta();
+    let near: BTreeSet<i64> = meta.table(id).into_iter().flat_map(|t| &t.fields).filter_map(|f| Some(meta.field(f.fk_field?)?.0.id)).collect();
+    futures_util::future::join_all(near.iter().map(|t| a.study(*t))).await;
     Ok(Json(insight::build(&a.store.meta(), id)?))
 }
 

@@ -37,6 +37,9 @@ pub struct ConnSpec {
     pub ssl: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ca_path: Option<String>,
+    /// Skema yang dibaca. Kosong berarti semuanya.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub schemas: Vec<String>,
 }
 
 impl ConnSpec {
@@ -131,6 +134,15 @@ impl Engine {
         };
         tokio::time::timeout(limit, f).await.unwrap_or_else(|_| Err(Fail::new("The database did not respond within 20 seconds. Check the address and your network.")))
     }
+    /// Skema yang bisa dibaca akun ini, beserta banyaknya tabel. Kosong untuk database yang tidak bisa dipilih skemanya.
+    pub async fn schemas(&self) -> Res<Vec<(String, i64)>> {
+        match self {
+            Engine::Postgres(d) => d.schemas().await,
+            Engine::Oracle(d) => d.schemas().await,
+            Engine::Sqlite(_) | Engine::Duckdb(_) | Engine::Mysql(_) => Ok(vec![]),
+        }
+    }
+
     pub async fn describe(&self) -> Res<Vec<RawTable>> {
         match self {
             Engine::Sqlite(d) => d.describe().await,
