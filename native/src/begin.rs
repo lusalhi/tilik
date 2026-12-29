@@ -217,7 +217,8 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
         }
         let pick = if from.get_untracked() == 1 { at.get_untracked() } else { None };
         busy.set(true);
-        spawn(async move {
+        // Tombolnya dibuat ulang begitu busy berubah, jadi pekerjaannya ikut halaman ini dan bukan tombolnya.
+        home.run(|| _ = spawn(async move {
             let templates = own_templates().await;
             let (mut d, dress) = blank(&worn.get_untracked(), &templates);
             let (mut file, mut cards) = (File::default(), Vec::new());
@@ -240,7 +241,7 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
             }
             file.deck = d;
             made.set(Some(Rc::new((file, cards, templates))));
-        });
+        }));
     };
     spawn(async move { own.set(Rc::new(own_templates().await)) });
     if direct {
