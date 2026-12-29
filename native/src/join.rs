@@ -19,16 +19,48 @@ const SELDOM: Duration = Duration::from_secs(20);
 
 /// Isi halaman sebuah tautan presentasi.
 pub fn door(sh: Shell) -> View {
+    if let Some(theirs) = untracked(|| sh.boot.with(|b| crate::net::unlike(b))) {
+        let mine = env!("CARGO_PKG_VERSION");
+        let theirs = if theirs.is_empty() { "another version".into() } else { format!("version {theirs}") };
+        return elsewhere(sh, "These two versions of Tilik don't match", format!("This computer has version {mine}, and the computer that shares these slides has {theirs}. Edit in your browser instead, or use the same version on both computers."));
+    }
     match untracked(|| sh.boot.with(|b| b.joined.clone())).as_deref() {
         Some("in") => crate::reel::slides(sh, 0),
         Some("asking") => waiting(sh),
-        was => form(sh, was == Some("refused")),
+        Some(was) => form(sh, was == "refused"),
+        None => elsewhere(sh, "This link opens in your browser", "It leads to a dashboard. Only slides can be opened in Tilik's window.".into()),
     }
 }
+/// Pertanyaan sebelum menghubungi komputer lain. Situs mana pun bisa membuka tautan yang sampai ke sini.
+pub fn meet(sh: Shell) -> View {
+    let Some(i) = crate::net::came() else { return view() };
+    middle(frame().child(head("Edit slides on another computer?"))
+        .child(say("A link asked Tilik to connect to this address:", 450, 14.0, 21.0).text_color(INK2))
+        .child(view().px(p(14.0)).py(p(10.0)).rounded(p(8.0)).bg(NOOK).child(say(i.at.to_string(), 500, 14.0, 21.0).font_family(MONO).selectable(true)))
+        .when(!i.near(), |v| v.child(note("alert", "This address is on the internet, not on your own network. Links from Tilik usually aren't.", false)))
+        .child(say("Connect only if someone you know sent you this link. They will see your name and what you change on their slides. They can't see your own dashboards, slides, or files.", 450, 14.0, 21.0).text_color(INK2))
+        .child(row().justify_end().gap(p(8.0)).child(button(Kind::Bare, "", "Cancel").on_press(crate::frame::close)).child(button(Kind::Main, "", "Connect").on_press(move || {
+            sh.meeting.set(false);
+            // Di luar pertanyaan ini, yang langsung hilang begitu dijawab.
+            work(async move { sh.start() });
+        }))))
+}
+/// Tidak bisa dilanjutkan di jendela Tilik, tapi bisa di browser.
+fn elsewhere(sh: Shell, title: &'static str, why: String) -> View {
+    middle(sheet(sh, title).child(say(why, 450, 14.0, 21.0).text_color(INK2)).child(row().justify_end().gap(p(8.0)).child(button(Kind::Bare, "", "Close").on_press(crate::frame::close)).child(button(Kind::Main, "external", "Open in browser").on_press(|| if let Some(i) = crate::net::came() {
+        drop(open_url(i.web()));
+    }))))
+}
 fn sheet(sh: Shell, title: &'static str) -> View {
-    let name = sh.boot.with_untracked(|b| b.name.clone()).unwrap_or_default();
+    // Namanya bisa datang dari komputer lain, dan yang sangat panjang tidak bisa digambar.
+    let name: String = sh.boot.with_untracked(|b| b.name.iter().flat_map(|n| n.chars()).take(200).collect());
+    frame().child(say(name, 600, 13.0, 19.5).text_color(INK2).truncate()).child(head(title))
+}
+fn frame() -> View {
     view().w_full().max_w(p(420.0)).gap(p(12.0)).p(p(24.0)).rounded(p(14.0)).bg(CARD).border(p(1.0)).border_color(LINE)
-        .child(say(name, 600, 13.0, 19.5).text_color(INK2).truncate()).child(say(title, 700, 20.0, 27.0).role(AccessibilityRole::Header))
+}
+fn head(title: &'static str) -> Text {
+    say(title, 700, 20.0, 27.0).role(AccessibilityRole::Header)
 }
 fn middle(v: View) -> View {
     view().flex_1().items_center().justify_center().p(p(18.0)).child(v)
@@ -57,7 +89,11 @@ fn form(sh: Shell, refused: bool) -> View {
     middle(sheet(sh, "Edit these slides together").when(refused, |v| v.child(note("alert", "The person who shared these slides didn't let you in, or removed you. You can ask again.", false)))
         .child(say("Enter your name, so the others know who you are. The person who shared the slides lets you in.", 450, 14.0, 21.0).text_color(INK2))
         .child(field("Your name", typed(name, "", true, go)))
-        .child(row().justify_end().child(wait(button(Kind::Main, "", "Ask to join"), ready).on_press(go))))
+        .child(row().justify_end().child(wait(button(Kind::Main, "", "Ask to join"), ready).on_press(go)))
+        // Terpasang tidaknya Tilik di sini tidak bisa diketahui, jadi cara di browser selalu tetap ada.
+        .when(crate::frame::desk(), |v| v.child(view().h(p(1.0)).bg(LINE)).child(row().gap(p(12.0))
+            .child(say("If Tilik is installed here, you can use its own window instead. If nothing opens, continue on this page.", 450, 13.0, 19.5).text_color(INK2).flex_1())
+            .child(button(Kind::Soft, "monitor", "Open in desktop").on_press(crate::frame::to_desk)))))
 }
 fn waiting(sh: Shell) -> View {
     set_interval(OFTEN, move || {

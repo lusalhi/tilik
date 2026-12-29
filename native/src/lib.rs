@@ -25,6 +25,7 @@ mod format;
 mod formula;
 #[cfg_attr(target_arch = "wasm32", path = "frame_web.rs")]
 mod frame;
+mod gone;
 mod graph;
 #[cfg(target_os = "linux")]
 #[path = "gtk.rs"]
@@ -34,6 +35,9 @@ mod guest;
 mod home;
 mod hue;
 mod hunt;
+// Halaman di browser tidak pernah dibuka dari sebuah undangan.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+mod invite;
 mod join;
 mod kinds;
 mod kpi;
@@ -111,6 +115,10 @@ pub enum Order {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use frame::tell;
+#[cfg(target_os = "macos")]
+pub use frame::on_link;
+#[cfg(not(target_arch = "wasm32"))]
+pub use invite::Invite;
 
 #[cfg(target_arch = "wasm32")]
 pub use frame::start;
@@ -119,7 +127,7 @@ pub use frame::start;
 pub fn page() -> nsh_core::element::Root {
     let mut can = nsh_core::access::Capabilities::all();
     // Pesan ke halamannya harus disebut satu per satu.
-    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full", "pass"].map(String::from).into();
+    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full", "pass", "desk"].map(String::from).into();
     HEADS.iter().fold(nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f)).capabilities(can)
 }
 #[cfg(target_arch = "wasm32")]
@@ -130,6 +138,17 @@ pub use net::{from, spell};
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open(port: u16, key: &str, dir: Option<std::path::PathBuf>) -> Result<(), String> {
     net::connect(port, key);
+    show(dir)
+}
+/// Buka jendela untuk menyunting presentasi di komputer lain, lalu tunggu sampai ditutup. Alamatnya ditunjukkan dulu, dan baru dihubungi
+/// setelah disetujui. Sama seperti `open`, harus dari utas utama. `dir` tidak boleh sama dengan milik jendela Tilik sendiri, yang bisa sedang terbuka.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn visit(i: Invite, dir: Option<std::path::PathBuf>) -> Result<(), String> {
+    net::visit(i);
+    show(dir)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn show(dir: Option<std::path::PathBuf>) -> Result<(), String> {
     let root = HEADS.iter().fold(platform::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f));
     frame::run(root, platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() })
 }

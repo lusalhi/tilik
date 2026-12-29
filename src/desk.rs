@@ -175,6 +175,20 @@ pub fn detach(dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// Buka sebuah tautan `tilik://` di jendela dan proses yang terpisah. Di sistem selain macOS, sistemnya sendiri yang menjalankan prosesnya.
+#[cfg(target_os = "macos")]
+pub fn follow(link: &str) {
+    let out = match tilik_native::Invite::read(link) {
+        Some(_) => std::env::current_exe().and_then(|x| Command::new(x).arg(link).stdin(Stdio::null()).spawn()).map(drop).map_err(|e| e.to_string()),
+        None => Err(BAD_LINK.into()),
+    };
+    if let Err(e) = out {
+        // Kotak pesannya menunggu ditutup, dan jendelanya tidak boleh ikut menunggu.
+        std::thread::spawn(move || tell("Tilik can't open this link", &e));
+    }
+}
+pub const BAD_LINK: &str = "This isn't a link that Tilik made, or it is not complete. Go back to the page in your browser and continue there.";
+
 #[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()

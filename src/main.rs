@@ -39,12 +39,14 @@ mod window;
 use crate::place::Place;
 use crate::types::{Fail, Res};
 use axum::serve::ListenerExt;
+use std::ffi::OsString;
 use std::io::{ErrorKind, IsTerminal, Read, Write};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+use tilik_native::Invite;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 const PORT: u16 = 7373;
@@ -83,7 +85,17 @@ Double-click to open it, or from a terminal:
   --no-sample          Don't create the sample data
   --detach             Run in the background and free the terminal
   --version            Show the version
+
+  tilik <link>         Edit slides on another computer, from a tilik:// link
 ";
+
+/// Tautan yang dibuka browser. Isinya bisa ditulis situs mana pun, dan di Windows bisa menutup tanda kutipnya lalu menambahkan pilihan lain.
+/// Jadi ini diperiksa sebelum pilihan yang lain, dan tidak boleh disertai apa pun. Some(None): tautannya tidak bisa dipakai.
+fn invited(mut all: impl Iterator<Item = OsString>) -> Option<Option<Invite>> {
+    let first = all.next()?;
+    let link = first.to_string_lossy();
+    Invite::like(&link).then(|| Invite::read(&link).filter(|_| all.next().is_none()))
+}
 
 fn args() -> Result<Args, String> {
     let mut a = Args { port: None, dir: std::env::var_os("TILIK_DATA_DIR").map(PathBuf::from), view: View::Window, sample: true, detach: false, again: None, updated: false };
@@ -394,6 +406,15 @@ fn main() {
     // Driver databasenya membawa pustaka enkripsi yang berbeda, jadi yang dipakai harus ditentukan sekali di sini.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+    if let Some(i) = invited(std::env::args_os().skip(1)) {
+        let out = i.ok_or_else(|| desk::BAD_LINK.to_string()).and_then(|i| window::visit(i).map_err(|e| format!("Tilik's window can't be opened here ({e}). Go back to the page in your browser and continue there.")));
+        if let Err(e) = out {
+            eprintln!("\n  Tilik can't open this link: {e}\n");
+            desk::tell("Tilik can't open this link", &e);
+            std::process::exit(1);
+        }
+        return;
+    }
     let out = args().map_err(Fail::new);
     let quiet = out.as_ref().is_ok_and(|a| a.updated);
     let out = out.and_then(start);
@@ -410,6 +431,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_from_a_website_brings_no_other_options() {
+        let link = "tilik://192.168.1.5:7400/s/0123456789abcdef0123456789abcdef";
+        let came = |all: &[&str]| invited(all.iter().map(OsString::from)).map(|i| i.map(|i| i.web()));
+        assert_eq!(came(&[link]), Some(Some(link.replace("tilik:", "http:"))));
+        // Begitulah Windows membaca tautan yang berisi tanda kutip. Tidak ada yang dijalankan, dan tidak dianggap pilihan biasa.
+        for all in [&[link, "--data-dir", "x"][..], &[link, ""], &[link, link], &["tilik:"], &["TILIK://127.0.0.1:7373/s/0123456789abcdef0123456789abcdef"], &["tilik://x --no-browser"]] {
+            assert_eq!(came(all), Some(None), "{all:?}");
+        }
+        for all in [&[][..], &["--no-browser"], &["--data-dir", link], &["http://192.168.1.5:7400/"]] {
+            assert_eq!(came(all), None, "{all:?}");
+        }
+    }
 
     #[tokio::test]
     async fn nobody_else_can_wait_at_the_same_port() {

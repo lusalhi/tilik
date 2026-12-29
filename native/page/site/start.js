@@ -7,6 +7,8 @@ if (ticket) {
 }
 /** Kunci dari sebuah tautan, kalau halaman ini dibuka dari komputer lain. Di belakangnya ada kunci orangnya, kalau ia sudah pernah minta ikut menyunting presentasinya. */
 const link = location.pathname.startsWith("/s/") ? location.pathname.split("/")[2] : null, guest = link !== null;
+/** Tautannya bisa dibuka di jendela Tilik, yang hanya menerima alamat berupa angka dan tidak ada untuk ponsel. iPad mengaku sebagai Mac. */
+const desk = guest && /^\d+(\.\d+){3}:\d+$/.test(location.host) && !/Android|iPhone|iPad|Mobile/.test(navigator.userAgent) && !(/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
 
 /** Mesinnya hanya menjawab yang memegang kuncinya. Kuncinya baru setiap kali Tilik menyala, dan didapat dengan karcis di alamat yang dibuka Tilik. */
 const ask = (path, key, body) => fetch(path, { method: body ? "POST" : "GET", headers: { "X-Tilik": key || "-", "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
@@ -76,6 +78,8 @@ const does = {
   again() { if (back) history.go(back); },
   /** Kunci tamu, yang hanya berlaku untuk tautan ini. */
   pass(key) { localStorage.setItem("pass " + link, key); },
+  /** Buka tautan ini di jendela Tilik. Hanya alamat dan kunci tautannya, tanpa kunci orangnya. */
+  desk() { location.href = `tilik://${location.host}/s/${link}`; },
   reload() { save(); location.reload(); },
   /** Presentasi memenuhi layar. Tidak semua browser mengizinkannya, dan tanpa itu presentasinya memenuhi halaman ini saja. */
   full(on) {
@@ -134,7 +138,7 @@ else try {
   player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call() {}, post: (name, args) => does[name]?.(args) } });
   give(key);
   spell(player.wasm.tilik_from, location.origin);
-  player.wasm.tilik_start(/Mac|iPhone|iPad/.test(navigator.platform), guest);
+  player.wasm.tilik_start(/Mac|iPhone|iPad/.test(navigator.platform), guest, desk);
   player.runRust();
   restore();
   arrive();

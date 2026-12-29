@@ -119,6 +119,8 @@ pub struct Shell {
     find: Signal<bool>,
     /// Diisi halaman yang bisa punya perubahan belum disimpan.
     pub guard: Signal<Option<Rc<dyn Fn() -> bool>>>,
+    /// Jendela ini dibuka dari sebuah tautan, dan alamatnya belum disetujui. Selama itu tidak ada yang dihubungi.
+    pub meeting: Signal<bool>,
     ready: Signal<Option<Result<(), Fail>>>,
 }
 impl Shell {
@@ -417,12 +419,14 @@ fn page(sh: Shell) -> impl IntoElement {
     view().flex_1().bg(PAGE).text_color(INK).font_family(SANS).text_size(p(14.0))
         .child(when(move || !bare && !sh.full.get(), move || bar(sh)))
         .child(dynamic(move || match sh.ready.get() {
+            None if sh.meeting.get() => crate::join::meet(sh),
             None => loading(),
             Some(Err(e)) => empty("power", "Tilik's engine is not answering", &e.message).child(button(Kind::Soft, "refresh", "Try again").mt(p(9.0)).on_press(move || sh.start())),
             Some(Ok(())) => view().flex_1().child(dynamic(move || match sh.page() {
                 Page::Home => home(sh),
                 Page::Board(id, from) => board(sh, format!("/api/boards/{id}"), Some(id), from),
-                Page::Shared(_) if untracked(|| sh.boot.with(|b| b.joined.is_some())) => crate::join::door(sh),
+                // Jendela Tilik hanya membuka presentasi. Dashboard dari komputer lain tetap dibuka di browser.
+                Page::Shared(_) if crate::frame::OWN || untracked(|| sh.boot.with(|b| b.joined.is_some())) => crate::join::door(sh),
                 Page::Shared(_) => board(sh, "/api/board".into(), Some(0), Rc::default()),
                 Page::Folder(id) => folder(sh, id),
                 Page::Trash => trash(sh),
@@ -448,14 +452,16 @@ fn page(sh: Shell) -> impl IntoElement {
 
 #[component]
 pub fn App() -> impl IntoElement {
-    let sh = Shell { trail: signal_with((vec![step(if guest() { Page::Shared(crate::net::key().split('.').next().unwrap_or_default().into()) } else { Page::Home }, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), section: signal(Section::General), shares: signal(Rc::default()), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), ready: signal(None) };
+    let sh = Shell { trail: signal_with((vec![step(if guest() { Page::Shared(crate::net::key().split('.').next().unwrap_or_default().into()) } else { Page::Home }, Stay::default())], 0), SignalEquals::Never), moved: signal(0), library: signal(None), sources: signal(None), copies: signal(None), origins: signal(None), renewed: signal_with(Rc::default(), SignalEquals::Never), renewing: signal(false), boot: signal(Rc::default()), section: signal(Section::General), shares: signal(Rc::default()), news: signal(Rc::default()), hint: signal(None), full: signal(false), over: signal_with(None, SignalEquals::Never), panel: signal_with(None, SignalEquals::Never), dialog: signal_with(None, SignalEquals::Never), toast: signal_with(None, SignalEquals::Never), find: signal(false), guard: signal_with(None, SignalEquals::Never), meeting: signal(crate::frame::OWN && guest()), ready: signal(None) };
     crate::guest::enter(sh);
-    sh.start();
+    if !sh.meeting.get_untracked() {
+        sh.start();
+    }
     if !guest() {
         sh.watch_files();
         sh.watch_updates();
     }
-    app_window().id("main").title("Tilik").default_size(size(px(1280.0), px(840.0))).restore_bounds(true)
+    app_window().id("main").title(if crate::frame::OWN && guest() { "Shared slides \u{b7} Tilik" } else { "Tilik" }).default_size(size(px(1280.0), px(840.0))).restore_bounds(true)
         // Selama ada yang belum disimpan, tombol tutup bertanya dulu. Selain itu jendelanya langsung tertutup, walaupun sedang sibuk.
         .attributes(move || {
             let mut a = WindowAttributes::default();

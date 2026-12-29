@@ -1,5 +1,5 @@
 //! Sambungan ke mesin Tilik dari halaman di browser, lewat `fetch`.
-use crate::frame::{lost, shut};
+use crate::gone::{lost, shut};
 use crate::data::{Fail, Plan, head, read};
 use nsh_core::picker::{FilePickRequest, PickedFile, PickedStatus};
 use nsh_core::platform::{HttpBody, HttpCache, HttpRequest};
@@ -43,6 +43,14 @@ fn heard(status: u16) {
 }
 pub fn base() -> String {
     HOME.with_borrow(String::clone)
+}
+
+/// Undangan hanya membuka jendela Tilik. Halaman ini datang dari mesinnya sendiri, jadi versinya juga selalu cocok.
+pub fn came() -> Option<&'static crate::invite::Invite> {
+    None
+}
+pub fn unlike(_: &crate::data::Boot) -> Option<String> {
+    None
 }
 
 /// Permintaan yang boleh dihentikan. Browser membatalkannya begitu penantinya dibuang.

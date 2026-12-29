@@ -76,6 +76,17 @@ def daftar():
         return None
 
 
+def tautan():
+    """Perintah untuk tautan tilik://, atau None kalau tidak terdaftar."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\tilik") as k:
+            winreg.QueryValueEx(k, "URL Protocol")
+            return winreg.QueryValue(k, r"shell\open\command")
+    except FileNotFoundError:
+        return None
+
+
 def tujuan(pintasan):
     return powershell("(New-Object -ComObject WScript.Shell).CreateShortcut($env:P).TargetPath", P=str(pintasan))
 
@@ -102,6 +113,8 @@ def pasang(installer, versi, foto, lokal, rumah, data, pintasan):
     assert d["EstimatedSize"] > 50_000, f"ukurannya tercatat {d['EstimatedSize']} KB"
     for x in pintasan:
         assert tujuan(x).lower() == str(rumah / "Tilik.exe").lower(), f"{x} membuka {tujuan(x)!r}"
+    perintah = f'"{rumah / "Tilik.exe"}" "%1"'
+    assert tautan() == perintah, f"tautan tilik:// membuka {tautan()!r}"
     print(f"Tilik {versi} terpasang di {rumah}")
 
     # Tombol Finish membuka Tilik, dengan folder data yang sebenarnya.
@@ -124,17 +137,20 @@ def pasang(installer, versi, foto, lokal, rumah, data, pintasan):
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KUNCI, 0, winreg.KEY_SET_VALUE) as k:
         winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, "0.0.1")
+    # Versi lama belum mendaftarkan tautannya.
+    for x in (r"\shell\open\command", r"\shell\open", r"\shell", ""):
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\tilik" + x)
     with tempfile.TemporaryDirectory(prefix="tilik-pasang-", ignore_cleanup_errors=True) as t:
         p = subprocess.Popen([rumah / "Tilik.exe", "--no-browser", "--no-sample", "--data-dir", t], stdin=subprocess.DEVNULL)
         port = tunggu("menyala", lambda: int((Path(t) / "tilik.port").read_text()))
-        tunggu("mencatat versinya", lambda: daftar()["DisplayVersion"] == versi)
+        tunggu("mencatat versinya dan tautannya", lambda: daftar()["DisplayVersion"] == versi and tautan() == perintah)
         minta(f"http://127.0.0.1:{port}", "/api/quit", {}, t)
         assert p.wait(BATAS) == 0
     print("versi di daftar aplikasi mengikuti programnya")
 
 
 def hapus(installer, foto, lokal, rumah, data, pintasan):
-    hilang = lambda: daftar() is None and not rumah.exists() and not any(x.exists() for x in pintasan)
+    hilang = lambda: daftar() is None and tautan() is None and not rumah.exists() and not any(x.exists() for x in pintasan)
     d = daftar()
     assert (data / "tilik.db").is_file(), "belum ada datanya"
     (data / "update").mkdir(exist_ok=True)
