@@ -245,7 +245,7 @@ impl App {
         if ask.heft() > slides::HEFT {
             return Err(too_big());
         }
-        let mut v = json!(self.store.deck(who.deck)?);
+        let mut v = json!(self.store.deck(who.deck).map_err(crate::share::vague)?);
         self.veil(&mut v);
         let uses = |key: &str| {
             let mut ids = BTreeSet::new();

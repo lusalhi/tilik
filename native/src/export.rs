@@ -45,7 +45,7 @@ pub fn dialog(s: Show) {
         // Pemiliknya bisa mencabut izinnya selagi dialog ini terbuka. Yang sedang dibuat ditunggu dulu, karena mesinnya sendiri yang menolaknya.
         effect(move || if !s.leaves() && !s.busy.get() {
             s.sh.dialog.set(None);
-            s.sh.toast("The person who shared these slides turned off exporting.", false, None);
+            s.sh.toast("The person who shared these slides turned off exporting.", true, None);
         });
         (body(s, k, noted), foot(s, k))
     });
