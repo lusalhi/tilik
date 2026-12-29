@@ -561,7 +561,25 @@ fn data(s: Show, el: Memo<El>, set: impl Fn(&str, &dyn Fn(&mut El)) + Clone + 's
                 e.viz[k] = v.clone();
             })
         };
-        Some(sec("Chart").child(shapes(s, &c, &kind, put.clone())).children(flags(&c, &kind).into_iter().map(|(name, key, or)| {
+        let split = if kind == "table" && !s.tpl {
+            let e = el.get();
+            let rows = c.res.rows.len();
+            if e.viz["slideRows"].is_object() {
+                let set = set.clone();
+                Some(button(Kind::Soft, "", "Reset row range").justify_center()
+                    .on_press(move || set("", &|e| crate::query::unset(&mut e.viz, "slideRows"))))
+            } else {
+                let sheet = crate::stage::sheet(&c, e.w, e.h);
+                let count = sheet.rows;
+                let height = sheet.head + sheet.line * (count + usize::from(!sheet.grid.foot.is_empty())) as f64 + crate::stage::NOTE;
+                (count > 0 && rows > count && height <= e.h + 0.01).then(|| {
+                    view().gap(p(6.0)).child(about(format!("{} slides, up to {count} rows each.", rows.div_ceil(count))))
+                        .child(button(Kind::Soft, "copy", "Split across slides").justify_center()
+                            .on_press(move || s.split_table(&e.id, rows, count)))
+                })
+            }
+        } else { None };
+        Some(sec("Chart").children(split).child(shapes(s, &c, &kind, put.clone())).children(flags(&c, &kind).into_iter().map(|(name, key, or)| {
             let (on, put) = (if key == "labels" { viz["labels"] != "none" } else { viz[key].as_bool().unwrap_or(or) }, put.clone());
             flag(name, move || on, move |on| put(key, if key == "labels" { if on { "auto" } else { "none" }.into() } else { on.into() }))
         })).when_some(c.res.goal.as_ref().filter(|_| wanted(&viz).is_some()).and_then(|g| g.error.clone()), |v, e| v.child(note("alert", format!("No goal: {e}"), false))))
