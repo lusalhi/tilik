@@ -236,6 +236,9 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
             section("Pivot table", [Some(across), some.then(|| flag(d, "Total for each group", "subtotals", true)), Some(flag(d, "Color cells by value", "heat", true))].into_iter().flatten().collect())
         });
     }
+    if is(&["table", "pivot"]) && !cols.is_empty() {
+        out.push(table_style(d, &made));
+    }
     if kind == "table" {
         let boxes = cols.iter().map(|c| {
             let (a, b) = (c.name.clone(), c.name.clone());
@@ -368,6 +371,54 @@ fn painted(c: &crate::model::Chart, viz: &Value, kind: &str) -> Vec<(String, Str
     }).take(12).collect()
 }
 /// Enam warna ini sudah diuji terbedakan, jadi tidak ada warna bebas.
+fn table_style(d: Desk, c: &crate::model::Chart) -> View {
+    let mut fields = Vec::new();
+    let cols = &c.res.cols;
+    let (total, groups) = if c.opts.kind == "pivot" {
+        crate::table::pivot_totals(c)
+    } else {
+        fields.push(flag(d, "Total row", "totalRow", false));
+        let modes = [("", "None"), ("row", "Row number"), ("rank", "Rank by a column")];
+        let default = cols.iter().find(|col| col.is_num()).unwrap_or(&cols[0]).name.clone();
+        let choices = modes.map(|(k, label)| (k.into(), label.into())).to_vec();
+        fields.push(pick(d, "Number column", c.text("numberColumn").into(), choices, move |mode| {
+            d.show(json!({
+                "numberColumn": (!mode.is_empty()).then_some(&mode),
+                "rankBy": (mode == "rank").then_some(&default),
+                "rankAscending": null
+            }));
+        }));
+        if c.text("numberColumn") == "rank" {
+            fields.push(pick(d, "Rank by", c.text("rankBy").into(), named(cols, 0..cols.len()), move |name| d.show(json!({ "rankBy": name }))));
+            fields.push(flag(d, "Lowest first", "rankAscending", false));
+        }
+        (c.on("totalRow", false) && !c.res.rows.is_empty(), false)
+    };
+    for (key, title, active) in [("headerColor", "Header", true), ("totalColor", "Total", total), ("subtotalColor", "Subtotals", groups)] {
+        if active {
+            fields.push(band_color(d, key, title, c.text(key)));
+        }
+    }
+    section("Style", fields)
+}
+
+fn band_color(d: Desk, key: &'static str, title: &'static str, now: &str) -> View {
+    let palette = [("", "Automatic"), ("#e2e8f0", "Mist"), ("#bde9dc", "Mint"), ("#ffe399", "Sand"),
+        ("#4355c9", "Blue"), ("#0f6b5f", "Teal"), ("#873e70", "Plum"), ("#222936", "Slate")];
+    let choices = palette.into_iter().map(|(code, label)| {
+        let button = row().w(p(26.0)).h(p(26.0)).justify_center().rounded(p(13.0)).border(p(2.0))
+            .border_color(if code == now { INK } else { fade(TILE, 0.0, 0.0) })
+            .cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Radio)
+            .label(format!("{title} {label}")).tooltip(hint(label))
+            .on_press(move || d.show(json!({ key: (!code.is_empty()).then_some(code) })));
+        match crate::hue::read(code) {
+            Some(rgb) => button.child(view().w(p(18.0)).h(p(18.0)).rounded(p(9.0)).bg(crate::hue::solid(rgb))),
+            None => button.child(say("A", 650, 13.0, 18.0).text_color(INK)),
+        }
+    }).collect::<Vec<_>>();
+    seg_field(title, row().flex_wrap().gap(p(2.0)).children(choices))
+}
+
 fn colors(d: Desk, all: Vec<(String, String, usize)>, own: bool) -> View {
     let all = Rc::new(all);
     let rows = all.iter().map(|(key, name, slot)| {

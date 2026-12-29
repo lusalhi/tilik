@@ -438,7 +438,7 @@ pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     let font = (0..=12).map(|i| 18.0 - i as f64 * 0.5).find(|f| fits(*f)).unwrap_or(12.0);
     let (head, level, least) = (tall(font), font * 1.3 + 4.0, font * 1.3 + 9.0);
     let room = |extra: f64| (((h - head - extra) / least).floor() - foot as f64).max(1.0) as usize;
-    let tint: Vec<bool> = (0..g.size.len()).map(|k| g.rows.iter().any(|r| r[k].bg.is_some())).collect();
+    let tint: Vec<bool> = (0..g.size.len()).map(|k| g.header.bg.is_some() || g.total.bg.is_some() && foot > 0 || g.rows.iter().any(|r| r[k].bg.is_some())).collect();
     let (size, across) = (spread(&g, font, w, &tint), g.size.len());
     let n = size.len();
     let pads = (0..n).map(|k| (if k == 0 { edge(tint[k]) } else { GAP }, if k + 1 == n { edge(tint[k]) } else { GAP })).collect();
@@ -457,7 +457,7 @@ pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     g.rows.iter_mut().for_each(|r| r.truncate(size.len()));
     Sheet { grid: g, size, pads, font, head, level, line, rows, note }
 }
-fn draw_sheet(s: &Sheet, w: f64) -> Sketch {
+fn draw_sheet(s: &Sheet, w: f64, skin: &Skin) -> Sketch {
     let mut g = Sketch::default();
     let (n, f) = (s.size.len(), s.font);
     let mut x = 0.0;
@@ -473,30 +473,39 @@ fn draw_sheet(s: &Sheet, w: f64) -> Sketch {
     };
     for k in 0..n {
         let end = s.grid.titles[k].len() - 1;
+        let header = s.grid.header;
+        if let Some(bg) = header.bg {
+            g.rect(x, 0.0, s.size[k], s.head, 0.0, bg);
+        }
         for (l, t) in s.grid.titles[k].iter().enumerate() {
             // Nama kelompok berdiri di kiri kolom-kolomnya.
             let y = l as f64 * s.level;
-            put(&mut g, k, x, (y, if l < end { s.level } else { s.head - 4.0 - y }), t, 600, INK2, "", s.grid.right[k] && l == end);
+            put(&mut g, k, x, (y, if l < end { s.level } else { s.head - 4.0 - y }), t, 600, if header.bg.is_some() { header.ink } else { skin.dye(header.ink, true) }, "", s.grid.right[k] && l == end);
         }
         for (i, r) in s.grid.rows.iter().take(s.rows).enumerate() {
             let (c, y) = (&r[k], s.head + i as f64 * s.line);
             if let Some(bg) = c.bg {
-                g.rect(x, y, s.size[k], s.line, 0.0, bg);
+                g.rect(x, y, s.size[k], s.line, 0.0, if c.custom { bg } else { skin.dye(bg, false) });
             }
-            put(&mut g, k, x, (y, s.line), &c.text, if k == 0 { c.weight.max(650) } else { c.weight.max(500) }, c.ink, c.sign, s.grid.right[k]);
+            put(&mut g, k, x, (y, s.line), &c.text, if k == 0 { c.weight.max(650) } else { c.weight.max(500) }, if c.custom { c.ink } else { skin.dye(c.ink, true) }, c.sign, s.grid.right[k]);
         }
         if let Some(t) = s.grid.foot.get(k) {
-            put(&mut g, k, x, (s.head + s.rows as f64 * s.line, s.line), t, 700, INK, "", s.grid.right[k]);
+            let total = s.grid.total;
+            let y = s.head + s.rows as f64 * s.line;
+            if let Some(bg) = total.bg {
+                g.rect(x, y, s.size[k], s.line, 0.0, bg);
+            }
+            put(&mut g, k, x, (y, s.line), t, 700, if total.bg.is_some() { total.ink } else { skin.dye(total.ink, true) }, "", s.grid.right[k]);
         }
         x += s.size[k];
     }
-    g.rect(0.0, s.head - 2.0, w, 2.0, 0.0, INK);
+    g.rect(0.0, s.head - 2.0, w, 2.0, 0.0, skin.dye(INK, false));
     for i in 1..=s.rows {
-        g.rect(0.0, s.head + i as f64 * s.line - 1.0, w, 1.0, 0.0, if i == s.rows && !s.grid.foot.is_empty() { EDGE } else { LINE });
+        g.rect(0.0, s.head + i as f64 * s.line - 1.0, w, 1.0, 0.0, skin.dye(if i == s.rows && !s.grid.foot.is_empty() { EDGE } else { LINE }, false));
     }
     if !s.note.is_empty() {
         let y = s.head + (s.rows + !s.grid.foot.is_empty() as usize) as f64 * s.line;
-        g.text(&s.note, 0.0, base(y + 4.0, NOTE - 4.0, 13.0), 500, 13.0, INK2, Side::Left);
+        g.text(&s.note, 0.0, base(y + 4.0, NOTE - 4.0, 13.0), 500, 13.0, skin.dye(INK2, true), Side::Left);
     }
     g
 }
@@ -511,7 +520,7 @@ pub fn figure(c: &Rc<Chart>, w: f64, h: f64, skin: &Skin) -> Sketch {
             g.text(l, w / 2.0, h / 2.0 + 6.0 + i as f64 * 24.0, 600, 18.0, INK2, Side::Middle);
         }
     } else if matches!(kind, "table" | "pivot") {
-        g = draw_sheet(&sheet(c, w, h), w);
+        return draw_sheet(&sheet(c, w, h), w, skin);
     } else {
         let (vw, vh) = (w / ZOOM, h / ZOOM);
         g.ops.push(Op::Grow { x: 0.0, y: 0.0, by: ZOOM });
@@ -848,7 +857,7 @@ mod tests {
     }
     #[test]
     fn a_wide_table_leaves_out_columns_but_never_cuts_a_number() {
-        let grid = |size: &[f64], right: &[bool]| Grid { titles: Vec::new(), size: size.to_vec(), right: right.to_vec(), rows: Vec::new(), foot: Vec::new(), all: 0, sums: Vec::new(), data: 0, first: None };
+        let grid = |size: &[f64], right: &[bool]| Grid { titles: Vec::new(), size: size.to_vec(), right: right.to_vec(), rows: Vec::new(), foot: Vec::new(), header: crate::table::Band { bg: None, ink: INK2 }, total: crate::table::Band { bg: None, ink: INK }, all: 0, sums: Vec::new(), data: 0, first: None };
         // Semuanya muat: lebarnya dibagi rata menurut isinya.
         assert_eq!(spread(&grid(&[100.0, 50.0], &[false, true]), 13.0, 300.0, &[false; 2]), [200.0, 100.0]);
         // Tulisan panjang menyempit, angkanya tetap utuh.

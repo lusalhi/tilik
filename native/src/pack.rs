@@ -294,19 +294,20 @@ fn text(l: &Layer, s: &Stage, spot: Option<u32>, ask: bool) -> Option<Value> {
 /// Tabel yang tetap tabel, dengan keterangan di bawahnya kalau tidak semua barisnya muat.
 fn table(c: &Rc<Chart>, e: &El, skin: &Skin, alt: &str) -> Vec<Value> {
     let s = sheet(c, e.w, e.h);
-    let cell = |k: usize, t: &str, weight: u16, color, bg: Option<_>, sign: &str| {
+    let cell = |k: usize, t: &str, weight: u16, color, bg: Option<_>, sign: &str, custom: bool| {
         let sign = match sign {
             "arrowUp" => "\u{25b2} ",
             "arrowDown" => "\u{25bc} ",
             _ => "",
         };
         let room = s.size[k] - s.pads[k].0 - s.pads[k].1 - wide(sign, weight, s.font);
-        json!({ "s": format!("{sign}{}", clip(t, room.max(1.0), weight, s.font)), "bold": weight >= 600, "c": ink(skin.dye(color, true)), "bg": bg.map(|b| ink(skin.dye(b, false))) })
+        json!({ "s": format!("{sign}{}", clip(t, room.max(1.0), weight, s.font)), "bold": weight >= 600, "c": ink(if custom { color } else { skin.dye(color, true) }), "bg": bg.map(|b| ink(if custom { b } else { skin.dye(b, false) })) })
     };
-    let head: Vec<Vec<Value>> = (0..s.grid.titles.first().map_or(0, Vec::len)).map(|l| s.grid.titles.iter().enumerate().map(|(k, t)| cell(k, &t[l], 600, INK2, None, "")).collect()).collect();
-    let mut rows: Vec<Vec<Value>> = s.grid.rows.iter().take(s.rows).map(|r| r.iter().enumerate().map(|(k, f): (usize, &Face)| cell(k, &f.text, if k == 0 { f.weight.max(650) } else { f.weight.max(500) }, f.ink, f.bg, f.sign)).collect()).collect();
+    let (header, total) = (s.grid.header, s.grid.total);
+    let head: Vec<Vec<Value>> = (0..s.grid.titles.first().map_or(0, Vec::len)).map(|l| s.grid.titles.iter().enumerate().map(|(k, t)| cell(k, &t[l], 600, header.ink, header.bg, "", header.bg.is_some())).collect()).collect();
+    let mut rows: Vec<Vec<Value>> = s.grid.rows.iter().take(s.rows).map(|r| r.iter().enumerate().map(|(k, f): (usize, &Face)| cell(k, &f.text, if k == 0 { f.weight.max(650) } else { f.weight.max(500) }, f.ink, f.bg, f.sign, f.custom)).collect()).collect();
     if !s.grid.foot.is_empty() {
-        rows.push(s.grid.foot.iter().enumerate().map(|(k, t)| cell(k, t, 700, INK, None, "")).collect());
+        rows.push(s.grid.foot.iter().enumerate().map(|(k, t)| cell(k, t, 700, total.ink, total.bg, "", total.bg.is_some())).collect());
     }
     let tall = s.head + s.line * rows.len() as f64;
     let mut out = vec![json!({ "t": "table", "x": 0.0, "y": 0.0, "w": e.w, "h": tall, "alt": alt, "table": {
@@ -423,6 +424,32 @@ mod tests {
         };
         assert_eq!([of("table"), of("pivot"), of("gauge")], [["table"], ["table"], ["draw"]].map(|t| t.map(String::from).to_vec()));
         assert!(of("bar").contains(&"chart".into()));
+    }
+
+    #[test]
+    fn styled_peek_bands_keep_their_colors_in_slide_exports() {
+        let res = Rc::new(serde_json::from_value(json!({
+            "cols": [{ "name": "city", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }],
+            "rows": [["Solo", 4], ["Bali", 9]]
+        })).unwrap());
+        let card = crate::data::Card {
+            viz: json!({ "type": "table", "totalRow": true, "numberColumn": "row", "headerColor": "#222936", "totalColor": "#ffe399" }),
+            ask: json!({ "query": { "aggs": [{ "fn": "count" }] } }),
+            ..Default::default()
+        };
+        let c = Rc::new(crate::model::chart(res, &card, "orders"));
+        let s = Slide { back: "p".into(), els: vec![El { t: T::Chart, card: Some(1), w: 400.0, h: 300.0, ..El::default() }], ..Slide::default() };
+        let d = Dress::tilik("nila");
+        let p = Pack { name: String::new(), dress: &d, every: &[], slides: vec![&s], notes: false, stamp: None, chart: &|_, _| Got::Chart(c.clone()), live: &|_, _| None, called: &|_| "Orders".into() };
+        let pptx = p.pptx();
+        let table = &items(&pptx["slides"][0], "table")[0]["table"];
+        assert_eq!(table["head"][0][0], json!({ "s": "#", "bold": true, "bg": "#222936ff", "c": "#ffffffff" }));
+        assert_eq!(table["rows"][1][0]["s"], "2");
+        assert_eq!(table["rows"][2][2], json!({ "s": "13", "bold": true, "bg": "#ffe399ff", "c": "#000000ff" }));
+        let pdf = p.pdf();
+        let ops = pdf["sheets"][0]["ops"].as_array().unwrap();
+        assert!(ops.iter().any(|o| o["s"] == "#" && o["c"] == "#ffffffff"));
+        assert!(ops.iter().any(|o| o["s"] == "13" && o["c"] == "#000000ff"));
     }
 
     #[test]
