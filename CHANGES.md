@@ -4,6 +4,11 @@ The notes of each release. `tools/package/notes.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
+## Next
+
+**Slides**
+- Pictures, logos and backgrounds now show on slides in Tilik's window on Windows and Linux. They stayed blank there and only showed in the browser.
+
 ## 0.10.0
 
 **Edit slides together.** Send a link to people on your network, and edit the same slides at the same time in the browser. Tilik now saves every change to your slides by itself.
