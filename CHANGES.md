@@ -7,8 +7,9 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 ## Next
 
 **Slides**
-- Open a PowerPoint file and go on editing it: make new slides and choose **Open from PowerPoint**. Every text, picture and shape stays a separate item, and groups stay groups. The notes and the template come along. Charts, tables and SmartArt become pictures. Tilik lists what it could not bring.
+- Open a PowerPoint file and go on editing it: make new slides and choose **Open from PowerPoint**. Every text, picture and shape stays a separate item. Groups stay groups, and a group inside another group becomes part of the outer one. The notes and the template come along. Charts, tables and SmartArt become pictures, or leave an empty spot when Tilik can't draw them. A few unusual shapes are left out. Tilik lists what it could not bring.
 - Templates from PowerPoint files with a smaller page, such as those from Google Slides, now have text in the right size. Dashed lines, arrowheads and many more shapes in a template show too.
+- Pictures, logos and backgrounds now show on slides in Tilik's window on Windows and Linux. They stayed blank there and only showed in the browser.
 
 ## 0.10.0
 

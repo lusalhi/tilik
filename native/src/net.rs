@@ -1,5 +1,7 @@
 //! Sambungan ke mesin Tilik di komputer ini, lewat HTTP biasa.
 use crate::data::{Fail, Plan, head, read};
+use nsh_core::image::loader::{Get, Transport, set_transport};
+use nsh_core::image::{CacheHeaders, Fetched};
 use nsh_core::prelude::{FileDropEvent, FileFilter, blocking, file_dialog};
 use serde::de::DeserializeOwned;
 use std::io::{Read, Write};
@@ -14,6 +16,7 @@ static KEY: RwLock<String> = RwLock::new(String::new());
 pub fn connect(port: u16, key: &str) {
     *KEY.write().unwrap_or_else(|e| e.into_inner()) = key.into();
     PORT.store(port, Ordering::Relaxed);
+    set_transport(Arc::new(Pictures));
 }
 pub fn base() -> String {
     format!("http://localhost:{}", PORT.load(Ordering::Relaxed))
@@ -50,6 +53,16 @@ pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
     match got.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))? {
         (200, body) => Ok(body),
         (code, body) => Err(read::<serde_json::Value>(code, &body).err().unwrap_or_else(|| Fail::new("The request failed.", code))),
+    }
+}
+/// Pemuat gambar milik jendela, karena nsh dirangkai tanpa pengunduh. Yang boleh dimuat hanya gambar dari mesin ini.
+struct Pictures;
+impl Transport for Pictures {
+    fn get(&self, get: Get<'_>) -> Result<Fetched, String> {
+        let path = get.url.strip_prefix(&base()).filter(|p| p.starts_with("/api/pictures/")).ok_or("Tilik only loads pictures from its own engine.")?;
+        let (code, body) = speak("GET", path, "application/json", 0, &mut std::io::empty(), None).map_err(|e| e.message)?;
+        // Tanpa ini nsh menyimpan gambarnya, beserta kunci di alamatnya, di luar folder data Tilik.
+        Ok(Fetched::new(code, CacheHeaders::from_pairs([("cache-control", "no-store")]), body))
     }
 }
 fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<(u16, Vec<u8>), Fail> {
@@ -187,6 +200,10 @@ pub async fn upload(file: Handed) -> Result<Plan, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_core::image::loader::{Context, Location, read_now};
+
+    /// Port dan kuncinya dipakai bersama, jadi yang mengubahnya bergantian.
+    static TURN: Mutex<()> = Mutex::new(());
 
     #[test]
     fn a_dropped_file_address_becomes_a_path() {
@@ -200,7 +217,32 @@ mod tests {
     }
 
     #[test]
+    fn the_window_loads_a_picture_from_the_engine() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        connect(door.local_addr().unwrap().port(), "kunci");
+        let engine = std::thread::spawn(move || {
+            let (mut s, _) = door.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut b = [0];
+                s.read_exact(&mut b).unwrap();
+                asked.push(b[0]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nCache-Control: private, max-age=31536000, immutable\r\n\r\npng").unwrap();
+            String::from_utf8(asked).unwrap()
+        });
+        // Lewat pemuat yang sama dengan yang dipakai kanvas slide.
+        let load = |url: String| read_now(&Location::Url(url), &Context::default());
+        assert_eq!(&*load(crate::data::picture(7)).unwrap(), b"png");
+        assert!(engine.join().unwrap().starts_with("GET /api/pictures/7?key=kunci HTTP/1.1\r\n"));
+        assert!(load(base() + "/api/boot").is_err());
+        assert!(load("http://example.com/api/pictures/7".into()).is_err());
+    }
+
+    #[test]
     fn a_file_that_gets_shorter_does_not_wait_forever() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         connect(door.local_addr().unwrap().port(), "");
         // Seperti mesin: menunggu sampai semua yang dijanjikan datang, atau sampai pengirimnya selesai.
