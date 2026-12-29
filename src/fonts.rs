@@ -2,10 +2,12 @@
 //! pasti berbeda, supaya tidak tertukar dengan huruf lain yang kebetulan bernama sama.
 use crate::store::Store;
 use crate::types::{Fail, Res};
+use resvg::usvg::fontdb::Database;
 use rusqlite::{OptionalExtension, Row, params};
 use rustybuzz::ttf_parser::{Face, Permissions, PlatformId, Tag};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS font(
@@ -90,11 +92,16 @@ fn grown(face: &Face) -> f64 {
     wide.filter(|w| *w > 0.0).map_or(1.0, |w| ((26.0 / (w / em)).min(0.75 / tall).clamp(0.6, 1.0) * 100.0).round() / 100.0)
 }
 
-/// Huruf yang terpasang di komputer ini, menurut namanya di PowerPoint.
-pub fn installed(family: &str, bold: bool) -> Option<Typeface> {
-    use resvg::usvg::fontdb::{Database, Style};
+/// Semua huruf yang terpasang di komputer ini.
+pub fn system() -> Arc<Database> {
     let mut db = Database::new();
     db.load_system_fonts();
+    Arc::new(db)
+}
+/// Huruf yang terpasang di komputer ini, menurut namanya di PowerPoint.
+pub fn installed(family: &str, bold: bool) -> Option<Typeface> {
+    use resvg::usvg::fontdb::Style;
+    let db = system();
     let want: u16 = if bold { 700 } else { 400 };
     let same = |s: &str| s.eq_ignore_ascii_case(family);
     let mut all: Vec<_> = db.faces().filter(|f| f.families.iter().any(|(n, _)| same(n))).map(|f| (f.style != Style::Normal, f.weight.0.abs_diff(want), f.id)).collect();
