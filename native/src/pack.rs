@@ -433,7 +433,7 @@ mod tests {
             "rows": [["Solo", 4], ["Bali", 9]]
         })).unwrap());
         let card = crate::data::Card {
-            viz: json!({ "type": "table", "totalRow": true, "numberColumn": "row", "headerColor": "#222936", "totalColor": "#ffe399" }),
+            viz: json!({ "type": "table", "totalRow": true, "numberColumn": "row", "headerColor": "#212c5f", "totalColor": "#ffc91b" }),
             ask: json!({ "query": { "aggs": [{ "fn": "count" }] } }),
             ..Default::default()
         };
@@ -443,13 +443,64 @@ mod tests {
         let p = Pack { name: String::new(), dress: &d, every: &[], slides: vec![&s], notes: false, stamp: None, chart: &|_, _| Got::Chart(c.clone()), live: &|_, _| None, called: &|_| "Orders".into() };
         let pptx = p.pptx();
         let table = &items(&pptx["slides"][0], "table")[0]["table"];
-        assert_eq!(table["head"][0][0], json!({ "s": "#", "bold": true, "bg": "#222936ff", "c": "#ffffffff" }));
+        assert_eq!(table["head"][0][0], json!({ "s": "#", "bold": true, "bg": "#212c5fff", "c": "#ffffffff" }));
         assert_eq!(table["rows"][1][0]["s"], "2");
-        assert_eq!(table["rows"][2][2], json!({ "s": "13", "bold": true, "bg": "#ffe399ff", "c": "#000000ff" }));
+        assert_eq!(table["rows"][2][2], json!({ "s": "13", "bold": true, "bg": "#ffc91bff", "c": "#000000ff" }));
         let pdf = p.pdf();
         let ops = pdf["sheets"][0]["ops"].as_array().unwrap();
         assert!(ops.iter().any(|o| o["s"] == "#" && o["c"] == "#ffffffff"));
         assert!(ops.iter().any(|o| o["s"] == "13" && o["c"] == "#000000ff"));
+    }
+
+    #[test]
+    fn split_tables_repeat_headers_and_finish_with_one_grand_total() {
+        let rows: Vec<_> = (1..=28).map(|i| json!([format!("Branch {i}"), if i == 28 { 57 } else { 43 }])).collect();
+        let res: Rc<crate::data::Res> = Rc::new(serde_json::from_value(json!({
+            "cols": [{ "name": "branch", "label": "Branch", "ty": "text", "role": "dim" },
+                     { "name": "sales", "label": "Sales", "ty": "int", "role": "metric" }],
+            "rows": rows
+        })).unwrap());
+        let card = crate::data::Card {
+            viz: json!({ "type": "table", "totalRow": true, "numberColumn": "row", "headerColor": "#212c5f", "totalColor": "#ffc91b" }),
+            ask: json!({ "query": { "aggs": [{ "fn": "sum" }] } }),
+            ..Default::default()
+        };
+        let chart = |e: &El| {
+            let viz = crate::slides::viz_of(&card.viz, &e.viz);
+            Rc::new(crate::model::chart(res.clone(), &crate::data::Card { viz, ..card.clone() }, "sales"))
+        };
+        let e = El { id: "sales".into(), t: T::Chart, card: Some(1), w: 912.0, h: 524.0, ..El::default() };
+        let first = sheet(&chart(&e), e.w, e.h);
+        assert_eq!(first.rows, 18);
+        let mut deck = Deck::default();
+        deck.slides.push(Slide { id: "start".into(), els: vec![e], ..Slide::default() });
+        deck.split_table("start", "sales", first.grid.all, first.rows);
+        let deck: Deck = serde_json::from_value(json!(deck)).unwrap();
+        assert_eq!(deck.slides.len(), 2);
+        assert_ne!(deck.slides[0].els[0].id, deck.slides[1].els[0].id);
+        let d = Dress::tilik("nila");
+        let pack = Pack { name: "Sales".into(), dress: &d, every: &[], slides: deck.slides.iter().collect(),
+            notes: false, stamp: None, chart: &|_, e| Got::Chart(chart(e)), live: &|_, _| None, called: &|_| "Sales".into() };
+        let (pptx, pdf) = (pack.pptx(), pack.pdf());
+        for (i, range) in [1..=18, 19..=28].into_iter().enumerate() {
+            let table = &items(&pptx["slides"][i], "table")[0]["table"];
+            let ops = pdf["sheets"][i]["ops"].as_array().unwrap();
+            let has = |s: &str| ops.iter().any(|o| o["s"] == s);
+            assert!(has(&format!("Rows {}–{} of 28", range.start(), range.end())));
+            assert_eq!(table["head"][0][0]["bg"], "#212c5fff");
+            assert_eq!(table["total"], i == 1);
+            assert_eq!(table["rows"].as_array().unwrap().len(), range.clone().count() + i);
+            for (j, n) in range.enumerate() {
+                assert_eq!(table["rows"][j][0]["s"], n.to_string());
+                assert_eq!(table["rows"][j][1]["s"], format!("Branch {n}"));
+                assert!(has(&format!("Branch {n}")));
+            }
+            assert_eq!(has("1,218"), i == 1);
+            if i == 1 {
+                assert_eq!(table["rows"][10][2]["s"], "1,218");
+                assert_eq!(table["rows"][10][2]["bg"], "#ffc91bff");
+            }
+        }
     }
 
     #[test]

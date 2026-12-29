@@ -559,6 +559,26 @@ impl Deck {
         let els = s.els.iter().map(|e| El { id: self.next(), ..e.clone() }).collect();
         Slide { id: self.next(), els, ..s.clone() }
     }
+    /// Salin tata letak dan filter sekaligus, agar pembagian bisa diurungkan dalam satu langkah.
+    pub fn split_table(&mut self, slide: &str, id: &str, rows: usize, count: usize) {
+        if count == 0 || rows <= count { return }
+        let Some(i) = self.slides.iter().position(|s| s.id == slide) else { return };
+        let page = &mut self.slides[i];
+        let Some(k) = page.els.iter().position(|e| e.id == id && e.t == T::Chart) else { return };
+        let viz = &mut page.els[k].viz;
+        if !viz.is_object() {
+            *viz = serde_json::json!({});
+        }
+        viz["slideRows"] = serde_json::json!({ "start": 0, "count": count });
+        let mut source = page.clone();
+        source.notes.clear();
+        let mut more = Vec::new();
+        for start in (count..rows).step_by(count) {
+            source.els[k].viz["slideRows"]["start"] = start.into();
+            more.push(self.copy(&source));
+        }
+        self.slides.splice(i + 1..i + 1, more);
+    }
     /// Ganti jenis slide yang sudah berisi. Isinya pindah ke tempat yang baru, dan yang tidak kebagian tempat tetap ada.
     /// Bagian jenis lama dilepas, kecuali yang sudah diubah pengguna.
     pub fn change(&mut self, s: &Slide, k: &Kind) -> Slide {

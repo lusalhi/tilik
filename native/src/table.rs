@@ -934,7 +934,7 @@ pub struct Grid {
     pub first: Option<usize>,
 }
 /// most: baris paling banyak yang perlu dibaca.
-pub fn grid(c: &Rc<Chart>, most: usize) -> Grid {
+pub fn grid(c: &Rc<Chart>, start: usize, most: usize) -> Grid {
     let first = c.res.truncated.then_some(c.res.rows.len());
     if c.opts.kind == "pivot" && !c.res.rows.is_empty() {
         let t = Weave::new(c, 0.0);
@@ -947,7 +947,7 @@ pub fn grid(c: &Rc<Chart>, most: usize) -> Grid {
     }
     let plan = Plan::new(c, 0.0);
     let (size, titles, right, foot) = plan.display(c);
-    let rows: Vec<Vec<Face>> = (0..c.res.rows.len().min(most)).map(|r| (0..size.len()).map(|k| plan.face(c, k, r, r)).collect()).collect();
+    let rows: Vec<Vec<Face>> = (start..c.res.rows.len()).take(most).map(|r| (0..size.len()).map(|k| plan.face(c, k, r, r)).collect()).collect();
     let all = c.res.rows.len();
     Grid { titles: titles.into_iter().map(|t| vec![t]).collect(), size, right, sums: vec![false; rows.len()], rows, foot, header: Band::new(c, "headerColor", INK2), total: Band::new(c, "totalColor", INK), all, data: all, first }
 }
@@ -1062,7 +1062,7 @@ mod tests {
             ..Card::default()
         };
         let made = Rc::new(chart(r.clone(), &card, "rank"));
-        let g = grid(&made, 1);
+        let g = grid(&made, 0, 1);
         assert_eq!(g.titles[0], ["#"]);
         assert_eq!(g.foot, ["", "Total", "20", "", ""]);
         assert_eq!(g.first, Some(5));

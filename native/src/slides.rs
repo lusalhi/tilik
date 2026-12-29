@@ -738,6 +738,14 @@ impl Show {
         });
         self.pick(Vec::new());
     }
+    pub fn split_table(&self, id: &str, rows: usize, count: usize) {
+        self.finish();
+        let at = self.at.get_untracked();
+        if let Some(p) = self.busy_on(&at) {
+            return self.say_held(&p);
+        }
+        self.edit("", |d| d.split_table(&at, id, rows, count));
+    }
     pub fn copy_slide(&self, id: &str) {
         self.finish();
         let Some(s) = self.now.with_untracked(|f| f.deck.slides.iter().find(|s| s.id == id).cloned()) else { return };

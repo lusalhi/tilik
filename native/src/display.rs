@@ -403,8 +403,8 @@ fn table_style(d: Desk, c: &crate::model::Chart) -> View {
 }
 
 fn band_color(d: Desk, key: &'static str, title: &'static str, now: &str) -> View {
-    let palette = [("", "Automatic"), ("#e2e8f0", "Mist"), ("#bde9dc", "Mint"), ("#ffe399", "Sand"),
-        ("#4355c9", "Blue"), ("#0f6b5f", "Teal"), ("#873e70", "Plum"), ("#222936", "Slate")];
+    let palette = [("", "Automatic"), ("#e2e8f0", "Mist"), ("#bde9dc", "Mint"), ("#ffc91b", "Gold"),
+        ("#212c5f", "Navy"), ("#4355c9", "Blue"), ("#0f6b5f", "Teal"), ("#873e70", "Plum"), ("#222936", "Slate")];
     let choices = palette.into_iter().map(|(code, label)| {
         let button = row().w(p(26.0)).h(p(26.0)).justify_center().rounded(p(13.0)).border(p(2.0))
             .border_color(if code == now { INK } else { fade(TILE, 0.0, 0.0) })
@@ -416,7 +416,32 @@ fn band_color(d: Desk, key: &'static str, title: &'static str, now: &str) -> Vie
             None => button.child(say("A", 650, 13.0, 18.0).text_color(INK)),
         }
     }).collect::<Vec<_>>();
-    seg_field(title, row().flex_wrap().gap(p(2.0)).children(choices))
+    let me = element_ref();
+    let picked = crate::hue::read(now).filter(|_| !palette.iter().any(|(code, _)| *code == now));
+    let custom = row().element_ref(&me).w(p(26.0)).h(p(26.0)).justify_center().rounded(p(13.0))
+        .border(p(2.0)).border_color(if picked.is_some() { INK } else { fade(TILE, 0.0, 0.0) })
+        .cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button)
+        .label(format!("{title} custom color")).tooltip(hint("Custom color"))
+        .child(match picked {
+            Some(rgb) => view().w(p(18.0)).h(p(18.0)).rounded(p(9.0)).bg(crate::hue::solid(rgb)),
+            None => view().child(icon("palette", 16.0)),
+        })
+        .on_press(move || d.sh.panel_by(&me, 252.0, move || {
+            let current = d.viz.with_untracked(|v| v[key].as_str().and_then(crate::hue::read));
+            let draft = signal(current.unwrap_or([67, 85, 201]));
+            view().p(p(14.0)).gap(p(10.0))
+                .child(crate::picks::any(224.0, move || draft.get(), move |_, code| {
+                    if let Some(rgb) = crate::hue::read(code) {
+                        draft.set(rgb);
+                    }
+                }))
+                .child(button(Kind::Soft, "", "Apply color").justify_center().on_press(move || {
+                    let code = crate::hue::hex(draft.get_untracked());
+                    d.sh.shut();
+                    d.show(json!({ key: code }));
+                }))
+        }));
+    seg_field(title, row().flex_wrap().gap(p(1.0)).children(choices).child(custom))
 }
 
 fn colors(d: Desk, all: Vec<(String, String, usize)>, own: bool) -> View {

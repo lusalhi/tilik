@@ -428,14 +428,21 @@ fn spread(g: &Grid, font: f64, w: f64, tint: &[bool]) -> Vec<f64> {
     size.iter().map(|s| s / all * w).collect()
 }
 pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
-    let mut g = grid(c, 60);
+    // Rentang disimpan di elemen slide. Nomor, peringkat, dan total tetap memakai seluruh hasil.
+    let page = &c.viz["slideRows"];
+    let paged = c.opts.kind == "table" && page["count"].as_u64().is_some_and(|n| n > 0);
+    let (start, limit) = if paged {
+        (page["start"].as_u64().unwrap_or(0).min(c.res.rows.len() as u64) as usize,
+            page["count"].as_u64().unwrap_or(60).min(60) as usize)
+    } else { (0, 60) };
+    let mut g = grid(c, start, limit);
     let natural: f64 = g.size.iter().sum::<f64>().max(1.0);
     let foot = !g.foot.is_empty() as usize;
     let above = g.titles.first().map_or(1, Vec::len).max(1) as f64 - 1.0;
     let tall = |f: f64| f * 1.3 + 10.0 + above * (f * 1.3 + 4.0);
     // Sebesar mungkin sampai 18. Mengecil sampai 12 kalau baris atau kolomnya banyak.
     let fits = |f: f64| natural * f / 13.0 <= w && tall(f) + (g.all.min(g.rows.len()) + foot) as f64 * (f * 1.3 + 9.0) <= h;
-    let font = (0..=12).map(|i| 18.0 - i as f64 * 0.5).find(|f| fits(*f)).unwrap_or(12.0);
+    let font = if paged { 12.0 } else { (0..=12).map(|i| 18.0 - i as f64 * 0.5).find(|f| fits(*f)).unwrap_or(12.0) };
     let (head, level, least) = (tall(font), font * 1.3 + 4.0, font * 1.3 + 9.0);
     let room = |extra: f64| (((h - head - extra) / least).floor() - foot as f64).max(1.0) as usize;
     let tint: Vec<bool> = (0..g.size.len()).map(|k| g.header.bg.is_some() || g.total.bg.is_some() && foot > 0 || g.rows.iter().any(|r| r[k].bg.is_some())).collect();
@@ -443,12 +450,20 @@ pub fn sheet(c: &Rc<Chart>, w: f64, h: f64) -> Sheet {
     let n = size.len();
     let pads = (0..n).map(|k| (if k == 0 { edge(tint[k]) } else { GAP }, if k + 1 == n { edge(tint[k]) } else { GAP })).collect();
     let narrow = size.len() < across;
-    let rows = if g.all <= room(if narrow || g.first.is_some() { NOTE } else { 0.0 }) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
+    let rows = if !paged && g.all <= room(if narrow || g.first.is_some() { NOTE } else { 0.0 }) { g.rows.len() } else { room(NOTE).min(g.rows.len()) };
     let real = g.sums[..rows].iter().filter(|s| !**s).count();
     let one = |n: usize| num(n as f64, 0, 0);
     // Hasil yang sudah dipotong tidak boleh tampak seperti seluruh datanya. Tabel silang meringkasnya, jadi disebut terpisah.
     let (short, plain) = (rows < g.all, g.first == Some(g.data));
-    let said = short.then(|| format!("{} of {}{} rows", one(real), if plain { "the first " } else { "" }, one(g.data)));
+    let said = if paged && rows > 0 {
+        Some(format!("Rows {}–{} of {}{}", one(start + 1), one(start + rows), if plain { "the first " } else { "" }, one(g.data)))
+    } else {
+        short.then(|| format!("{} of {}{} rows", one(real), if plain { "the first " } else { "" }, one(g.data)))
+    };
+    if paged && (rows == 0 || start + rows < g.all) {
+        g.foot.clear();
+    }
+    let foot = usize::from(!g.foot.is_empty());
     let based = g.first.filter(|_| !(short && plain)).map(|n| if plain { format!("Only the first {} rows", one(n)) } else { format!("From the first {} rows of data", one(n)) });
     let note = [said, narrow.then(|| format!("{} of {} columns", one(size.len()), one(across))), based].into_iter().flatten().collect::<Vec<_>>().join("  \u{b7}  ");
     let line = ((h - head - if note.is_empty() { 0.0 } else { NOTE }) / (rows + foot).max(1) as f64).clamp(least, font * 1.3 + 17.0);
