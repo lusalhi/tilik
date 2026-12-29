@@ -4,11 +4,13 @@ use crate::ops::Doc;
 use crate::store::{Store, clean, js};
 use crate::types::{Fail, Res};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use resvg::usvg::fontdb::Database;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Cursor;
+use std::sync::Arc;
 
 /// Tabel ini ditambahkan belakangan tanpa menaikkan versi penyimpanan, karena Tilik lama tetap bisa membuka datanya.
 /// Nomor template tidak pernah dipakai lagi: presentasi yang templatenya sudah dihapus tidak boleh mendadak berganti rupa.
@@ -98,7 +100,7 @@ pub fn picture(name: &str, data: &[u8]) -> Res<Picture> {
     };
     let kind = image::guess_format(data).ok();
     let Some(kind) = kind else {
-        let (w, h, data) = drawn(data, true).map_err(|e| bad(&e))?;
+        let (w, h, data) = drawn(data, 1600.0, Some(crate::fonts::system())).map_err(|e| bad(&e))?;
         return Ok(Picture { name, mime: "image/png".into(), w, h, data });
     };
     let mut reader = ImageReader::with_format(Cursor::new(data), kind).into_decoder().map_err(|e| bad(&e))?;
@@ -132,26 +134,26 @@ pub fn picture(name: &str, data: &[u8]) -> Res<Picture> {
 }
 
 /// SVG digambar jadi PNG yang besar, karena tidak semua PowerPoint bisa membukanya.
-fn drawn(data: &[u8], words: bool) -> Result<(u32, u32, Vec<u8>), String> {
+fn drawn(data: &[u8], side: f64, fonts: Option<Arc<Database>>) -> Result<(u32, u32, Vec<u8>), String> {
     use resvg::{tiny_skia, usvg};
     let mut o = usvg::Options::default();
     // Berkas SVG dari luar tidak boleh membaca berkas lain di komputer ini.
     o.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    if words {
-        o.fontdb_mut().load_system_fonts();
+    if let Some(all) = fonts {
+        o.fontdb = all;
     }
     let tree = usvg::Tree::from_data(data, &o).map_err(|e| e.to_string())?;
     let size = tree.size();
-    let k = 1600.0 / size.width().max(size.height());
+    let k = side as f32 / size.width().max(size.height());
     let (w, h) = ((size.width() * k).ceil().max(1.0) as u32, (size.height() * k).ceil().max(1.0) as u32);
     let mut map = tiny_skia::Pixmap::new(w, h).ok_or("The picture has no size.")?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut map.as_mut());
     Ok((w, h, map.encode_png().map_err(|e| e.to_string())?))
 }
 
-/// Gambar dari bentuk yang disusun Tilik sendiri, tanpa tulisan di dalamnya.
-pub fn sketched(name: &str, svg: &[u8]) -> Res<Picture> {
-    let (w, h, data) = drawn(svg, false).map_err(|e| Fail::with("This picture can't be drawn.", e))?;
+/// Gambar dari bentuk yang disusun Tilik sendiri. side: sisi terpanjangnya. fonts: huruf untuk tulisan di dalamnya, kalau ada.
+pub fn sketched(name: &str, svg: &[u8], side: f64, fonts: Option<Arc<Database>>) -> Res<Picture> {
+    let (w, h, data) = drawn(svg, side, fonts).map_err(|e| Fail::with("This picture can't be drawn.", e))?;
     Ok(Picture { name: name.chars().take(200).collect(), mime: "image/png".into(), w, h, data })
 }
 impl Picture {

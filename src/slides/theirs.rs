@@ -1,5 +1,11 @@
 //! Template dari berkas PowerPoint: warnanya, huruf judulnya, gambar dan bentuk di induknya, lalu tiap jenis slidenya.
 //! Hasilnya ditulis dengan nama-nama yang sama dengan template buatan sendiri di antarmuka.
+//! Isi slidenya sendiri dibaca di theirs/open.rs.
+mod open;
+mod redraw;
+mod words;
+pub use open::slides;
+
 use super::{H, W};
 use crate::decks::{self, Template};
 use crate::fonts;
@@ -10,6 +16,8 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
+use words::Ruler;
 use zip::ZipArchive;
 
 type Rgb = [u8; 3];
@@ -18,15 +26,19 @@ type N<'a> = Node<'a, 'a>;
 
 // Membaca berkasnya
 
-struct Book<'a>(ZipArchive<Cursor<&'a [u8]>>);
+/// Berkasnya, dan berapa byte lagi yang boleh dibuka darinya. Berkas kecil bisa mengembang tanpa batas.
+struct Book<'a>(ZipArchive<Cursor<&'a [u8]>>, u64);
+const ROOM: u64 = 1 << 30;
 /// Bagian lain yang disebut sebuah bagian: jenisnya, dan letaknya.
 type Links = HashMap<String, (String, String)>;
 impl Book<'_> {
     fn part(&mut self, path: &str) -> Option<Vec<u8>> {
         const MOST: u64 = 80 << 20;
+        let most = MOST.min(self.1);
         let mut out = Vec::new();
-        self.0.by_name(path).ok()?.take(MOST + 1).read_to_end(&mut out).ok()?;
-        (out.len() as u64 <= MOST).then_some(out)
+        self.0.by_name(path).ok()?.take(most + 1).read_to_end(&mut out).ok()?;
+        self.1 = self.1.saturating_sub(out.len() as u64);
+        (out.len() as u64 <= most).then_some(out)
     }
     fn text(&mut self, path: &str) -> Option<String> {
         String::from_utf8(self.part(path)?).ok().map(|s| s.trim_start_matches('\u{feff}').to_string())
@@ -69,7 +81,7 @@ fn attr<'a>(n: N<'a>, name: &str) -> Option<&'a str> {
     n.attributes().find(|a| a.name() == name).map(|a| a.value())
 }
 fn num(n: N, name: &str) -> Option<f64> {
-    attr(n, name)?.parse().ok()
+    attr(n, name)?.parse().ok().filter(|v: &f64| v.is_finite())
 }
 fn yes(n: N, name: &str) -> bool {
     matches!(attr(n, name), Some("1" | "true"))
@@ -227,7 +239,21 @@ fn one_fill(p: &Palette, c: N, ph: Option<&Dye>) -> Option<Fill> {
             }
             Fill::Blend(stops, kid(c, "lin").and_then(|l| num(l, "ang")).unwrap_or(5_400_000.0) / 60_000.0)
         }
-        "pattFill" => Fill::Flat(p.dye(kid(c, "fgClr")?, ph)?),
+        // Pola menjadi satu warna di antara keduanya, sesuai rapatnya.
+        "pattFill" => {
+            let (a, b) = (p.dye(kid(c, "fgClr")?, ph)?, kid(c, "bgClr").and_then(|b| p.dye(b, ph)));
+            let much = match attr(c, "prst").unwrap_or_default() {
+                k if k.starts_with("pct") => (k[3..].parse::<f64>().unwrap_or(50.0) / 100.0).clamp(0.0, 1.0),
+                k if k.starts_with("lt") || k.starts_with("dot") => 0.2,
+                k if k.starts_with("dk") || k.starts_with("solid") || k.starts_with("wdDn") || k.starts_with("wdUp") => 0.6,
+                k if k.ends_with("Check") || k == "weave" || k == "trellis" => 0.5,
+                _ => 0.3,
+            };
+            Fill::Flat(match b {
+                Some(b) if a.a > 0.99 && b.a > 0.99 => Dye { c: std::array::from_fn(|i| (b.c[i] as f64 * (1.0 - much) + a.c[i] as f64 * much) as u8), name: None, a: 1.0 },
+                _ => a,
+            })
+        }
         "blipFill" => Fill::Photo(attr(kid(c, "blip")?, "embed")?.into()),
         _ => return None,
     })
@@ -255,7 +281,11 @@ struct Frame {
     ky: f64,
     /// Putaran dan balikan dari semua kelompok yang membungkusnya.
     spin: Spin,
+    /// Berapa kelompok yang membungkusnya.
+    deep: u8,
 }
+/// Kelompok di dalam kelompok yang lebih dalam dari ini tidak dibuka.
+const DEEP: u8 = 40;
 /// Dibalik dulu, lalu diputar, lalu digeser.
 #[derive(Clone, Copy, Default)]
 struct Spin {
@@ -298,12 +328,17 @@ impl Frame {
         let (o, e) = (kid(n, "off")?, kid(n, "ext")?);
         Some([self.x + num(o, "x")? * self.kx, self.y + num(o, "y")? * self.ky, num(e, "cx")? * self.kx, num(e, "cy")? * self.ky])
     }
+    /// Satu bungkus lebih dalam. Kosong kalau sudah terlalu dalam.
+    fn deeper(&self) -> Option<Frame> {
+        (self.deep < DEEP).then(|| Frame { deep: self.deep + 1, ..*self })
+    }
     fn inside(&self, n: N) -> Option<Frame> {
+        let deep = self.deeper()?.deep;
         let [x, y, w, h] = self.rect(n)?;
         let (o, e) = (kid(n, "chOff")?, kid(n, "chExt")?);
         let (cw, ch) = (num(e, "cx")?, num(e, "cy")?);
         let (kx, ky) = (if cw > 0.0 { w / cw } else { self.kx }, if ch > 0.0 { h / ch } else { self.ky });
-        Some(Frame { x: x - num(o, "x")? * kx, y: y - num(o, "y")? * ky, kx, ky, spin: self.spin.over(Spin::of(n, [x, y, w, h])) })
+        Some(Frame { x: x - num(o, "x")? * kx, y: y - num(o, "y")? * ky, kx, ky, spin: self.spin.over(Spin::of(n, [x, y, w, h])), deep })
     }
 }
 /// Seperempat putaran yang ke berapa, kalau putarannya memang tegak lurus.
@@ -392,6 +427,7 @@ fn outline(sp: N, w: f64, h: f64) -> Option<String> {
         format!("M{l:.2} {y:.2}A{a:.2} {b:.2} 0 1 {back} {r:.2} {y:.2}A{a:.2} {b:.2} 0 1 {back} {l:.2} {y:.2}Z")
     };
     let s = w.min(h);
+    let whole = || line(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]);
     Some(match attr(g, "prst")? {
         "rect" | "flowChartProcess" | "actionButtonBlank" => line(&[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]),
         "roundRect" => square(w, h, [adj(0, 16667.0) * s; 4], &round),
@@ -434,7 +470,11 @@ fn outline(sp: N, w: f64, h: f64) -> Option<String> {
             let (a, b) = (adj(0, 33333.0) * s, adj(1, 33333.0) * s);
             line(&[(0.0, 0.0), (w, 0.0), (w - a * w / h.max(0.01), a), (b, a), (b, h - b * h / w.max(0.01)), (0.0, h)])
         }
-        "teardrop" => format!("M0 {:.2}A{0:.2} {1:.2} 0 0 1 {0:.2} 0Q{w:.2} 0 {w:.2} {1:.2}A{0:.2} {1:.2} 0 0 1 {0:.2} {h:.2}A{0:.2} {1:.2} 0 0 1 0 {1:.2}Z", w / 2.0, h / 2.0),
+        "teardrop" => {
+            let (cx, cy, k) = (w / 2.0, h / 2.0, adj(0, 100_000.0));
+            let (tx, ty) = (cx + cx * k, cy - cy * k);
+            format!("M0 {cy:.2}A{cx:.2} {cy:.2} 0 0 1 {cx:.2} 0Q{:.2} 0 {tx:.2} {ty:.2}Q{w:.2} {:.2} {w:.2} {cy:.2}A{cx:.2} {cy:.2} 0 0 1 {cx:.2} {h:.2}A{cx:.2} {cy:.2} 0 0 1 0 {cy:.2}Z", (cx + tx) / 2.0, (cy + ty) / 2.0)
+        }
         "flowChartDelay" => format!("M0 0H{0:.2}A{0:.2} {1:.2} 0 0 1 {0:.2} {h:.2}H0Z", w / 2.0, h / 2.0),
         "flowChartManualInput" => line(&[(0.0, h / 5.0), (w, 0.0), (w, h), (0.0, h)]),
         "flowChartDocument" => {
@@ -472,12 +512,387 @@ fn outline(sp: N, w: f64, h: f64) -> Option<String> {
             }
             line(&all)
         }
+        "leftArrow" => {
+            let (body, tip) = (adj(0, 50000.0).min(1.0) * h, (adj(1, 50000.0) * s).min(w));
+            let (t, b) = ((h - body) / 2.0, (h + body) / 2.0);
+            line(&[(w, t), (tip, t), (tip, 0.0), (0.0, h / 2.0), (tip, h), (tip, b), (w, b)])
+        }
+        "upArrow" | "downArrow" => {
+            let (body, tip) = (adj(0, 50000.0).min(1.0) * w, (adj(1, 50000.0) * s).min(h));
+            let (l, r) = ((w - body) / 2.0, (w + body) / 2.0);
+            let all = [(l, h), (l, tip), (0.0, tip), (w / 2.0, 0.0), (w, tip), (r, tip), (r, h)];
+            line(&if attr(g, "prst") == Some("upArrow") { all } else { all.map(|(x, y)| (x, h - y)) })
+        }
+        "leftRightArrow" => {
+            let (body, tip) = (adj(0, 50000.0).min(1.0) * h, (adj(1, 50000.0) * s).min(w / 2.0));
+            let (t, b) = ((h - body) / 2.0, (h + body) / 2.0);
+            line(&[(0.0, h / 2.0), (tip, 0.0), (tip, t), (w - tip, t), (w - tip, 0.0), (w, h / 2.0), (w - tip, h), (w - tip, b), (tip, b), (tip, h)])
+        }
+        "upDownArrow" => {
+            let (body, tip) = (adj(0, 50000.0).min(1.0) * w, (adj(1, 50000.0) * s).min(h / 2.0));
+            let (l, r) = ((w - body) / 2.0, (w + body) / 2.0);
+            line(&[(w / 2.0, 0.0), (w, tip), (r, tip), (r, h - tip), (w, h - tip), (w / 2.0, h), (0.0, h - tip), (l, h - tip), (l, tip), (0.0, tip)])
+        }
+        "notchedRightArrow" => {
+            let (body, tip) = (adj(0, 50000.0).min(1.0) * h, (adj(1, 50000.0) * s).min(w));
+            let (t, b, dent) = ((h - body) / 2.0, (h + body) / 2.0, body / 2.0 * tip / (h / 2.0).max(0.01));
+            line(&[(0.0, t), (w - tip, t), (w - tip, 0.0), (w, h / 2.0), (w - tip, h), (w - tip, b), (0.0, b), (dent, h / 2.0)])
+        }
+        "pentagon" => star(5, 1.0, w, h),
+        "heptagon" => star(7, 1.0, w, h),
+        "decagon" => star(10, 1.0, w, h),
+        "dodecagon" => star(12, 1.0, w, h),
+        "octagon" => {
+            let d = adj(0, 29289.0).min(0.5) * s;
+            line(&[(d, 0.0), (w - d, 0.0), (w, d), (w, h - d), (w - d, h), (d, h), (0.0, h - d), (0.0, d)])
+        }
+        "star4" => star(4, adj(0, 12500.0) * 2.0, w, h),
+        "star5" => star(5, adj(0, 19098.0) * 2.0, w, h),
+        "star6" => star(6, adj(0, 28868.0) * 2.0, w, h),
+        "star7" => star(7, adj(0, 34601.0) * 2.0, w, h),
+        "star8" => star(8, adj(0, 37500.0) * 2.0, w, h),
+        "star10" => star(10, adj(0, 42533.0) * 2.0, w, h),
+        "star12" => star(12, adj(0, 37500.0) * 2.0, w, h),
+        "star16" => star(16, adj(0, 37500.0) * 2.0, w, h),
+        "star24" => star(24, adj(0, 37500.0) * 2.0, w, h),
+        "star32" => star(32, adj(0, 37500.0) * 2.0, w, h),
+        "heart" => {
+            let (mid, low, up) = (w / 2.0, h / 4.0, -h / 3.0);
+            format!("M{mid:.2} {low:.2}C{:.2} {up:.2} {:.2} {low:.2} {mid:.2} {h:.2}C{:.2} {low:.2} {:.2} {up:.2} {mid:.2} {low:.2}Z", w * 0.7083, w * 1.5104, w * -0.5104, w * 0.2917)
+        }
+        "cloud" => cloud(w, h),
+        "can" | "flowChartMagneticDisk" => {
+            let d = (adj(0, 25000.0) * s / 2.0).min(h / 2.0);
+            format!("M0 {d:.2}A{0:.2} {d:.2} 0 0 1 {w:.2} {d:.2}V{1:.2}A{0:.2} {d:.2} 0 0 1 0 {1:.2}ZM0 {d:.2}A{0:.2} {d:.2} 0 0 0 {w:.2} {d:.2}A{0:.2} {d:.2} 0 0 1 0 {d:.2}Z", w / 2.0, h - d)
+        }
+        "cube" => {
+            let d = adj(0, 25000.0).min(1.0) * s;
+            line(&[(0.0, d), (d, 0.0), (w, 0.0), (w, h - d), (w - d, h), (0.0, h)])
+        }
+        "bevel" => {
+            let d = adj(0, 12500.0).min(0.5) * s;
+            let (r, b) = (w - d, h - d);
+            whole() + &strokes(&[(d, d), (r, d), (r, b), (d, b), (d, d), (0.0, 0.0)]) + &format!("M{r:.2} {d:.2}L{w:.2} 0M{r:.2} {b:.2}L{w:.2} {h:.2}M{d:.2} {b:.2}L0 {h:.2}")
+        }
+        "flowChartInternalStorage" => whole() + &format!("M{:.2} 0V{h:.2}M0 {:.2}H{w:.2}", w / 8.0, h / 8.0),
+        "flowChartPredefinedProcess" => whole() + &format!("M{:.2} 0V{h:.2}M{:.2} 0V{h:.2}", w / 8.0, w * 7.0 / 8.0),
+        "foldedCorner" => {
+            let d = adj(0, 16667.0) * s;
+            line(&[(0.0, 0.0), (w, 0.0), (w, h - d), (w - d, h), (0.0, h)]) + &strokes(&[(w - d, h), (w - d * 0.8, h - d * 0.8), (w, h - d)])
+        }
+        "actionButtonBackPrevious" | "actionButtonForwardNext" | "actionButtonBeginning" | "actionButtonEnd" | "actionButtonHome" | "actionButtonInformation" | "actionButtonReturn" | "actionButtonMovie" | "actionButtonDocument" | "actionButtonSound" | "actionButtonHelp" => {
+            // Tandanya digambar sederhana: panah ke arahnya, atau titik di tengahnya.
+            let (d, cx, cy) = (s * 0.3, w / 2.0, h / 2.0);
+            let form = attr(g, "prst").unwrap_or_default();
+            let k = match form {
+                "actionButtonBackPrevious" | "actionButtonBeginning" | "actionButtonReturn" => -d,
+                "actionButtonForwardNext" | "actionButtonEnd" | "actionButtonMovie" => d,
+                _ => return Some(whole() + &ring(cx, cy, d, d, 1)),
+            };
+            whole() + &line(&[(cx + k, cy), (cx - k, cy - d), (cx - k, cy + d)])
+        }
+        "chartPlus" => whole() + &format!("M{0:.2} 0V{h:.2}M0 {1:.2}H{w:.2}", w / 2.0, h / 2.0),
+        "chartX" => whole() + &format!("M0 0L{w:.2} {h:.2}M{w:.2} 0L0 {h:.2}"),
+        "chartStar" => whole() + &format!("M0 0L{w:.2} {h:.2}M{w:.2} 0L0 {h:.2}M{:.2} 0V{h:.2}", w / 2.0),
+        "lineInv" => format!("M0 {h:.2}L{w:.2} 0"),
+        "borderCallout1" | "accentCallout1" | "callout1" | "accentBorderCallout1" | "borderCallout2" | "accentCallout2" | "callout2" | "accentBorderCallout2" | "borderCallout3" | "accentCallout3" | "callout3" | "accentBorderCallout3" => {
+            let form = attr(g, "prst").unwrap_or_default();
+            // Titik-titik garisnya bergantian: tegak, lalu mendatar.
+            let or: &[f64] = match form.as_bytes().last() {
+                Some(b'1') => &[18750.0, -8333.0, 112_500.0, -38333.0],
+                Some(b'2') => &[18750.0, -8333.0, 18750.0, -16667.0, 112_500.0, -46667.0],
+                _ => &[18750.0, -8333.0, 18750.0, -16667.0, 100_000.0, -16667.0, 112_963.0, -8333.0],
+            };
+            let at: Vec<f64> = or.iter().enumerate().map(|(i, v)| adj(i, *v)).collect();
+            let mut out = whole() + &strokes(&at.chunks(2).map(|p| (p[1] * w, p[0] * h)).collect::<Vec<_>>());
+            if form.starts_with("accent") {
+                let _ = write!(out, "M{0:.2} 0V{h:.2}", at[1] * w);
+            }
+            out
+        }
+        "flowChartTerminator" => square(w, h, [s / 2.0; 4], &round),
+        "flowChartAlternateProcess" => square(w, h, [0.16667 * s; 4], &round),
+        "flowChartInputOutput" => line(&[(w / 5.0, 0.0), (w, 0.0), (w * 0.8, h), (0.0, h)]),
+        "flowChartPreparation" => line(&[(w / 5.0, 0.0), (w * 0.8, 0.0), (w, h / 2.0), (w * 0.8, h), (w / 5.0, h), (0.0, h / 2.0)]),
+        "flowChartManualOperation" => line(&[(0.0, 0.0), (w, 0.0), (w * 0.8, h), (w / 5.0, h)]),
+        "flowChartMerge" => line(&[(0.0, 0.0), (w, 0.0), (w / 2.0, h)]),
+        "flowChartOffpageConnector" => line(&[(0.0, 0.0), (w, 0.0), (w, h * 0.8), (w / 2.0, h), (0.0, h * 0.8)]),
+        "flowChartOr" => ring(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 1) + &format!("M{:.2} 0V{h:.2}M0 {:.2}H{w:.2}", w / 2.0, h / 2.0),
+        "flowChartSummingJunction" => {
+            let (x, y) = (w * 0.1464, h * 0.1464);
+            ring(w / 2.0, h / 2.0, w / 2.0, h / 2.0, 1) + &format!("M{x:.2} {y:.2}L{0:.2} {1:.2}M{0:.2} {y:.2}L{x:.2} {1:.2}", w - x, h - y)
+        }
+        "flowChartPunchedCard" => line(&[(w / 5.0, 0.0), (w, 0.0), (w, h), (0.0, h), (0.0, h / 5.0)]),
+        "flowChartCollate" => line(&[(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]),
+        "flowChartSort" => line(&[(w / 2.0, 0.0), (w, h / 2.0), (w / 2.0, h), (0.0, h / 2.0)]) + &format!("M0 {0:.2}H{w:.2}", h / 2.0),
+        "flowChartOfflineStorage" => line(&[(0.0, 0.0), (w, 0.0), (w / 2.0, h)]) + &format!("M{:.2} {2:.2}H{:.2}", w * 0.4, w * 0.6, h * 0.8),
+        "flowChartDisplay" => format!("M0 {0:.2}L{1:.2} 0H{2:.2}A{1:.2} {0:.2} 0 0 1 {2:.2} {h:.2}H{1:.2}Z", h / 2.0, w / 6.0, w * 5.0 / 6.0),
+        "flowChartOnlineStorage" => format!("M{0:.2} 0H{w:.2}A{0:.2} {1:.2} 0 0 0 {w:.2} {h:.2}H{0:.2}A{0:.2} {1:.2} 0 0 1 {0:.2} 0Z", w / 6.0, h / 2.0),
+        "flowChartMagneticDrum" => format!("M{0:.2} 0H{2:.2}A{0:.2} {1:.2} 0 0 1 {2:.2} {h:.2}H{0:.2}A{0:.2} {1:.2} 0 0 1 {0:.2} 0ZM{2:.2} {h:.2}A{0:.2} {1:.2} 0 0 1 {2:.2} 0A{0:.2} {1:.2} 0 0 0 {2:.2} {h:.2}", w / 6.0, h / 2.0, w * 5.0 / 6.0),
+        "flowChartMagneticTape" => {
+            let (a, b) = (w / 2.0, h / 2.0);
+            format!("M{a:.2} {h:.2}A{a:.2} {b:.2} 0 1 1 {:.2} {:.2}H{w:.2}V{h:.2}Z", w * 0.854, h * 0.854)
+        }
+        "flowChartMultidocument" => {
+            // Halaman paling depan utuh, dan dua di belakangnya hanya terlihat tepi atas dan kanannya.
+            let (pw, ph, dx, dy) = (w * 0.86, h * 0.83, w * 0.07, h * 0.085);
+            let mut out = format!("M0 {0:.2}H{pw:.2}V{1:.2}C{2:.2} {1:.2} {2:.2} {3:.2} 0 {4:.2}Z", dy * 2.0, dy * 2.0 + ph * 0.85, pw / 2.0, dy * 2.0 + ph * 1.13, dy * 2.0 + ph * 0.97);
+            for i in [1.0, 2.0] {
+                let (x, y) = (dx * i, dy * (2.0 - i));
+                out += &line(&[(x, y), (x + pw, y), (x + pw, y + ph * 0.85), (x + pw - dx, y + ph * 0.85), (x + pw - dx, y + dy), (x, y + dy)]);
+            }
+            out
+        }
+        "flowChartPunchedTape" | "wave" | "doubleWave" => {
+            let form = attr(g, "prst").unwrap_or_default();
+            let d = match form {
+                "wave" => adj(0, 12500.0),
+                "doubleWave" => adj(0, 6250.0),
+                _ => 0.1,
+            }.clamp(0.0, 0.2) * h;
+            let n = if form == "doubleWave" { 2 } else { 1 };
+            let step = w / n as f64;
+            let mut out = format!("M0 {d:.2}");
+            let up = d * 10.0 / 3.0;
+            for i in 0..n {
+                let x = i as f64 * step;
+                let _ = write!(out, "C{:.2} {:.2} {:.2} {:.2} {:.2} {d:.2}", x + step / 3.0, d + up, x + step * 2.0 / 3.0, d - up, x + step);
+            }
+            let _ = write!(out, "V{:.2}", h - d);
+            for i in (0..n).rev() {
+                let x = i as f64 * step;
+                let _ = write!(out, "C{:.2} {:.2} {:.2} {:.2} {x:.2} {:.2}", x + step * 2.0 / 3.0, h - d - up, x + step / 3.0, h - d + up, h - d);
+            }
+            out + "Z"
+        }
+        "pieWedge" => format!("M0 {h:.2}A{w:.2} {h:.2} 0 0 1 {w:.2} 0V{h:.2}Z"),
+        "snipRoundRect" => {
+            let (a, b) = (adj(0, 16667.0) * s, adj(1, 16667.0) * s);
+            format!("M{a:.2} 0H{:.2}L{w:.2} {b:.2}V{h:.2}H0V{a:.2}A{a:.2} {a:.2} 0 0 1 {a:.2} 0Z", w - b)
+        }
+        "smileyFace" => {
+            let (x, y, a, b, deep) = (w / 2.0, h / 2.0, w * 0.052, h * 0.052, adj(0, 4653.0) * h);
+            ring(x, y, x, y, 1) + &ring(w * 0.34, h * 0.35, a, b, 1) + &ring(w * 0.66, h * 0.35, a, b, 1) + &format!("M{1:.2} {0:.2}Q{x:.2} {2:.2} {3:.2} {0:.2}Q{x:.2} {2:.2} {1:.2} {0:.2}", h * 0.765 - deep, w * 0.23, h * 0.765 + deep * 3.0, w * 0.77)
+        }
+        "noSmoking" => {
+            let (d, x, y) = (adj(0, 18750.0).min(0.5) * s, w / 2.0, h / 2.0);
+            let (a, b) = (x - d, y - d);
+            // Dua lubang di kiri bawah dan kanan atas palangnya.
+            let gap = (d / 2.0 / a.min(b).max(0.01)).min(1.0).asin().to_degrees();
+            let at = |v: f64| (x + a * v.to_radians().cos(), y + b * v.to_radians().sin());
+            let hole = |from: f64, to: f64| {
+                let ((sx, sy), (ex, ey)) = (at(from), at(to));
+                format!("M{sx:.2} {sy:.2}A{a:.2} {b:.2} 0 0 1 {ex:.2} {ey:.2}Z")
+            };
+            ring(x, y, x, y, 1) + &hole(225.0 + gap, 405.0 - gap) + &hole(45.0 + gap, 225.0 - gap)
+        }
+        "sun" => {
+            let d = adj(0, 25000.0).clamp(0.125, 0.46875);
+            let mut out = ring(w / 2.0, h / 2.0, w * (0.5 - d), h * (0.5 - d), 1);
+            for i in 0..8 {
+                let at = |r: f64, a: f64| (w * (0.5 + r * a.to_radians().cos()), h * (0.5 + r * a.to_radians().sin()));
+                let a = i as f64 * 45.0;
+                let near = 0.5 - d + 0.045;
+                out += &line(&[at(0.5, a), at(near, a + 13.0), at(near, a - 13.0)]);
+            }
+            out
+        }
+        "irregularSeal1" => seal(&[10800, 5800, 14522, 0, 14155, 5325, 18380, 4457, 16702, 7315, 21097, 8137, 17607, 10475, 21600, 13290, 16837, 12942, 18145, 18095, 14020, 14457, 13247, 19737, 10532, 14935, 8485, 21600, 7715, 15627, 4762, 17617, 5667, 13937, 135, 14587, 3722, 11775, 0, 8615, 4627, 7617, 370, 2295, 7312, 6320, 8352, 2295], w, h),
+        "irregularSeal2" => seal(&[11462, 4342, 14790, 0, 14525, 5777, 18007, 3172, 16380, 6532, 21600, 6645, 16985, 9402, 18270, 11290, 16380, 12310, 18877, 15632, 14640, 14350, 14942, 17370, 12180, 15935, 11612, 18842, 9872, 17370, 8700, 19712, 7527, 18125, 4917, 21600, 4805, 18240, 1285, 17825, 3330, 15370, 0, 12877, 3935, 11592, 1172, 8270, 5372, 7817, 4502, 3625, 8550, 6382, 9722, 1887], w, h),
+        "mathMultiply" => {
+            // Palang silang: dua belas sudut, dari tengahnya ke empat arah.
+            let (d, long) = (adj(0, 23520.0) * s / 2.0, w.hypot(h) * 0.26);
+            let a = h.atan2(w);
+            let (c, z) = (w / 2.0, h / 2.0);
+            let all: Vec<(f64, f64)> = [a, std::f64::consts::PI - a, std::f64::consts::PI + a, -a].into_iter().flat_map(|v: f64| {
+                [-1.0, 1.0].map(|k| (c + long * v.cos() - k * d * v.sin(), z + long * v.sin() + k * d * v.cos()))
+            }).collect();
+            let (dx, dy) = (d / a.sin().max(0.1), d / a.cos().max(0.1));
+            line(&[all[0], all[1], (c, z + dy), all[2], all[3], (c - dx, z), all[4], all[5], (c, z - dy), all[6], all[7], (c + dx, z)])
+        }
+        "mathDivide" => {
+            let (d, gap, r) = (adj(0, 23520.0) * h / 2.0, adj(1, 5880.0) * h, adj(2, 11760.0) * h);
+            let (l, x, y) = (w * 0.1325, w / 2.0, h / 2.0);
+            line(&[(l, y - d), (w - l, y - d), (w - l, y + d), (l, y + d)]) + &ring(x, y - d - gap - r, r, r, 1) + &ring(x, y + d + gap + r, r, r, 1)
+        }
+        "stripedRightArrow" => {
+            let (body, tip) = (adj(0, 50000.0).min(1.0) * h, (adj(1, 50000.0) * s).min(w * 0.84));
+            let (t, b, k) = ((h - body) / 2.0, (h + body) / 2.0, s / 32.0);
+            let bar = |a: f64, z: f64| line(&[(a, t), (z, t), (z, b), (a, b)]);
+            bar(0.0, k) + &bar(k * 2.0, k * 4.0) + &line(&[(k * 5.0, t), (w - tip, t), (w - tip, 0.0), (w, h / 2.0), (w - tip, h), (w - tip, b), (k * 5.0, b)])
+        }
+        "bentArrow" => {
+            let (th, head, tip) = (adj(0, 25000.0) * s, adj(1, 25000.0).min(0.5) * s, adj(2, 25000.0).min(0.5) * s);
+            let turn = (adj(3, 43750.0) * s).min(w - tip).min(h - (head - th / 2.0));
+            let (t, inner) = (head - th / 2.0, (turn - th).max(0.0));
+            format!("M0 {h:.2}V{0:.2}A{turn:.2} {turn:.2} 0 0 1 {turn:.2} {t:.2}H{1:.2}V0L{w:.2} {head:.2}L{1:.2} {2:.2}V{3:.2}H{4:.2}A{inner:.2} {inner:.2} 0 0 0 {th:.2} {5:.2}V{h:.2}Z", t + turn, w - tip, head * 2.0, t + th, th + inner, t + th + inner)
+        }
+        "uturnArrow" => {
+            let (th, head, tip) = (adj(0, 25000.0) * s, adj(1, 25000.0).min(0.5) * s, adj(2, 25000.0) * s);
+            let low = adj(4, 75000.0).min(1.0) * h;
+            let right = w - head + th / 2.0;
+            let turn = (adj(3, 43750.0) * s).min(right / 2.0).min(low - tip);
+            let inner = (turn - th).max(0.0);
+            format!("M0 {h:.2}V{turn:.2}A{turn:.2} {turn:.2} 0 0 1 {turn:.2} 0H{0:.2}A{turn:.2} {turn:.2} 0 0 1 {right:.2} {turn:.2}V{1:.2}H{w:.2}L{2:.2} {low:.2}L{3:.2} {1:.2}H{4:.2}V{5:.2}A{inner:.2} {inner:.2} 0 0 0 {6:.2} {th:.2}H{7:.2}A{inner:.2} {inner:.2} 0 0 0 {th:.2} {5:.2}V{h:.2}Z", right - turn, low - tip, w - head, w - head * 2.0, right - th, th + inner, right - th - inner, th + inner)
+        }
+        "bentUpArrow" | "leftUpArrow" => {
+            let (th, head, tip) = (adj(0, 25000.0) * s, adj(1, 25000.0).min(0.5) * s, adj(2, 25000.0).min(0.5) * s);
+            let (x, y) = (w - head, h - if attr(g, "prst") == Some("leftUpArrow") { head } else { th / 2.0 });
+            let (l, r, t, b) = (x - th / 2.0, x + th / 2.0, y - th / 2.0, y + th / 2.0);
+            let up = [(r, b), (r, tip), (w, tip), (x, 0.0), (x - head, tip), (l, tip), (l, t)];
+            let left: &[(f64, f64)] = if attr(g, "prst") == Some("leftUpArrow") { &[(tip, t), (tip, y - head), (0.0, y), (tip, y + head), (tip, b)] } else { &[(0.0, t), (0.0, b)] };
+            line(&up.into_iter().chain(left.iter().copied()).collect::<Vec<_>>())
+        }
+        "quadArrow" => {
+            let (th, head, tip) = (adj(0, 22500.0) * s / 2.0, adj(1, 22500.0) * s, adj(2, 22500.0) * s);
+            let (x, y) = (w / 2.0, h / 2.0);
+            line(&[(x, 0.0), (x + head, tip), (x + th, tip), (x + th, y - th), (w - tip, y - th), (w - tip, y - head), (w, y), (w - tip, y + head), (w - tip, y + th), (x + th, y + th), (x + th, h - tip), (x + head, h - tip), (x, h),
+                (x - head, h - tip), (x - th, h - tip), (x - th, y + th), (tip, y + th), (tip, y + head), (0.0, y), (tip, y - head), (tip, y - th), (x - th, y - th), (x - th, tip), (x - head, tip)])
+        }
+        "leftRightUpArrow" => {
+            let (th, head, tip) = (adj(0, 25000.0) * s / 2.0, adj(1, 25000.0) * s, adj(2, 25000.0) * s);
+            let (x, y) = (w / 2.0, h - head);
+            line(&[(x, 0.0), (x + head, tip), (x + th, tip), (x + th, y - th), (w - tip, y - th), (w - tip, y - head), (w, y), (w - tip, h), (w - tip, y + th), (tip, y + th), (tip, h), (0.0, y), (tip, y - head), (tip, y - th), (x - th, y - th), (x - th, tip), (x - head, tip)])
+        }
+        "rightArrowCallout" | "leftArrowCallout" | "downArrowCallout" | "upArrowCallout" => {
+            let form = attr(g, "prst").unwrap_or_default();
+            let across = matches!(form, "rightArrowCallout" | "leftArrowCallout");
+            // Digambar menghadap ke kanan, lalu dibalik atau ditukar sumbunya.
+            let (long, deep) = if across { (w, h) } else { (h, w) };
+            let (th, head, tip, body) = (adj(0, 25000.0) * s / 2.0, adj(1, 25000.0) * s, adj(2, 25000.0) * s, adj(3, 64977.0) * long);
+            let mid = deep / 2.0;
+            let all = [(0.0, 0.0), (body, 0.0), (body, mid - th), (long - tip, mid - th), (long - tip, mid - head), (long, mid), (long - tip, mid + head), (long - tip, mid + th), (body, mid + th), (body, deep), (0.0, deep)];
+            let back = matches!(form, "leftArrowCallout" | "upArrowCallout");
+            line(&all.map(|(a, b)| (if back { long - a } else { a }, b)).map(|(a, b)| if across { (a, b) } else { (b, a) }))
+        }
+        "circularArrow" => {
+            let (th, by, end, start, head) = (adj(0, 12500.0) * s, raw(1, 1_142_319.0) / 60_000.0, raw(2, 20_457_681.0) / 60_000.0, raw(3, 10_800_000.0) / 60_000.0, adj(4, 12500.0) * s);
+            let (a, b) = (w / 2.0 - head, h / 2.0 - head);
+            let at = |v: f64, d: f64| (w / 2.0 + (a + d) * v.to_radians().cos(), h / 2.0 + (b + d) * v.to_radians().sin());
+            let half = th / 2.0;
+            let tip = line(&[at(end, half), at(end, head), at(end + by, 0.0), at(end, -head), at(end, -half)]);
+            format!("M{}L{}L{}Z", bend(start, end, w / 2.0 - a - half, false), tip[1..].trim_end_matches('Z'), bend(start, end, w / 2.0 - a + half, true))
+        }
+        "cloudCallout" => {
+            let (tx, ty) = (w * (0.5 + adj(0, -20833.0)), h * (0.5 + adj(1, 62500.0)));
+            // Tiga gelembung yang mengecil ke arah yang ditunjuk.
+            let dots: String = [(0.84, 0.05), (0.94, 0.034), (1.0, 0.018)].iter().map(|(k, r)| ring(w / 2.0 + (tx - w / 2.0) * k, h / 2.0 + (ty - h / 2.0) * k, r * s, r * s, 1)).collect();
+            cloud(w, h) + &dots
+        }
+        "snip2SameRect" => {
+            let (a, b) = (adj(0, 16667.0) * s, adj(1, 0.0) * s);
+            line(&[(a, 0.0), (w - a, 0.0), (w, a), (w, h - b), (w - b, h), (b, h), (0.0, h - b), (0.0, a)])
+        }
+        "snip2DiagRect" => {
+            let (a, b) = (adj(0, 0.0) * s, adj(1, 16667.0) * s);
+            line(&[(a, 0.0), (w - b, 0.0), (w, b), (w, h - a), (w - a, h), (b, h), (0.0, h - b), (0.0, a)])
+        }
+        "plaque" => {
+            let d = adj(0, 16667.0).min(0.5) * s;
+            format!("M0 {d:.2}A{d:.2} {d:.2} 0 0 0 {d:.2} 0H{0:.2}A{d:.2} {d:.2} 0 0 0 {w:.2} {d:.2}V{1:.2}A{d:.2} {d:.2} 0 0 0 {0:.2} {h:.2}H{d:.2}A{d:.2} {d:.2} 0 0 0 0 {1:.2}Z", w - d, h - d)
+        }
+        "wedgeEllipseCallout" => {
+            let (tx, ty) = (w * (0.5 + adj(0, -20833.0)), h * (0.5 + adj(1, 62500.0)));
+            let a = ((ty - h / 2.0) * w).atan2((tx - w / 2.0) * h).to_degrees();
+            format!("M{}L{tx:.2} {ty:.2}Z", bend(a + 11.0, a - 11.0, 0.0, false))
+        }
+        "lightningBolt" => line(&[(0.392, 0.0), (0.594, 0.279), (0.511, 0.305), (0.768, 0.551), (0.682, 0.583), (1.0, 1.0), (0.462, 0.684), (0.561, 0.637), (0.232, 0.446), (0.351, 0.397), (0.0, 0.184)].map(|(x, y)| (x * w, y * h))),
+        "moon" => {
+            let k = w * (1.0 - adj(0, 50000.0));
+            format!("M{w:.2} 0A{w:.2} {0:.2} 0 0 0 {w:.2} {h:.2}A{k:.2} {0:.2} 0 0 1 {w:.2} 0Z", h / 2.0)
+        }
+        "mathMinus" => {
+            let d = adj(0, 23520.0) * h / 2.0;
+            line(&[(w * 0.1325, h / 2.0 - d), (w * 0.8675, h / 2.0 - d), (w * 0.8675, h / 2.0 + d), (w * 0.1325, h / 2.0 + d)])
+        }
+        "mathPlus" => {
+            let (d, l, t) = (adj(0, 23520.0) * s / 2.0, w * 0.1325, h * 0.1325);
+            let (x, y) = (w / 2.0, h / 2.0);
+            line(&[(x - d, t), (x + d, t), (x + d, y - d), (w - l, y - d), (w - l, y + d), (x + d, y + d), (x + d, h - t), (x - d, h - t), (x - d, y + d), (l, y + d), (l, y - d), (x - d, y - d)])
+        }
+        "mathEqual" => {
+            let (d, gap) = (adj(0, 23520.0) * h, adj(1, 11760.0) * h / 2.0);
+            let bar = |y: f64| line(&[(w * 0.1325, y), (w * 0.8675, y), (w * 0.8675, y + d), (w * 0.1325, y + d)]);
+            bar(h / 2.0 - gap - d) + &bar(h / 2.0 + gap)
+        }
+        "leftBracket" | "rightBracket" | "bracketPair" | "leftBrace" | "rightBrace" | "bracePair" => {
+            let form = attr(g, "prst").unwrap_or_default();
+            let d = adj(0, if form.starts_with("brac") { 16667.0 } else { 8333.0 }).min(0.5) * s;
+            // Sisi kiri. Sisi kanannya cermin dari yang ini.
+            let half = |x: f64, k: f64, wide: f64| if form.contains("race") {
+                let mid = h * if form == "bracePair" { 0.5 } else { adj(1, 50000.0) };
+                let (a, far, near, out, back) = (wide / 2.0, x + k * wide, x + k * wide / 2.0, (k > 0.0) as u8, (k < 0.0) as u8);
+                let turn = |way: u8, x: f64, y: f64| format!("A{a:.2} {d:.2} 0 0 {way} {x:.2} {y:.2}");
+                format!("M{far:.2} {h:.2}{}V{:.2}{}{}V{d:.2}{}", turn(out, near, h - d), mid + d, turn(back, x, mid), turn(back, near, mid - d), turn(out, far, 0.0))
+            } else {
+                let back = (k > 0.0) as u8;
+                format!("M{0:.2} {h:.2}A{wide:.2} {d:.2} 0 0 {back} {x:.2} {1:.2}V{d:.2}A{wide:.2} {d:.2} 0 0 {back} {0:.2} 0", x + k * wide, h - d)
+            };
+            match form {
+                "leftBracket" | "leftBrace" => half(0.0, 1.0, w),
+                "rightBracket" | "rightBrace" => half(w, -1.0, w),
+                _ => {
+                    let wide = if form == "bracePair" { d * 2.0 } else { d };
+                    half(0.0, 1.0, wide) + &half(w, -1.0, wide)
+                }
+            }
+        }
         "bentConnector2" => format!("M0 0H{w:.2}V{h:.2}"),
         "bentConnector3" => format!("M0 0H{:.2}V{h:.2}H{w:.2}", adj(0, 50000.0) * w),
         "curvedConnector3" => format!("M0 0C{0:.2} 0 {0:.2} {h:.2} {w:.2} {h:.2}", adj(0, 50000.0) * w),
         "line" | "straightConnector1" => format!("M0 0L{w:.2} {h:.2}"),
         _ => return None,
     })
+}
+/// Batas sebuah jalur: kiri, atas, kanan, dan bawahnya, paling sedikit selebar dan setinggi kotaknya. Jauhnya dibatasi.
+fn reach(path: &str, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    let mut out = (0.0f64, 0.0f64, w, h);
+    let starts: Vec<usize> = path.char_indices().filter(|(_, c)| c.is_ascii_alphabetic()).map(|c| c.0).chain([path.len()]).collect();
+    for p in starts.windows(2) {
+        let (kind, v) = (path.as_bytes()[p[0]], path[p[0] + 1..p[1]].split_whitespace().filter_map(|v| v.parse().ok()).collect::<Vec<f64>>());
+        let mut on = |x: Option<f64>, y: Option<f64>| {
+            let (x, y) = (x.unwrap_or(0.0).clamp(-w * 4.0, w * 5.0), y.unwrap_or(0.0).clamp(-h * 4.0, h * 5.0));
+            out = (out.0.min(x), out.1.min(y), out.2.max(x), out.3.max(y));
+        };
+        match kind {
+            b'H' => on(v.first().copied(), None),
+            b'V' => on(None, v.first().copied()),
+            b'A' => on(v.get(5).copied(), v.get(6).copied()),
+            // Titik kendali lengkungannya bisa jauh di luar garisnya, jadi yang dihitung hanya ujungnya.
+            _ => on(v.len().checked_sub(2).map(|i| v[i]), v.last().copied()),
+        }
+    }
+    out
+}
+fn cloud(w: f64, h: f64) -> String {
+    // Ujung tiap gumpalan searah jarum jam, dan jari-jari gumpalan yang berakhir di sana.
+    const ALL: [(f64, f64, f64, f64); 11] = [(0.09, 0.332, 0.158, 0.213), (0.324, 0.117, 0.157, 0.213), (0.52, 0.09, 0.123, 0.171), (0.69, 0.08, 0.11, 0.14), (0.886, 0.13, 0.12, 0.16), (0.967, 0.354, 0.114, 0.16), (0.863, 0.692, 0.144, 0.24), (0.66, 0.86, 0.13, 0.19), (0.381, 0.922, 0.166, 0.2), (0.135, 0.823, 0.151, 0.18), (0.05, 0.588, 0.104, 0.15)];
+    let mut out = format!("M{:.2} {:.2}", ALL[0].0 * w, ALL[0].1 * h);
+    for i in 1..=ALL.len() {
+        let (x, y, a, b) = ALL[i % ALL.len()];
+        let _ = write!(out, "A{:.2} {:.2} 0 0 1 {:.2} {:.2}", a * w, b * h, x * w, y * h);
+    }
+    out + "Z"
+}
+/// Garis-garis yang tidak membentuk bidang, supaya tidak melubangi bentuknya.
+fn strokes(all: &[(f64, f64)]) -> String {
+    all.windows(2).map(|p| format!("M{:.2} {:.2}L{:.2} {:.2}", p[0].0, p[0].1, p[1].0, p[1].1)).collect()
+}
+/// Bentuk dari titik-titik di kotak 21600 kali 21600.
+fn seal(all: &[u16], w: f64, h: f64) -> String {
+    all.chunks(2).enumerate().map(|(i, p)| format!("{}{:.2} {:.2}", if i == 0 { "M" } else { "L" }, p[0] as f64 / 21600.0 * w, p[1] as f64 / 21600.0 * h)).collect::<String>() + "Z"
+}
+/// Bintang bersudut n yang puncaknya di atas. deep: letak lekuknya, sebagai bagian dari jari-jarinya. 1 untuk segi banyak.
+fn star(n: usize, deep: f64, w: f64, h: f64) -> String {
+    let all = n * if deep < 1.0 { 2 } else { 1 };
+    let raw: Vec<(f64, f64)> = (0..all).map(|i| {
+        let (a, r) = (i as f64 / all as f64 * std::f64::consts::TAU, if deep < 1.0 && i % 2 == 1 { deep } else { 1.0 });
+        (r * a.sin(), -r * a.cos())
+    }).collect();
+    // Ujung-ujungnya menyentuh tepi kotaknya.
+    let edge = |f: fn(&(f64, f64)) -> f64| raw.iter().map(f).fold((f64::MAX, f64::MIN), |e, v| (e.0.min(v), e.1.max(v)));
+    let ((l, r), (t, b)) = (edge(|p| p.0), edge(|p| p.1));
+    raw.iter().enumerate().map(|(i, (x, y))| format!("{}{:.2} {:.2}", if i == 0 { "M" } else { "L" }, (x - l) / (r - l) * w, (y - t) / (b - t) * h)).collect::<String>() + "Z"
 }
 fn square(w: f64, h: f64, r: [f64; 4], draw: &dyn Fn([f64; 4]) -> String) -> String {
     draw(r.map(|r| r.clamp(0.0, w.min(h) / 2.0)))
@@ -549,12 +964,27 @@ struct Reader<'a> {
     /// Seberapa jauh slidenya ditarik melebar untuk menjadi 16:9.
     squash: f64,
     base: Frame,
+    /// Slidenya di layar Tilik. Yang bukan 16:9 punya sisi kosong kalau tidak ditarik melebar.
+    page: Rect,
+    /// Dari satu poin di berkasnya ke satuan slide Tilik.
+    pt: f64,
+    /// Isi slidenya ikut dibaca, dan tiap bentuk menjadi gambarnya sendiri.
+    whole: bool,
     /// Penyesuaian ukuran huruf judulnya.
     grow: f64,
+    ruler: Ruler,
     photos: HashMap<String, Option<Value>>,
     seq: u32,
     /// Banyaknya isi yang tidak bisa dibawa.
     left: usize,
+}
+/// Garis tepi atau garis penghubung.
+struct Rim {
+    c: Dye,
+    w: f64,
+    dash: String,
+    /// Mata panah di awal dan ujungnya.
+    ends: [String; 2],
 }
 /// Cara sebuah gambar dipasang: dipotong, dibalik, lalu diputar. `slant`: ukuran kotak, sudut, dan bentuknya kalau miring.
 #[derive(Debug)]
@@ -612,7 +1042,13 @@ impl Reader<'_> {
                 (Pose { crop, flip, quarter: 0, slant: Some(((w, h), turn, form)) }, [x + (w - bw) / 2.0, y + (h - bh) / 2.0, bw, bh])
             }
         };
-        let photo = ids.iter().find_map(|id| self.photo(links, id, &pose, name))?;
+        let mut photo = ids.iter().find_map(|id| self.photo(links, id, &pose, name))?;
+        // Tilik memotong gambar yang bentuknya lain dari kotaknya, sedangkan PowerPoint menariknya.
+        let shape = |v: &Value| v["w"].as_f64().unwrap_or(1.0) / v["h"].as_f64().unwrap_or(1.0).max(1.0);
+        if self.whole && pose.slant.is_none() && r[2] > 1.0 && r[3] > 1.0 && (shape(&photo) / (r[2] / r[3])).ln().abs() > 0.02 {
+            let pose = Pose { slant: Some(((r[2], r[3]), 0.0, "")), ..pose };
+            photo = ids.iter().find_map(|id| self.photo(links, id, &pose, name)).unwrap_or(photo);
+        }
         let mut e = self.wear(r, &photo, name);
         if form == "ellipse" && pose.slant.is_none() {
             e.insert("form".into(), "circle".into());
@@ -629,12 +1065,17 @@ impl Reader<'_> {
     fn flush(&mut self, d: &mut Drawing, out: &mut Vec<Map<String, Value>>) {
         let Drawing { body, area: Some([x, y, w, h]), name, .. } = std::mem::take(d) else { return };
         // Yang di luar slide tidak perlu ikut digambar.
-        let (l, t, r, b) = (x.max(-W * 0.1), y.max(-H * 0.1), (x + w).min(W * 1.1), (y + h).min(H * 1.1));
+        let [px, py, pw, ph] = self.page;
+        let over = if self.whole && self.page != [0.0, 0.0, W, H] { 0.0 } else { 0.1 };
+        let (l, t, r, b) = (x.max(px - pw * over), y.max(py - ph * over), (x + w).min(px + pw * (1.0 + over)), (y + h).min(py + ph * (1.0 + over)));
         if r - l < 0.5 || b - t < 0.5 {
             return;
         }
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{0:.2}" height="{1:.2}" viewBox="{l:.2} {t:.2} {0:.2} {1:.2}">{body}</svg>"#, r - l, b - t);
-        match decks::sketched(&name, svg.as_bytes()).ok().and_then(|p| self.store.save_picture(&p).ok()) {
+        // Bentuk kecil di slide banyak jumlahnya, jadi gambarnya tidak perlu sebesar satu slide penuh.
+        let side = if self.whole { ((r - l).max(b - t) * 3.0).clamp(240.0, 1600.0) } else { 1600.0 };
+        let fonts = body.contains("<text").then(|| self.ruler.fonts());
+        match decks::sketched(&name, svg.as_bytes(), side, fonts).ok().and_then(|p| self.store.save_picture(&p).ok()) {
             Some(photo) => {
                 let e = self.wear([l, t, r - l, b - t], &photo, "");
                 out.push(e);
@@ -648,7 +1089,9 @@ impl Reader<'_> {
             let n = match n.tag_name().name() {
                 "AlternateContent" => match kid(n, "Fallback").or_else(|| kid(n, "Choice")) {
                     Some(n) => {
-                        self.things(s, n, at_, small, d, out);
+                        if let Some(at_) = at_.deeper() {
+                            self.things(s, n, at_, small, d, out);
+                        }
                         continue;
                     }
                     None => continue,
@@ -693,14 +1136,14 @@ impl Reader<'_> {
     fn pic(&mut self, s: &Sheet, n: N, sp: N, (r, turn, flip): (Rect, f64, (bool, bool)), alt: &str) -> Option<Map<String, Value>> {
         let bf = kid(n, "blipFill")?;
         let blip = kid(bf, "blip")?;
-        let crop = kid(bf, "srcRect").map(|c| ["l", "t", "r", "b"].map(|k| (num(c, k).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0))).filter(|c| c.iter().any(|v| *v > 0.0)).map(|[l, t, r, b]| [l, t, 1.0 - l - r, 1.0 - t - b]).filter(|c| c[2] > 0.01 && c[3] > 0.01);
+        let crop = cropped(bf);
         // Gambar vektor biasanya disertai salinan PNG. Kalau salinannya tidak terbaca, dicoba aslinya.
         let svg = blip.descendants().find(|c| c.tag_name().name() == "svgBlip").and_then(|c| attr(c, "embed"));
         let ids: Vec<&str> = [attr(blip, "embed"), svg].into_iter().flatten().collect();
         let form = kid(sp, "prstGeom").and_then(|g| attr(g, "prst")).unwrap_or_default();
         let mut e = self.posed(s.links, &ids, crop, (kept(r, self.squash), turn, flip), form, alt)?;
         if form == "roundRect" && quarter(turn).is_some() {
-            e.insert("r".into(), json!((r[3].min(r[2]) * 0.16667).round()));
+            e.insert("r".into(), json!((r[3].min(r[2]) * bend(sp)).round()));
         }
         if let Some(a) = kid(blip, "alphaModFix").and_then(|a| num(a, "amt")).filter(|a| *a < 99_000.0) {
             e.insert("o".into(), json!((a / 1000.0).round() as u8));
@@ -719,21 +1162,14 @@ impl Reader<'_> {
             (i > 0).then(|| styled(s, i, s.p.dye(f, None).as_ref())).flatten()
         }).unwrap_or(Fill::No);
         let ln = kid(sp, "ln");
-        let edge = match ln.and_then(|l| fill(s.p, l, None)) {
-            Some(Fill::Flat(c)) => Some(c),
-            Some(Fill::Blend(all, _) | Fill::Glow(all, _)) => all.into_iter().next().map(|x| x.1),
-            Some(_) => None,
-            None => style("lnRef").filter(|l| num(*l, "idx").unwrap_or(0.0) > 0.0).and_then(|l| s.p.dye(l, None)),
-        };
-        let thick = ln.and_then(|l| num(l, "w")).unwrap_or(9525.0) / 12700.0;
+        let edge = self.edge(s, sp, style("lnRef"));
         let form = kid(sp, "prstGeom").and_then(|g| attr(g, "prst")).unwrap_or_default();
         let square = quarter(turn);
         let aside = square.is_some_and(|q| q % 2 == 1);
-        let bar = matches!(form, "line" | "straightConnector1");
-        let wire = bar || form.contains("Connector") && !form.starts_with("flow");
+        let (bar, wire) = (straight(form), wired(form));
         let r = kept(r, self.squash);
         // Bentuk di Tilik tidak punya garis tepi, jadi yang bertepi dengan warna lain digambar.
-        let rimmed = ln.is_some() && thick > 0.0 && edge.as_ref().is_some_and(|e| e.a > 0.01 && !matches!(&area, Fill::Flat(c) if c.c == e.c));
+        let rimmed = ln.is_some() && edge.as_ref().is_some_and(|e| e.w > 0.0 && e.c.a > 0.01 && !matches!(&area, Fill::Flat(c) if c.c == e.c.c));
         if let Fill::Photo(id) = &area {
             match self.posed(s.links, &[id], None, (r, turn, flip), form, name) {
                 Some(mut e) => {
@@ -743,12 +1179,10 @@ impl Reader<'_> {
                 }
                 None => self.left += 1,
             }
-        } else if bar && square.is_some() && (r[2] < 0.5 || r[3] < 0.5) {
-            if let Some(c) = edge {
+        } else if bar && square.is_some() && (r[2] < 0.5 || r[3] < 0.5) && edge.as_ref().is_none_or(Rim::even) {
+            if let Some(Rim { c, w, .. }) = edge {
                 self.flush(d, out);
-                let r = if aside { swapped(r) } else { r };
-                let r = if r[3] < 0.5 { [r[0], r[1] - thick / 2.0, r[2], thick] } else { [r[0] - thick / 2.0, r[1], thick, r[3]] };
-                let mut e = self.el("box", r);
+                let mut e = self.el("box", level(if aside { swapped(r) } else { r }, w));
                 e.insert("c".into(), c.say().into());
                 out.push(e);
             }
@@ -763,8 +1197,7 @@ impl Reader<'_> {
             match form {
                 "ellipse" => _ = e.insert("form".into(), "circle".into()),
                 "roundRect" => {
-                    let k = at(sp, "prstGeom/avLst/gd").and_then(|g| attr(g, "fmla")?.strip_prefix("val ")?.parse::<f64>().ok()).unwrap_or(16667.0) / 100_000.0;
-                    e.insert("r".into(), json!((k.min(0.5) * r[2].min(r[3])).round()));
+                    e.insert("r".into(), json!((bend(sp) * r[2].min(r[3])).round()));
                 }
                 _ => {}
             }
@@ -774,7 +1207,7 @@ impl Reader<'_> {
             out.push(e);
         } else if !matches!(area, Fill::No) || edge.is_some() {
             match outline(sp, r[2].max(0.01), r[3].max(0.01)) {
-                Some(path) => d.add(r, &path, &area, edge.filter(|_| ln.is_some() || wire).map(|c| (c, thick)), (turn, flip.0, flip.1), name),
+                Some(path) => d.add(r, &path, &area, edge.filter(|_| ln.is_some() || wire).as_ref(), (turn, flip.0, flip.1), name),
                 None => self.left += 1,
             }
         }
@@ -782,6 +1215,29 @@ impl Reader<'_> {
             self.flush(d, out);
             out.push(e);
         }
+    }
+    /// Garis tepinya. Yang tidak menyebutkannya memakai gaya temanya.
+    fn edge(&self, s: &Sheet, sp: N, style: Option<N>) -> Option<Rim> {
+        let ln = kid(sp, "ln");
+        let c = match ln.and_then(|l| fill(s.p, l, None)) {
+            Some(Fill::Flat(c)) => c,
+            Some(Fill::Blend(all, _) | Fill::Glow(all, _)) => all.into_iter().next()?.1,
+            Some(_) => return None,
+            None => style.filter(|l| num(*l, "idx").unwrap_or(0.0) > 0.0).and_then(|l| s.p.dye(l, None))?,
+        };
+        let w = ln.and_then(|l| num(l, "w")).unwrap_or(9525.0) / 12700.0 * self.pt;
+        let dash = match ln.and_then(|l| attr(kid(l, "prstDash")?, "val")).unwrap_or("solid") {
+            "solid" => &[][..],
+            "dot" | "sysDot" => &[1.0, 2.0],
+            "dash" => &[4.0, 3.0],
+            "sysDash" => &[3.0, 1.0],
+            "lgDash" => &[8.0, 3.0],
+            "dashDot" | "sysDashDot" => &[4.0, 3.0, 1.0, 3.0],
+            _ => &[8.0, 3.0, 1.0, 3.0],
+        };
+        let dash = dash.iter().map(|v| format!("{:.2}", v * w.max(0.5))).collect::<Vec<_>>().join(" ");
+        let ends = ["headEnd", "tailEnd"].map(|k| ln.and_then(|l| attr(kid(l, k)?, "type")).filter(|t| *t != "none").unwrap_or_default().to_string());
+        Some(Rim { c, w, dash, ends })
     }
     /// Tulisan yang memang ada di templatenya, misalnya nama kantor atau "Confidential".
     fn words(&mut self, s: &Sheet, n: N, r: Rect) -> Option<Map<String, Value>> {
@@ -792,11 +1248,11 @@ impl Reader<'_> {
         }
         let run = tb.descendants().find(|c| c.tag_name().name() == "rPr");
         let own = at(tb, "lstStyle/lvl1pPr/defRPr");
-        let size = [run, own].into_iter().flatten().find_map(|c| num(c, "sz")).unwrap_or(1800.0) / 100.0;
+        let size = [run, own].into_iter().flatten().find_map(|c| num(c, "sz")).unwrap_or(1800.0) / 100.0 * self.pt;
         let color = [run, own].into_iter().flatten().find_map(|c| s.p.dye(kid(c, "solidFill")?, None)).or_else(|| s.p.dye(at(n, "style/fontRef")?, None));
         let bold = [run, own].into_iter().flatten().any(|c| yes(c, "b"));
         let side = tb.descendants().find(|c| c.tag_name().name() == "pPr").and_then(|c| attr(c, "algn"));
-        let rect = seated(r, tb, None, size * 1.35 * text.lines().count() as f64);
+        let rect = seated(r, tb, None, size * 1.35 * text.lines().count() as f64, self.pt);
         let mut e = self.el("text", rect);
         e.insert("runs".into(), json!([text]));
         e.insert("s".into(), json!(size));
@@ -835,7 +1291,7 @@ impl Reader<'_> {
                     self.left += 1;
                     return None;
                 };
-                let mut e = self.wear([0.0, 0.0, W, H], &p, "");
+                let mut e = self.wear(self.page, &p, "");
                 e.insert("fix".into(), true.into());
                 e.insert("under".into(), true.into());
                 Some(("bg".into(), Some(e)))
@@ -874,7 +1330,7 @@ impl Reader<'_> {
         // Ada aplikasi yang hanya menulis gayanya di tulisan contohnya.
         let samples: Vec<N> = [Some(n), up].into_iter().flatten().filter_map(|n| kid(n, "txBody")?.children().find(|c| c.tag_name().name() == "p")).collect();
         marks.extend(samples.iter().filter_map(|p| p.descendants().find(|c| matches!(c.tag_name().name(), "rPr" | "endParaRPr"))));
-        let size = marks.iter().find_map(|c| num(*c, "sz")).map_or(if title { 44.0 } else { 18.0 }, |v| v / 100.0);
+        let size = marks.iter().find_map(|c| num(*c, "sz")).map_or(if title { 44.0 } else { 18.0 }, |v| v / 100.0) * self.pt;
         let color = marks.iter().find_map(|c| s.p.dye(kid(*c, "solidFill")?, None));
         let bold = marks.iter().find_map(|c| attr(*c, "b")).is_some_and(|b| matches!(b, "1" | "true"));
         let side = styles.iter().copied().chain(samples.iter().filter_map(|p| kid(*p, "pPr"))).find_map(|c| attr(c, "algn"));
@@ -884,16 +1340,10 @@ impl Reader<'_> {
         let over = up.and_then(|u| kid(u, "txBody"));
         let low = [tb, over].into_iter().flatten().find_map(|t| attr(kid(t, "bodyPr")?, "anchor")) == Some("b");
         let tall = if title && low && r[3] > line * 2.0 { line * 2.0 } else { line };
-        let rect = tb.or(over).map_or(r, |t| seated(r, t, over, tall));
+        let rect = tb.or(over).map_or(r, |t| seated(r, t, over, tall, self.pt));
         let mut e = self.el("text", rect);
-        let ask = tb.filter(|_| yes(ph, "hasCustomPrompt")).map(said).map(|t| t.lines().next().unwrap_or_default().trim().to_string()).filter(|t| !t.is_empty() && t.chars().count() <= 80);
-        let hint = ask.unwrap_or_else(|| match kind {
-            _ if title => "Write a title".into(),
-            "subTitle" => "Add a short note".into(),
-            _ => "Write here".into(),
-        });
         e.insert("ph".into(), true.into());
-        e.insert("hint".into(), hint.into());
+        e.insert("hint".into(), hint(n, ph, kind).into());
         e.insert("s".into(), json!(if title { (size / self.grow).round() } else { size }));
         if title {
             e.insert("f".into(), true.into());
@@ -902,8 +1352,54 @@ impl Reader<'_> {
         Some(e)
     }
 }
+/// Ajakan di tempat tulisan yang masih kosong.
+fn hint(n: N, ph: N, kind: &str) -> String {
+    let ask = kid(n, "txBody").filter(|_| yes(ph, "hasCustomPrompt")).map(said).map(|t| t.lines().next().unwrap_or_default().trim().to_string()).filter(|t| !t.is_empty() && t.chars().count() <= 80);
+    ask.unwrap_or_else(|| match kind {
+        "title" | "ctrTitle" => "Write a title".into(),
+        "subTitle" => "Add a short note".into(),
+        _ => "Write here".into(),
+    })
+}
+/// Bagian gambar yang ditampilkan, kalau tidak seluruhnya.
+fn cropped(bf: N) -> Option<Rect> {
+    let c = kid(bf, "srcRect")?;
+    let [l, t, r, b] = ["l", "t", "r", "b"].map(|k| (num(c, k).unwrap_or(0.0) / 100_000.0).clamp(0.0, 1.0));
+    let (w, h) = (1.0 - l - r, 1.0 - t - b);
+    (l + t + r + b > 0.0 && w > 0.01 && h > 0.01).then_some([l, t, w, h])
+}
+/// Lengkung sudut kotak, sebagai bagian dari sisi terpendeknya.
+fn bend(sp: N) -> f64 {
+    at(sp, "prstGeom/avLst/gd").and_then(|g| attr(g, "fmla")?.strip_prefix("val ")?.parse::<f64>().ok()).unwrap_or(16667.0).clamp(0.0, 50_000.0) / 100_000.0
+}
+fn straight(form: &str) -> bool {
+    matches!(form, "line" | "straightConnector1")
+}
+fn wired(form: &str) -> bool {
+    straight(form) || form == "lineInv" || form.contains("Connector") && !form.starts_with("flow")
+}
+/// Garis datar atau tegak sebagai kotak setebal garisnya.
+fn level(r: Rect, thick: f64) -> Rect {
+    if r[3] < 0.5 { [r[0], r[1] - thick / 2.0, r[2], thick] } else { [r[0] - thick / 2.0, r[1], thick, r[3]] }
+}
+impl Rim {
+    /// Tidak putus-putus dan tanpa mata panah.
+    fn even(&self) -> bool {
+        self.dash.is_empty() && self.ends.iter().all(String::is_empty)
+    }
+}
+/// Mata panah selebar dan sepanjang satu satuan, yang ujungnya di titik nol dan menghadap ke kanan.
+fn arrow(kind: &str) -> &'static str {
+    match kind {
+        "stealth" => "M0 0L-1 .5L-.7 0L-1 -.5Z",
+        "arrow" => "M0 0L-.95 .55L-1 .45L-.2 0L-1 -.45L-.95 -.55Z",
+        "diamond" => "M.5 0L0 .5L-.5 0L0 -.5Z",
+        "oval" => "M.5 0A.5 .5 0 1 1 -.5 0A.5 .5 0 1 1 .5 0Z",
+        _ => "M0 0L-1 .5L-1 -.5Z",
+    }
+}
 impl Drawing {
-    fn add(&mut self, r: Rect, path: &str, area: &Fill, edge: Option<(Dye, f64)>, (turn, fh, fv): (f64, bool, bool), name: &str) {
+    fn add(&mut self, r: Rect, path: &str, area: &Fill, edge: Option<&Rim>, (turn, fh, fv): (f64, bool, bool), name: &str) {
         self.n += 1;
         let [x, y, w, h] = r;
         let (cx, cy) = (w / 2.0, h / 2.0);
@@ -929,13 +1425,35 @@ impl Drawing {
             }
             _ => r#" fill="none""#.into(),
         };
-        let thick = edge.as_ref().map_or(0.0, |e| e.1);
-        let edge = edge.map_or(String::new(), |(d, w)| format!(r#"{} stroke-width="{w:.2}""#, paint(&d, "stroke")));
+        // Mata panahnya tiga kali tebal garisnya, tapi tetap terlihat di garis yang tipis.
+        let tip = |e: &Rim| e.w.max(2.0) * 3.0;
+        let thick = edge.map_or(0.0, |e| if e.ends.iter().all(String::is_empty) { e.w } else { tip(e) });
+        let edge = edge.map_or(String::new(), |e| {
+            let mut out = format!(r#"{} stroke-width="{:.2}""#, paint(&e.c, "stroke"), e.w);
+            if !e.dash.is_empty() {
+                let _ = write!(out, r#" stroke-dasharray="{}""#, e.dash);
+            }
+            for (kind, side, by) in [(&e.ends[0], "start", -1.0), (&e.ends[1], "end", 1.0)] {
+                if !kind.is_empty() {
+                    let (id, k) = (self.n, tip(e));
+                    let _ = write!(self.body, r#"<marker id="{side}{id}" markerUnits="userSpaceOnUse" markerWidth="1" markerHeight="1" overflow="visible" orient="auto"><path d="{}" transform="scale({:.2} {k:.2})"{}/></marker>"#, arrow(kind), k * by, paint(&e.c, "fill"));
+                    let _ = write!(out, r##" marker-{side}="url(#{side}{id})""##);
+                }
+            }
+            out
+        });
         let _ = write!(self.body, r#"<path d="{path}" fill-rule="evenodd"{look}{edge} transform="translate({x:.2} {y:.2}) rotate({turn:.3} {cx:.2} {cy:.2}) translate({:.2} {:.2}) scale({} {})"/>"#,
             if fh { w } else { 0.0 }, if fv { h } else { 0.0 }, if fh { -1 } else { 1 }, if fv { -1 } else { 1 });
         let (s, c) = turn.to_radians().sin_cos();
-        let (hw, hh) = ((cx * c).abs() + (cy * s).abs() + thick, (cx * s).abs() + (cy * c).abs() + thick);
-        let mine = [x + cx - hw, y + cy - hh, x + cx + hw, y + cy + hh];
+        // Ujung balon bicara dan bentuk buatan sendiri bisa keluar dari kotaknya.
+        let (l, t, r, b) = reach(path, w, h);
+        let spots = [(l, t), (r, t), (l, b), (r, b)].map(|(px, py)| {
+            let (px, py) = (if fh { cx - px } else { px - cx }, if fv { cy - py } else { py - cy });
+            (x + cx + px * c - py * s, y + cy + px * s + py * c)
+        });
+        let edge = |f: fn(&(f64, f64)) -> f64| spots.iter().map(f).fold((f64::MAX, f64::MIN), |e, v| (e.0.min(v), e.1.max(v)));
+        let ((l, r), (t, b)) = (edge(|p| p.0), edge(|p| p.1));
+        let mine = [l - thick, t - thick, r + thick, b + thick];
         let [a, b, c, d] = self.area.map_or(mine, |[x, y, w, h]| [x.min(mine[0]), y.min(mine[1]), (x + w).max(mine[2]), (y + h).max(mine[3])]);
         self.area = Some([a, b, c - a, d - b]);
         if self.name.is_empty() {
@@ -958,9 +1476,9 @@ fn said(tb: N) -> String {
     lines.join("\n").trim_end().to_string()
 }
 /// Letak tulisannya di dalam kotaknya, menurut jarak tepi dan sandarannya. tall: tinggi tulisannya.
-fn seated([x, y, w, h]: Rect, tb: N, up: Option<N>, tall: f64) -> Rect {
+fn seated([x, y, w, h]: Rect, tb: N, up: Option<N>, tall: f64, pt: f64) -> Rect {
     let get = |k: &str| [Some(tb), up].into_iter().flatten().find_map(|t| attr(kid(t, "bodyPr")?, k));
-    let gap = |k: &str, or: f64| get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(or) / 12700.0;
+    let gap = |k: &str, or: f64| get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(or) / 12700.0 * pt;
     let (l, t, r, b) = (gap("lIns", 91440.0), gap("tIns", 45720.0), gap("rIns", 91440.0), gap("bIns", 45720.0));
     let (y, h) = (y + t, (h - t - b).max(1.0));
     let down = match get("anchor") {
@@ -981,6 +1499,7 @@ const OURS: [(&str, f64); 6] = [("Hanken Grotesk", 1.0), ("Familjen Grotesk", 1.
 type Els = Vec<Map<String, Value>>;
 /// Satu induk beserta temanya, yang masih berupa tulisan.
 struct Source {
+    path: String,
     links: Links,
     master: String,
     theme: String,
@@ -989,7 +1508,7 @@ impl Source {
     fn read(book: &mut Book, path: &str) -> Option<Source> {
         let links = book.links(path);
         let theme = book.text(of_kind(&links, "theme")?)?;
-        Some(Source { master: book.text(path)?, theme, links })
+        Some(Source { path: path.into(), master: book.text(path)?, theme, links })
     }
 }
 fn palette(theme: N, master: N) -> Palette {
@@ -1055,6 +1574,8 @@ fn known(kind: &str, els: &Els, open: bool) -> &'static str {
 /// Jenis-jenis slide dari satu induk.
 struct Batch {
     kinds: Vec<(Value, Els)>,
+    /// Letak tiap jenis di berkasnya, dan apakah isinya yang pertama gambar latarnya.
+    from: Vec<(String, bool)>,
     /// Isi induknya disembunyikan di jenis itu.
     hides: Vec<bool>,
     every: Els,
@@ -1074,18 +1595,18 @@ impl Reader<'_> {
         self.things(&sheet, at(master, "cSld/spTree")?, self.base, false, &mut d, &mut every);
         self.flush(&mut d, &mut every);
         lock(&mut every);
-        let mut out = Batch { kinds: Vec::new(), hides: Vec::new(), every };
+        let mut out = Batch { kinds: Vec::new(), from: Vec::new(), hides: Vec::new(), every };
         // Menurut urutannya di PowerPoint.
         let order = kid(master, "sldLayoutIdLst").into_iter().flat_map(|l| l.children()).filter_map(|l| src.links.get(link(l)?)).map(|(_, p)| p.clone());
-        for path in order.take(60) {
+        for path in order.take(if self.whole { 200 } else { 60 }) {
             let links = self.book.links(&path);
             let Some(text) = self.book.text(&path) else { continue };
             let Ok(doc) = Document::parse(&text) else { continue };
             let page = doc.root_element();
             let kind = attr(page, "type").unwrap_or_default();
             let Some(tree) = at(page, "cSld/spTree") else { continue };
-            // Tulisan tegak dari atas ke bawah tidak ada di Tilik.
-            if kind.starts_with("vert") {
+            // Tulisan tegak dari atas ke bawah tidak ada di Tilik. Slide yang memakainya tetap butuh hiasannya.
+            if kind.starts_with("vert") && !self.whole {
                 continue;
             }
             let own = at(page, "clrMapOvr/overrideClrMapping").map(|m| p.mapped(m));
@@ -1095,6 +1616,7 @@ impl Reader<'_> {
             self.things(&sheet, tree, self.base, false, &mut d, &mut els);
             self.flush(&mut d, &mut els);
             lock(&mut els);
+            out.from.push((path, photo.is_some()));
             if let Some(mut e) = photo {
                 e.insert("id".into(), self.id().into());
                 els.insert(0, e);
@@ -1125,15 +1647,45 @@ fn link<'a>(n: N<'a>) -> Option<&'a str> {
 
 /// Baca berkasnya, lalu simpan sebagai template baru.
 pub fn template(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
-    let bad = || Fail::new("This file can't be read as a PowerPoint template. Choose a PPTX or POTX file.");
+    let Style { r, missing, body, .. } = style(store, data, false)?;
+    let id = store.save_template(&Template { id: 0, name: called(file).unwrap_or_else(|| "My template".into()), body })?;
+    Ok(json!({ "id": id, "left": r.left, "missing": missing }))
+}
+/// Nama berkas tanpa foldernya dan akhirannya.
+fn called(file: &str) -> Option<String> {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    let name = name.rsplit_once('.').map_or(name, |n| n.0).trim();
+    (!name.is_empty()).then(|| name.chars().take(80).collect())
+}
+
+/// Rupa sebuah berkas: templatenya, dan yang masih dibutuhkan untuk membaca slidenya.
+struct Style<'a> {
+    r: Reader<'a>,
+    show: String,
+    links: Links,
+    sources: Vec<Source>,
+    missing: Option<String>,
+    /// Isi templatenya, seperti yang disimpan.
+    body: Value,
+    kinds: HashMap<String, Spot>,
+}
+/// Jenis slide menurut letaknya di berkasnya.
+struct Spot {
+    id: String,
+    /// Isi pertamanya gambar latar.
+    ground: bool,
+}
+/// whole: untuk membuka slidenya, jadi ukurannya tidak ditarik menjadi 16:9.
+fn style<'a>(store: &'a Store, data: &'a [u8], whole: bool) -> Res<Style<'a>> {
+    let bad = || Fail::new(if whole { "This file can't be read as a PowerPoint presentation. Choose a PPTX file." } else { "This file can't be read as a PowerPoint template. Choose a PPTX or POTX file." });
     if data.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
         return Err(Fail::new("This file is from an older PowerPoint, or it has a password. Save it as PPTX without a password, then try again."));
     }
-    let mut book = Book(ZipArchive::new(Cursor::new(data)).map_err(|_| bad())?);
+    let mut book = Book(ZipArchive::new(Cursor::new(data)).map_err(|_| bad())?, ROOM);
     let main = of_kind(&book.links(""), "officeDocument").map(String::from).ok_or_else(bad)?;
     let links = book.links(&main);
-    let show = book.text(&main).ok_or_else(bad)?;
-    let show = Document::parse(&show).map_err(|_| bad())?;
+    let text = book.text(&main).ok_or_else(bad)?;
+    let show = Document::parse(&text).map_err(|_| bad())?;
     let show = show.root_element();
     let size = kid(show, "sldSz").and_then(|s| Some((num(s, "cx")?, num(s, "cy")?))).filter(|(w, h)| *w > 0.0 && *h > 0.0).unwrap_or((12_192_000.0, 6_858_000.0));
     let masters = kid(show, "sldMasterIdLst").into_iter().flat_map(|l| l.children()).filter_map(|m| links.get(link(m)?)).take(8);
@@ -1166,11 +1718,16 @@ pub fn template(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
     let family = mark.and_then(|m| attr(kid(m, "latin")?, "typeface")).filter(|f| !f.starts_with('+')).or(major).unwrap_or_default().trim().to_string();
     let ours = OURS.iter().find(|(n, _)| family.strip_prefix(n).is_some_and(|r| r.is_empty() || r.starts_with(' ')));
     let (mut grow, mut missing) = (1.0, None);
+    let mut ruler = Ruler::new(ours.map(|o| o.0));
     if let Some((name, by)) = ours {
         look["font"] = json!(if *name == "Newsreader" { "Newsreader SemiBold" } else { name });
         grow = *by;
     } else if !family.is_empty() {
-        match fonts::installed(&family, mark.is_some_and(|m| yes(m, "b"))).and_then(|f| store.save_font(&f).ok()) {
+        match fonts::installed(&family, mark.is_some_and(|m| yes(m, "b"))).and_then(|f| {
+            let saved = store.save_font(&f).ok()?;
+            ruler.head(f);
+            Some(saved)
+        }) {
             Some(f) => {
                 look["font"] = f["name"].clone();
                 grow = f["by"].as_f64().unwrap_or(1.0);
@@ -1180,15 +1737,20 @@ pub fn template(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
         }
     }
 
-    let (kx, ky) = (W / size.0, H / size.1);
-    let mut r = Reader { book, store, squash: kx / ky, base: Frame { x: 0.0, y: 0.0, kx, ky, spin: Spin::default() }, grow, photos: HashMap::new(), seq: 0, left: 0 };
+    let (mut kx, mut ky) = (W / size.0, H / size.1);
+    if whole {
+        (kx, ky) = (kx.min(ky), kx.min(ky));
+    }
+    let (w, h) = (size.0 * kx, size.1 * ky);
+    let page = [(W - w) / 2.0, (H - h) / 2.0, w, h].map(|v| (v * 100.0).round() / 100.0);
+    let mut r = Reader { book, store, squash: kx / ky, base: Frame { x: page[0], y: page[1], kx, ky, spin: Spin::default(), deep: 0 }, page, pt: ky * 12700.0, whole, grow, ruler, photos: HashMap::new(), seq: 0, left: 0 };
     let mut all: Vec<Batch> = sources.iter().filter_map(|s| r.batch(s, &look)).filter(|b| !b.kinds.is_empty()).collect();
-    if all.is_empty() {
+    if all.is_empty() && !whole {
         return Err(Fail::new("This file has no slide layouts, so there is nothing to make a template from."));
     }
     // Isi induknya tampil di semua slide. Kalau induknya lebih dari satu, atau ada jenis selain pembuka yang
     // menyembunyikannya, isinya dibagikan ke tiap jenis yang menampilkannya.
-    let cover = all[0].kinds.iter().position(|(k, _)| k["id"] == "Cover");
+    let cover = all.first().and_then(|b| b.kinds.iter().position(|(k, _)| k["id"] == "Cover"));
     let mut every = Els::new();
     if all.len() == 1 && all[0].hides.iter().enumerate().all(|(i, h)| !h || Some(i) == cover) {
         every = std::mem::take(&mut all[0].every);
@@ -1205,16 +1767,17 @@ pub fn template(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
         }
     }
     let mut kinds: Vec<Value> = Vec::new();
-    for Batch { kinds: some, hides, every } in all {
-        for ((mut k, els), hide) in some.into_iter().zip(hides) {
+    let mut at_: HashMap<String, Spot> = HashMap::new();
+    for Batch { kinds: some, from, hides, every } in all {
+        for (((mut k, els), hide), (path, ground)) in some.into_iter().zip(hides).zip(from) {
             let mut mine: Els = if hide { Vec::new() } else { every.clone() };
             for e in &mut mine {
                 e.insert("id".into(), r.id().into());
             }
             // Gambar latarnya tetap yang paling bawah.
-            let ground = els.first().is_some_and(|e| e["t"] == "pic" && e["w"] == json!(W) && e["h"] == json!(H)) as usize;
-            mine.splice(0..0, els[..ground].iter().cloned());
-            mine.extend(els[ground..].iter().cloned());
+            let first = ground as usize;
+            mine.splice(0..0, els[..first].iter().cloned());
+            mine.extend(els[first..].iter().cloned());
             k["els"] = json!(mine);
             let taken = |key: &str, v: &Value| kinds.iter().any(|x| x[key] == *v);
             if k["id"] == "" || taken("id", &k["id"]) {
@@ -1226,14 +1789,12 @@ pub fn template(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
                 n += 1;
                 k["name"] = json!(format!("{name} {n}"));
             }
+            at_.insert(path, Spot { id: k["id"].as_str().unwrap_or_default().into(), ground });
             kinds.push(k);
         }
     }
-    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
-    let name = name.rsplit_once('.').map_or(name, |n| n.0).trim();
     let body = json!({ "look": look, "kinds": kinds, "every": every, "seq": r.seq });
-    let id = store.save_template(&Template { id: 0, name: if name.is_empty() { "My template".into() } else { name.chars().take(80).collect() }, body })?;
-    Ok(json!({ "id": id, "left": r.left, "missing": missing }))
+    Ok(Style { r, show: text, links, sources, missing, body, kinds: at_ })
 }
 
 #[cfg(test)]
@@ -1241,22 +1802,26 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
-    fn links(all: &[(&str, &str, &str)]) -> String {
+    pub(super) const NS: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    pub(super) fn links(all: &[(&str, &str, &str)]) -> String {
         let all: String = all.iter().map(|(id, kind, to)| format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{to}"/>"#)).collect();
         format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{all}</Relationships>"#)
     }
-    fn place(x: i64, y: i64, w: i64, h: i64) -> String {
+    pub(super) fn place(x: i64, y: i64, w: i64, h: i64) -> String {
         format!(r#"<a:xfrm><a:off x="{}" y="{}"/><a:ext cx="{}" cy="{}"/></a:xfrm>"#, x * 12700, y * 12700, w * 12700, h * 12700)
     }
-    fn holder_of(kind: &str, at: &str, text: &str) -> String {
+    pub(super) fn holder_of(kind: &str, at: &str, text: &str) -> String {
         format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="x"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"/></p:nvPr></p:nvSpPr><p:spPr>{at}</p:spPr>{text}</p:sp>"#)
     }
-    fn shape_of(form: &str, at: &str, paint: &str) -> String {
+    pub(super) fn shape_of(form: &str, at: &str, paint: &str) -> String {
         format!(r#"<p:sp><p:nvSpPr><p:cNvPr id="3" name="Hiasan"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>{at}<a:prstGeom prst="{form}"><a:avLst/></a:prstGeom>{paint}</p:spPr></p:sp>"#)
     }
     /// Berkas PowerPoint kecil: satu induk dengan logo di sudut, dan jenis-jenis slide ini.
     fn deck(layouts: &[(&str, &str, String)]) -> Vec<u8> {
+        packed(layouts, (12_192_000, 6_858_000), &[], &[])
+    }
+    /// Berkas yang sama beserta slidenya, yang memakai jenis pertama. Tiap slide: sambungannya, sifatnya, lalu isinya. more: berkas lain di dalamnya.
+    pub(super) fn packed(layouts: &[(&str, &str, String)], (w, h): (u32, u32), slides: &[(&[(&str, &str, &str)], &str, String)], more: &[(&str, &[u8])]) -> Vec<u8> {
         let png = {
             let mut out = Cursor::new(Vec::new());
             image::RgbaImage::from_pixel(40, 20, image::Rgba([200, 30, 30, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
@@ -1268,8 +1833,19 @@ mod tests {
             z.write_all(data).unwrap();
         };
         add("_rels/.rels", links(&[("rId1", "officeDocument", "ppt/presentation.xml")]).as_bytes());
-        add("ppt/presentation.xml", format!(r#"<p:presentation {NS}><p:sldMasterIdLst><p:sldMasterId id="1" r:id="rId1"/></p:sldMasterIdLst><p:sldSz cx="12192000" cy="6858000"/></p:presentation>"#).as_bytes());
-        add("ppt/_rels/presentation.xml.rels", links(&[("rId1", "slideMaster", "slideMasters/slideMaster1.xml")]).as_bytes());
+        let list: String = (0..slides.len()).map(|i| format!(r#"<p:sldId id="{}" r:id="rId{}"/>"#, i + 256, i + 100)).collect();
+        add("ppt/presentation.xml", format!(r#"<p:presentation {NS}><p:sldMasterIdLst><p:sldMasterId id="1" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>{list}</p:sldIdLst><p:sldSz cx="{w}" cy="{h}"/></p:presentation>"#).as_bytes());
+        let names: Vec<(String, String)> = (0..slides.len()).map(|i| (format!("rId{}", i + 100), format!("slides/slide{i}.xml"))).collect();
+        let mut all: Vec<(&str, &str, &str)> = names.iter().map(|(a, b)| (a.as_str(), "slide", b.as_str())).collect();
+        all.push(("rId1", "slideMaster", "slideMasters/slideMaster1.xml"));
+        add("ppt/_rels/presentation.xml.rels", links(&all).as_bytes());
+        for (i, (own, about, inside)) in slides.iter().enumerate() {
+            let mut all = vec![("rId50", "image", "../media/image1.png"), ("rId51", "slideLayout", "../slideLayouts/slideLayout1.xml")];
+            all.extend(*own);
+            add(&format!("ppt/slides/_rels/slide{i}.xml.rels"), links(&all).as_bytes());
+            add(&format!("ppt/slides/slide{i}.xml"), format!(r#"<p:sld {NS} {about}><p:cSld>{inside}</p:cSld></p:sld>"#).as_bytes());
+        }
+        more.iter().for_each(|(path, data)| add(path, data));
         let colors: String = [("dk1", "101820"), ("lt1", "FFFFFF"), ("dk2", "203040"), ("lt2", "EEEEEE"), ("accent1", "0A5C36"), ("accent2", "E4B363"), ("accent3", "B23A48"), ("accent4", "0A5C36"), ("accent5", "33658A"), ("accent6", "FFFFFF")].iter().map(|(k, c)| format!(r#"<a:{k}><a:srgbClr val="{c}"/></a:{k}>"#)).collect();
         add("ppt/theme/theme1.xml", format!(r#"<a:theme {NS} name="Kantor"><a:themeElements><a:clrScheme name="x">{colors}</a:clrScheme><a:fontScheme name="x"><a:majorFont><a:latin typeface="Sora"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#).as_bytes());
         let logo = format!(r#"<p:pic><p:nvPicPr><p:cNvPr id="9" name="Logo" descr="Logo kantor"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId50"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>{}<a:prstGeom prst="rect"/></p:spPr></p:pic>"#, place(860, 480, 80, 40));
@@ -1282,7 +1858,7 @@ mod tests {
         add("ppt/slideMasters/_rels/slideMaster1.xml.rels", links(&all).as_bytes());
         add("ppt/media/image1.png", &png);
         for (i, (kind, more, inside)) in layouts.iter().enumerate() {
-            add(&format!("ppt/slideLayouts/_rels/slideLayout{}.xml.rels", i + 1), links(&[("rId50", "image", "../media/image1.png")]).as_bytes());
+            add(&format!("ppt/slideLayouts/_rels/slideLayout{}.xml.rels", i + 1), links(&[("rId50", "image", "../media/image1.png"), ("rId52", "slideMaster", "../slideMasters/slideMaster1.xml")]).as_bytes());
             add(&format!("ppt/slideLayouts/slideLayout{}.xml", i + 1), format!(r#"<p:sldLayout {NS} type="{kind}" {more}><p:cSld name="Jenis {}"><p:spTree>{inside}</p:spTree></p:cSld></p:sldLayout>"#, i + 1).as_bytes());
         }
         z.finish().unwrap().into_inner()
@@ -1328,7 +1904,7 @@ mod tests {
         let (said, t) = read(&deck(&[
             ("titleOnly", "", format!("{}{}", shape_of("rect", &place(0, 0, 960, 20), paint), holder_of("title", "", ""))),
             ("blank", r#"showMasterSp="0""#, shape_of("chevron", &place(700, 100, 200, 100), paint)),
-            ("cust", "", shape_of("smileyFace", &place(10, 10, 50, 50), paint)),
+            ("cust", "", shape_of("gear6", &place(10, 10, 50, 50), paint)),
         ]));
         // Bentuk yang tidak dikenal dihitung, supaya bisa diberitahukan.
         assert_eq!(said["left"], 1);

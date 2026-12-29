@@ -183,6 +183,7 @@ pub fn router(app: Arc<App>, port: u16) -> Router {
         .route("/api/pick", post(pick_new))
         .route("/api/pick/{token}", post(pick_deep))
         .route("/api/decks", post(deck_save))
+        .route("/api/decks/read", post(deck_read).layer(DefaultBodyLimit::max(200 << 20)))
         .route("/api/decks/{id}", get(deck_one).post(deck_edit))
         .route("/api/templates", get(templates).post(template_save))
         .route("/api/templates/{id}", put(template_save_as).delete(template_drop))
@@ -1539,6 +1540,14 @@ async fn deck_save(State(a): Ax, Json(d): Json<Deck>) -> Out {
     let id = a.store.add_deck(&d)?;
     a.store.touch("deck", id);
     Ok(Json(json!({ "id": id })))
+}
+/// Presentasi baru dari berkas PowerPoint.
+async fn deck_read(State(a): Ax, Query(q): Query<ImageIn>, body: Bytes) -> Out {
+    let v = tokio::task::block_in_place(|| crate::slides::theirs::slides(&a.store, &q.name, &body))?;
+    if let Some(id) = v["id"].as_i64() {
+        a.store.touch("deck", id);
+    }
+    Ok(Json(v))
 }
 /// Suntingan dari sebuah halaman, dan semua yang belum diketahui halaman itu. Bisa juga menunggu sampai ada yang baru.
 async fn deck_edit(State(a): Ax, Path(id): Path<i64>, Json(w): Json<Word>) -> Out {

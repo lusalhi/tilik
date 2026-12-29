@@ -212,6 +212,9 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
         if busy.get_untracked() {
             return;
         }
+        if from.get_untracked() == 2 {
+            return open_powerpoint(sh, busy, home);
+        }
         let pick = if from.get_untracked() == 1 { at.get_untracked() } else { None };
         busy.set(true);
         spawn(async move {
@@ -260,8 +263,14 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
             .child(choice(from, 0, "Slides from scratch", "Start with a cover, then add slides one by one."))
             .child(choice(from, 1, "A dashboard", "Its cards become charts and numbers on slides. You can move and change everything afterwards."))
             .child(when(move || from.get() == 1, move || boards(sh, at)))
-            .child(wait(button(Kind::Main, "", "Create slides"), move || !busy.get() && (from.get() == 0 || at.get().is_some())).h(p(40.0)).justify_center().mt(p(16.0)).on_press(move || if from.get_untracked() == 0 || at.get_untracked().is_some() {
-                create();
+            .child(choice(from, 2, "Open from PowerPoint", "Text, pictures and shapes stay separate, so you can go on editing. The template comes from the file too."))
+            .child(dynamic(move || if busy.get() && from.get() == 2 {
+                row().h(p(40.0)).mt(p(16.0)).justify_center().gap(p(10.0)).child(spinner(15.0)).child(say("Reading the file", 500, 14.0, 21.0).text_color(INK2))
+            } else {
+                let name = if from.get() == 2 { "Choose a file" } else { "Create slides" };
+                wait(button(Kind::Main, "", name), move || !busy.get() && (from.get() != 1 || at.get().is_some())).h(p(40.0)).justify_center().mt(p(16.0)).on_press(move || if from.get_untracked() != 1 || at.get_untracked().is_some() {
+                    create();
+                })
             }));
         let mine = dynamic(move || own.get().iter().map(|t| card(worn, Dress::own(t.id, &t.name, &t.body))).collect::<Vec<_>>());
         let new = view().w(p(196.0)).h(p(147.0)).rounded(p(10.0)).border(p(1.5)).border_dashed().border_color(EDGE).px(p(6.0)).justify_center().gap(p(2.0))
@@ -274,7 +283,9 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
         let grid = move || view().flex_row().flex_wrap().gap_x(p(20.0)).gap_y(p(24.0)).max_w(p(cols * 216.0 - 20.0));
         let right = view().flex_1().min_w(p(0.0)).child(say("Your templates", 700, 16.0, 34.0).mb(p(10.0))).child(grid().child(mine).child(new))
             .child(say("From Tilik", 700, 16.0, 34.0).mt(p(28.0)).mb(p(10.0))).child(grid().children(THEMES.map(|id| card(worn, Dress::tilik(id)))));
-        view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(view().when(side, |v| v.flex_row()).gap(p(if side { 48.0 } else { 32.0 })).px(p(if side { 56.0 } else { 32.0 })).pt(p(40.0)).pb(p(60.0)).child(left).child(right)))
+        view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(view().when(side, |v| v.flex_row()).gap(p(if side { 48.0 } else { 32.0 })).px(p(if side { 56.0 } else { 32.0 })).pt(p(40.0)).pb(p(60.0)).child(left)
+            // Berkas PowerPoint membawa templatenya sendiri.
+            .child(right.opacity(move || if from.get() == 2 { 0.4f32 } else { 1.0 }).pointer_events(move || if from.get() == 2 { PointerEvents::None } else { PointerEvents::Auto }))))
     }))
 }
 /// Buat template dari berkas PowerPoint, lalu buka supaya bisa diperiksa.
@@ -305,6 +316,77 @@ fn from_powerpoint(sh: Shell, reading: Signal<bool>, home: Owner) {
             Err(e) => sh.failed(&e),
         }
     });
+}
+/// Buka berkas PowerPoint sebagai presentasi baru, lalu sebutkan yang tidak bisa dibawa.
+fn open_powerpoint(sh: Shell, busy: Signal<bool>, home: Owner) {
+    // Tombolnya hilang selama berkasnya dibaca, jadi pekerjaannya ikut halaman ini dan bukan tombolnya.
+    home.run(|| _ = spawn(async move {
+        let file = match choose("PowerPoint files", &["pptx", "pptm", "ppsx", "ppsm"]).await {
+            Ok(Some(f)) => f,
+            Ok(None) => return,
+            Err(e) => return sh.toast(e, true, None),
+        };
+        busy.set(true);
+        let name = file_name(&file);
+        let got = send_file::<Value>(format!("/api/decks/read?name={}", escape(&name)), file).await;
+        // Halamannya sudah ditinggalkan. Slidenya tetap ada di Library.
+        if !home.is_live() {
+            return sh.load_library();
+        }
+        busy.set(false);
+        match got {
+            Ok(v) => {
+                sh.go(Page::Slides(v["id"].as_i64().unwrap_or(0)));
+                let (done, lost) = (opened(&v), missed(&v));
+                if lost.is_empty() {
+                    return sh.toast(done, false, None);
+                }
+                sh.dialog(done, 460.0, move || {
+                    let all = lost.iter().map(|t| note("info", t.clone(), false)).collect::<Vec<_>>();
+                    (view().gap(p(10.0)).child(say("Some of it is different here:", 450, 14.0, 21.0)).children(all), vec![button(Kind::Main, "", "OK").on_press(move || sh.dialog.set(None))])
+                });
+            }
+            Err(e) => sh.failed(&e),
+        }
+    }));
+}
+fn opened(v: &Value) -> String {
+    format!("{} opened from PowerPoint", count(v["slides"].as_i64().unwrap_or(0), "slide"))
+}
+/// Yang tidak bisa dibawa dari sebuah berkas PowerPoint, masing-masing satu kalimat.
+fn missed(v: &Value) -> Vec<String> {
+    let n = |k: &str| v["left"][k].as_i64().unwrap_or(0);
+    let is = |n: i64, one: &'static str, more: &'static str| if n == 1 { one } else { more };
+    let mut out = Vec::new();
+    if n("slide") > 0 {
+        out.push(format!("{} {} left out. A presentation can have up to 300 slides when you open it from PowerPoint.", count(n("slide"), "slide"), is(n("slide"), "was", "were")));
+    }
+    let gaps: Vec<String> = [("chart", "chart"), ("table", "table"), ("diagram", "SmartArt graphic"), ("picture", "picture")].iter().filter(|(k, _)| n(k) > 0).map(|(k, name)| count(n(k), name)).collect();
+    if !gaps.is_empty() {
+        let all: i64 = ["chart", "table", "diagram", "picture"].iter().map(|k| n(k)).sum();
+        out.push(format!("{} couldn't be opened. An empty spot marks {}.", gaps.join(", "), is(all, "its place", "each place")));
+    }
+    if n("item") > 0 {
+        out.push(format!("{} can't be shown here and {} left out.", count(n("item"), "item"), is(n("item"), "was", "were")));
+    }
+    if n("turned") > 0 {
+        out.push(format!("{} with turned text {} a picture.", count(n("turned"), "item"), is(n("turned"), "became", "each became")));
+    }
+    if n("media") > 0 {
+        out.push(is(n("media"), "A video or sound won't play here. Only its picture came along.", "Videos and sounds won't play here. Only their pictures came along.").into());
+    }
+    if v["moves"] == true {
+        out.push("Animations and transitions were left out.".into());
+    }
+    match v["hidden"].as_i64().unwrap_or(0) {
+        0 => {}
+        1 => out.push("1 hidden slide is visible now.".into()),
+        n => out.push(format!("{n} hidden slides are visible now.")),
+    }
+    if let Some(f) = v["missing"].as_str() {
+        out.push(format!("The heading font {f} isn't on this computer. Add its file in the template, under Heading font."));
+    }
+    out
 }
 fn choice(at: Signal<usize>, i: usize, name: &'static str, note: &'static str) -> View {
     let on = move || at.get() == i;
@@ -378,5 +460,19 @@ mod tests {
         assert_eq!((d.slides[2].els.len(), chart.y, chart.y + chart.h), (2, 108.0, 490.0));
         assert_eq!(d.maps["4"]["time"]["col"], 4);
         assert_eq!(d.slides[4].els.iter().filter(|e| e.blank() && e.t == T::Hole).count(), 0);
+    }
+
+    #[test]
+    fn what_powerpoint_loses_is_said_once_each() {
+        assert_eq!(opened(&json!({ "slides": 1 })), "1 slide opened from PowerPoint");
+        assert!(missed(&json!({ "slides": 3, "hidden": 0, "moves": false, "left": {}, "missing": null })).is_empty());
+        let all = missed(&json!({ "hidden": 2, "moves": true, "left": { "chart": 1, "picture": 2, "item": 1 }, "missing": "Garamond" }));
+        assert_eq!(all, [
+            "1 chart, 2 pictures couldn't be opened. An empty spot marks each place.",
+            "1 item can't be shown here and was left out.",
+            "Animations and transitions were left out.",
+            "2 hidden slides are visible now.",
+            "The heading font Garamond isn't on this computer. Add its file in the template, under Heading font.",
+        ]);
     }
 }

@@ -545,6 +545,8 @@ fn hole(g: &mut Sketch, e: &El, ink: Rgb) {
         _ => [(-2.1, 0.1, 1.4), (-1.0, -0.7, 2.2), (0.1, -0.2, 1.7), (1.2, -1.5, 3.0)].iter().for_each(|(x, y, h)| bar(*x, *y, 0.8, *h)),
     }
     let t = match e.want.as_str() {
+        // Yang tidak terbaca dari berkas PowerPoint menyebutkan apa yang seharusnya di sini.
+        _ if !e.hint.is_empty() => e.hint.as_str(),
         "table" => "Choose a table",
         "picture" => "Choose a picture",
         _ => "Choose a chart",

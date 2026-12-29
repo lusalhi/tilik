@@ -129,7 +129,7 @@ There is no password: anyone on the network who has the link can open it and rea
 
 ### Turn it into slides
 
-Start from a dashboard, and every card becomes a chart, a table or a number on a slide. Numbers follow your data, also inside a sentence. Present full screen, or send it as PDF or as a PowerPoint file where text, tables and most charts stay editable. You can also make a template from a PowerPoint file of your own. People on the same network can [edit the slides with you](docs/guide.md#edit-slides-together) in their browser, after you let them in.
+Start from a dashboard, and every card becomes a chart, a table or a number on a slide. Numbers follow your data, also inside a sentence. Present full screen, or send it as PDF or as a PowerPoint file where text, tables and most charts stay editable. You can also open a PowerPoint file of your own and go on editing it, or make a template from it. People on the same network can [edit the slides with you](docs/guide.md#edit-slides-together) in their browser, after you let them in.
 
 <p>
 <picture>

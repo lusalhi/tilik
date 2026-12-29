@@ -4,6 +4,12 @@ The notes of each release. `tools/package/notes.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
+## Next
+
+**Slides**
+- Open a PowerPoint file and go on editing it: make new slides and choose **Open from PowerPoint**. Every text, picture and shape stays a separate item, and groups stay groups. The notes and the template come along. Charts, tables and SmartArt become pictures. Tilik lists what it could not bring.
+- Templates from PowerPoint files with a smaller page, such as those from Google Slides, now have text in the right size. Dashed lines, arrowheads and many more shapes in a template show too.
+
 ## 0.10.0
 
 **Edit slides together.** Send a link to people on your network, and edit the same slides at the same time in the browser. Tilik now saves every change to your slides by itself.
