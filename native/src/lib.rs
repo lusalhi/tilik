@@ -46,6 +46,7 @@ mod model;
 #[cfg_attr(target_arch = "wasm32", path = "net_web.rs")]
 mod net;
 mod notes;
+mod office;
 mod ops;
 mod over;
 mod pack;
