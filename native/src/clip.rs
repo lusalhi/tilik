@@ -1,7 +1,8 @@
-//! Salin dan tempel di slide: elemen yang disalin di Tilik, serta gambar dan tulisan yang disalin di aplikasi lain.
+//! Salin dan tempel di slide: elemen yang disalin di Tilik, serta objek PowerPoint, gambar, dan tulisan yang disalin di aplikasi lain.
 //! Yang terakhir disalin yang ditempel. Karena itu, menyalin elemen juga menulis isinya ke papan klip komputer: kalau yang tertulis di sana masih itu, berarti belum ada yang disalin di tempat lain.
 use crate::data::{copied, escape, file_name, send};
-use crate::deck::{El, H, Run, T, W, told};
+use crate::deck::{El, H, Par, Run, T, W, told};
+use crate::net::reach;
 use crate::picks::{self, PICTURES, Picture};
 use crate::slides::Show;
 use crate::stage::lay;
@@ -59,8 +60,23 @@ pub fn paste(s: Show) {
     let on = s.at.get_untracked();
     s.home.run(|| spawn(async move {
         let text = plain(&clipboard_text().await);
-        if CLIP.with_borrow(|c| c.latest(&text)) {
+        // Menyalin elemen di Tilik mengosongkan papan klipnya, jadi objek PowerPoint yang ada di sana pasti disalin sesudahnya.
+        let office = if CLIP.with_borrow(|c| c.alone) { None } else { crate::office::copied().await };
+        if office.is_none() && CLIP.with_borrow(|c| c.latest(&text)) {
             return own(s);
+        }
+        // PowerPoint juga menaruh tulisan dan gambarnya di papan klip, jadi objeknya dicoba lebih dulu.
+        if let Some(data) = office
+            && let Ok(v) = reach::<Value>("POST", "/api/decks/objects".into(), "application/octet-stream", data, None).await
+            && let Ok(els) = serde_json::from_value::<Vec<El>>(v["els"].clone())
+            && !els.is_empty()
+        {
+            objects(s, &on, els);
+            let lost = crate::begin::missed(&v);
+            if !lost.is_empty() {
+                s.sh.toast(lost.join(" "), false, None);
+            }
+            return;
         }
         let files = copied().await;
         if !files.is_empty() {
@@ -126,6 +142,51 @@ fn spot(s: Show, on: &str, fits: fn(&El) -> bool) -> Option<String> {
     let id = untracked(|| s.one())?;
     s.find(&id).filter(|x| fits(&x.1)).map(|_| id)
 }
+/// Objek dari PowerPoint: semuanya elemen baru yang langsung dipilih. Satu tulisan atau satu gambar mengisi tempat kosong yang dipilih.
+fn objects(s: Show, on: &str, els: Vec<El>) {
+    if let Some((runs, li)) = worded(&els)
+        && let Some(id) = spot(s, on, |e| e.t == T::Text && e.ph && !e.num)
+    {
+        return s.change("", &[id], |e| {
+            e.fill(runs.clone());
+            // Daftarnya sendiri menang dari tanda di tempat kosongnya.
+            if !li.is_empty() {
+                e.li = li.clone();
+            }
+        });
+    }
+    if let [El { t: T::Pic, pic: Some(id), alt, pw, tall, .. }] = &els[..]
+        && let Some(at) = spot(s, on, |e| e.t == T::Hole && e.want == "picture")
+    {
+        return picks::hang(s, on, &at, &Picture { id: *id, name: alt.clone(), w: *pw, h: *tall });
+    }
+    // Yang ditempel dua kali digeser sedikit, supaya tidak persis menutupi yang pertama.
+    let from = (els[0].x, els[0].y);
+    let to = picks::beside(s, on, from);
+    let near = |v: f64| (v * 100.0).round() / 100.0;
+    s.add_to(on, els.into_iter().map(|e| picks::fresh(s, El { x: near(e.x + to.0 - from.0), y: near(e.y + to.1 - from.1), ..e })).collect());
+}
+/// Tulisannya saja beserta tanda paragrafnya, kalau semuanya dari satu kotak tulisan. Kotak dengan beberapa ukuran huruf menjadi beberapa elemen.
+fn worded(els: &[El]) -> Option<(Vec<Run>, Vec<Par>)> {
+    let first = els.first()?;
+    if els.iter().any(|e| e.t != T::Text || e.g != first.g) || els.len() > 1 && first.g.is_empty() {
+        return None;
+    }
+    let (mut runs, mut li) = (Vec::new(), Vec::new());
+    for (i, e) in els.iter().enumerate() {
+        if i > 0 {
+            runs.push(Run::word("\n"));
+        }
+        let mut e = e.clone();
+        if e.b >= 600 {
+            // Tebalnya milik elemennya, yang tidak ikut ke tempat kosong itu.
+            e.wear(|l| l.b = l.b.or(Some(true)));
+        }
+        li.extend(e.pars());
+        runs.extend(e.runs);
+    }
+    Some((runs, crate::deck::trim(li)))
+}
 fn hang(s: Show, on: &str, x: &Picture) {
     match spot(s, on, |e| e.t == T::Hole && e.want == "picture") {
         Some(id) => picks::hang(s, on, &id, x),
@@ -176,6 +237,7 @@ fn placed(text: &str, tall: impl Fn(&El) -> f64) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deck::{Sign, trim};
 
     #[test]
     fn what_was_copied_last_is_pasted() {
@@ -186,6 +248,20 @@ mod tests {
         c.alone = true;
         assert!(c.latest("Something else"));
         assert!(!Clip::default().latest(""));
+    }
+    #[test]
+    fn text_of_one_box_is_put_together() {
+        let e = |g: &str, s: &str, k: Sign| El { t: T::Text, g: g.into(), runs: vec![Run::word(s)], li: trim(vec![Par { k, lv: 0 }]), ..El::default() };
+        let (runs, li) = worded(&[e("a", "Sales", Sign::None), e("a", "Bali", Sign::Dot)]).unwrap();
+        assert_eq!(told(&runs, |_| None).s, "Sales\nBali");
+        assert_eq!(li.iter().map(|p| p.k).collect::<Vec<_>>(), [Sign::None, Sign::Dot]);
+        assert!(worded(&[e("", "Sales", Sign::None)]).is_some());
+        let (runs, _) = worded(&[El { b: 700, ..e("", "Sales", Sign::None) }]).unwrap();
+        assert_eq!(runs[0].look().b, Some(true));
+        // Dua kotak yang disalin bersama tetap dua kotak.
+        assert!(worded(&[e("", "Sales", Sign::None), e("", "Bali", Sign::None)]).is_none());
+        assert!(worded(&[El { t: T::Box, ..e("a", "", Sign::None) }, e("a", "Bali", Sign::None)]).is_none());
+        assert!(worded(&[]).is_none());
     }
     #[test]
     fn pasted_text_is_clean() {

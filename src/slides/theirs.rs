@@ -1,10 +1,12 @@
 //! Template dari berkas PowerPoint: warnanya, huruf judulnya, gambar dan bentuk di induknya, lalu tiap jenis slidenya.
 //! Hasilnya ditulis dengan nama-nama yang sama dengan template buatan sendiri di antarmuka.
-//! Isi slidenya sendiri dibaca di theirs/open.rs.
+//! Isi slidenya sendiri dibaca di theirs/open.rs, dan objek yang disalin di PowerPoint di theirs/paste.rs.
 mod open;
+mod paste;
 mod redraw;
 mod words;
 pub use open::slides;
+pub use paste::objects;
 
 use super::{H, W};
 use crate::decks::{self, Template};

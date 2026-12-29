@@ -41,6 +41,10 @@ impl<'a> Page<'a> {
         first.into_iter().chain(find(master, &|p| group(attr(p, "type").unwrap_or("obj")) == group(kind))).collect()
     }
 }
+/// Tulisan sebuah isi. Di papan klip Office tempatnya satu lapis lebih dalam.
+fn worded<'a>(n: N<'a>) -> Option<N<'a>> {
+    kid(n, "txBody").or_else(|| at(n, "txSp/txBody"))
+}
 /// Tanda bahwa sebuah isi mengisi tempat di jenis slidenya.
 fn holds<'a>(n: N<'a>) -> Option<N<'a>> {
     if !matches!(n.tag_name().name(), "sp" | "pic" | "graphicFrame") {
@@ -58,11 +62,13 @@ fn light(c: Rgb) -> f64 {
 /// Yang sudah ada di slidenya, untuk tahu apa yang ada di bawah sebuah tulisan.
 #[derive(Default)]
 pub struct Pile {
-    els: Vec<El>,
+    pub els: Vec<El>,
     /// Letak hiasan dari templatenya.
     under: Vec<Rect>,
     /// Warna latarnya, kalau latarnya memang halaman biasa.
     page: Option<Rgb>,
+    /// Warna tulisan biasa di tempat asalnya, kalau isinya ditempel ke slide yang lain.
+    ink: Option<Rgb>,
 }
 fn place(e: &El) -> Rect {
     ["x", "y", "w", "h"].map(|k| e.get(k).and_then(Value::as_f64).unwrap_or(0.0))
@@ -71,9 +77,16 @@ fn meets(a: Rect, b: Rect) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 impl Pile {
+    pub fn pasted(p: &Palette) -> Pile {
+        Pile { ink: Some(p.get("tx1", [0; 3])), ..Pile::default() }
+    }
     /// Warna tulisan. Tilik mengganti warna template yang tidak terbaca di atas halamannya, padahal di bawahnya bisa saja
     /// ada gambar. "~0" menjaga warnanya tetap seperti di PowerPoint, dan masih mengikuti templatenya.
     fn tone(&self, d: &Dye, r: Rect) -> String {
+        if self.ink == Some(d.c) && !self.els.iter().any(|e| e["t"] != "text" && meets(place(e), r)) {
+            // Tulisan biasa langsung di atas slidenya mengikuti slide yang ditempeli, supaya tetap terbaca.
+            return String::new();
+        }
         let Some(name) = &d.name else { return hex(d.c) };
         let clear = self.page.is_some_and(|p| {
             let (a, b) = (light(d.c), light(p));
@@ -89,7 +102,7 @@ impl Pile {
 
 impl Reader<'_> {
     /// Semua isi sebuah slide atau kelompok. group: nama kelompok paling luarnya.
-    fn open(&mut self, p: &Page, tree: N, at_: Frame, group: &str, out: &mut Pile, lost: &mut Lost) {
+    pub fn open(&mut self, p: &Page, tree: N, at_: Frame, group: &str, out: &mut Pile, lost: &mut Lost) {
         for n in tree.children().filter(|c| c.is_element()) {
             let kind = n.tag_name().name();
             if kind == "AlternateContent" {
@@ -165,7 +178,7 @@ impl Reader<'_> {
             self.body(p, sp, (r, turn, flip), &area, edge, own, alt, out, lost);
         }
 
-        let Some(tb) = kid(n, "txBody") else { return };
+        let Some(tb) = worded(n) else { return };
         let title = matches!(kind, Some("title" | "ctrTitle"));
         let small = matches!(kind, Some("dt" | "ftr" | "sldNum" | "hdr"));
         let style = match kind {
@@ -175,13 +188,13 @@ impl Reader<'_> {
             Some(_) => at(p.ups[1], "txStyles/bodyStyle"),
         };
         let base = Base {
-            lists: all().filter_map(|n| at(n, "txBody/lstStyle")).chain(style).collect(),
-            c: at(n, "style/fontRef").and_then(|f| p.s.p.dye(f, None)),
+            lists: all().filter_map(|n| kid(worded(n)?, "lstStyle")).chain(style).collect(),
+            c: at(n, "style/fontRef").and_then(|f| p.s.p.dye(f, None)).or_else(|| out.ink.map(|c| Dye { c, name: None, a: 1.0 })),
             b: None,
             size: if title { 44.0 } else { 18.0 },
         };
         let pars = self.pars(p.s.p, tb, &base);
-        let bodies: Vec<N> = all().filter_map(|n| at(n, "txBody/bodyPr")).collect();
+        let bodies: Vec<N> = all().filter_map(|n| kid(worded(n)?, "bodyPr")).collect();
         let get = |k: &str| bodies.iter().find_map(|b| attr(*b, k));
         let ask = ph.map(|h| hint(kin.first().copied().unwrap_or(n), kin.first().and_then(|k| holds(*k)).unwrap_or(h), kind.unwrap_or_default()));
         let inner = self.inset(r, sp, &get);
@@ -694,7 +707,7 @@ pub fn slides(store: &Store, file: &str, data: &[u8]) -> Res<Value> {
 }
 impl Reader<'_> {
     /// Buang yang letaknya tidak masuk akal. Di slide yang bukan 16:9, yang keluar dari slidenya tidak boleh muncul di sisi kosongnya.
-    fn tidy(&self, mut e: El) -> Option<El> {
+    pub fn tidy(&self, mut e: El) -> Option<El> {
         let mut r = place(&e);
         if r.iter().any(|v| !v.is_finite() || v.abs() > 19_000.0) || r[2] < 0.0 || r[3] < 0.0 {
             return None;

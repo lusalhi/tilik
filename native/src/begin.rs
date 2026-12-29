@@ -353,8 +353,8 @@ fn open_powerpoint(sh: Shell, busy: Signal<bool>, home: Owner) {
 fn opened(v: &Value) -> String {
     format!("{} opened from PowerPoint", count(v["slides"].as_i64().unwrap_or(0), "slide"))
 }
-/// Yang tidak bisa dibawa dari sebuah berkas PowerPoint, masing-masing satu kalimat.
-fn missed(v: &Value) -> Vec<String> {
+/// Yang tidak bisa dibawa dari PowerPoint, masing-masing satu kalimat.
+pub fn missed(v: &Value) -> Vec<String> {
     let n = |k: &str| v["left"][k].as_i64().unwrap_or(0);
     let is = |n: i64, one: &'static str, more: &'static str| if n == 1 { one } else { more };
     let mut out = Vec::new();
