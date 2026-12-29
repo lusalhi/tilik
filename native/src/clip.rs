@@ -61,7 +61,8 @@ pub fn paste(s: Show) {
     s.home.run(|| spawn(async move {
         let text = plain(&clipboard_text().await);
         // Menyalin elemen di Tilik mengosongkan papan klipnya, jadi objek PowerPoint yang ada di sana pasti disalin sesudahnya.
-        let office = if CLIP.with_borrow(|c| c.alone) { None } else { crate::office::copied().await };
+        // Tamu tidak: yang menerjemahkannya hanya mesin sendiri, dan isi papan klip tidak perlu sampai ke komputer orang lain.
+        let office = if CLIP.with_borrow(|c| c.alone) || crate::frame::guest() { None } else { crate::office::copied().await };
         if office.is_none() && CLIP.with_borrow(|c| c.latest(&text)) {
             return own(s);
         }

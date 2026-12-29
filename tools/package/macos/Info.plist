@@ -15,5 +15,10 @@
   <key>NSHumanReadableCopyright</key><string>MIT License</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/>
     <key>NSExceptionDomains</key><dict><key>localhost</key><dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict></dict></dict>
+  <key>NSLocalNetworkUsageDescription</key><string>Tilik uses your network when you share dashboards or slides, or edit slides on another computer.</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>app.tilik.lokal</string>
+    <key>CFBundleURLSchemes</key><array><string>tilik</string></array>
+  </dict></array>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

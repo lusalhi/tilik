@@ -68,11 +68,14 @@ fn next() -> Option<Order> {
 /// Jendela ini mengurus jejaknya sendiri, tanpa riwayat browser.
 pub const OWN: bool = true;
 pub fn turn(_: isize) {}
-/// Jendela ini ikut tertutup bersama mesinnya, jadi tidak perlu penutup.
-pub fn quit() {}
-pub fn updating(_: Option<i64>) {}
-pub fn veil(_: crate::app::Shell) -> AnyElement {
-    dynamic(|| None::<View>)
+pub use crate::gone::{quit, updating};
+/// Jendela ini ikut tertutup bersama mesinnya, jadi tidak perlu penutup. Kecuali kalau mesinnya di komputer lain.
+pub fn veil(sh: crate::app::Shell) -> AnyElement {
+    if guest() { crate::gone::veil(sh) } else { dynamic(|| None::<View>) }
+}
+/// Mesin di komputer lain sudah berganti versi, jadi diperiksa lagi apakah masih cocok.
+pub fn reload(sh: crate::app::Shell) {
+    sh.start();
 }
 /// Ada yang belum disimpan. Dibaca utas jendela saat macOS bertanya apakah Tilik boleh berhenti.
 static HELD: AtomicBool = AtomicBool::new(false);
@@ -100,10 +103,15 @@ pub fn fill(on: bool) {
 pub fn framed() -> bool {
     true
 }
-/// Yang dibuka sebuah tautan dari komputer lain, bukan Tilik sendiri. Hanya mungkin di browser.
+/// Yang dibuka sebuah tautan dari komputer lain, bukan Tilik sendiri.
 pub fn guest() -> bool {
+    crate::net::came().is_some()
+}
+/// Sudah di jendelanya.
+pub fn desk() -> bool {
     false
 }
+pub fn to_desk() {}
 pub fn obey(sh: crate::app::Shell, me: WindowRef) {
     #[cfg(target_os = "macos")]
     menu();
@@ -206,14 +214,20 @@ mod mac {
     use crate::platform::objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
     use crate::platform::objc2::{MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
     use crate::platform::objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType, NSWindow, NSWindowWillCloseNotification};
-    use crate::platform::objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint};
+    use crate::platform::objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSPoint, NSURL};
     use dispatch2::DispatchQueue;
     use nsh_core::desktop::MenuRole;
     use nsh_core::element::desktop::{MenuItem, set_application_menu};
     use std::cell::RefCell;
     use std::rc::Rc;
+    use std::sync::OnceLock;
 
     thread_local! { static VIEW: RefCell<Option<Rc<AppView>>> = const { RefCell::new(None) }; }
+    static LINK: OnceLock<fn(&str)> = OnceLock::new();
+    /// Yang dikerjakan saat sebuah tautan `tilik://` dibuka. macOS memberikannya ke Tilik yang sudah berjalan, bukan lewat argumen program.
+    pub fn on_link(f: fn(&str)) {
+        _ = LINK.set(f);
+    }
 
     pub fn close() {
         DispatchQueue::main().exec_async(end);
@@ -284,6 +298,15 @@ mod mac {
             #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
             fn after_last_window(&self, _app: &NSApplication) -> bool {
                 false
+            }
+
+            #[unsafe(method(application:openURLs:))]
+            fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+                for link in urls.iter().filter_map(|u| u.absoluteString()) {
+                    if let Some(f) = LINK.get() {
+                        f(&link.to_string());
+                    }
+                }
             }
         }
 

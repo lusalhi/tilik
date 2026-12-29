@@ -639,28 +639,69 @@ pub fn install(home: &Path, dir: &Path, held: File, lock: impl Fn() -> Option<Fi
     Ok(held)
 }
 
-/// Daftar aplikasi Windows ikut menyebut versi yang sekarang, kalau Tilik yang ini dipasang dengan installernya.
+/// Daftar aplikasi Windows ikut menyebut versi yang sekarang, kalau Tilik yang ini dipasang dengan installernya. Yang dipasang sebelum ada
+/// tautan `tilik://` juga didaftarkan untuk membukanya, sama seperti di tools/package/windows/setup.nsi.
 #[cfg(windows)]
 fn listed() {
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyW, RegGetValueW, RegSetValueExW};
+    const APP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik";
+    const LINK: &str = r"Software\Classes\tilik";
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik");
-    let read = |name: &str| {
-        let (mut buf, mut size, name) = (vec![0u16; 32 << 10], 64u32 << 10, wide(name));
+    let read = |key: &str, name: &str| {
+        let (mut buf, mut size, key, name) = (vec![0u16; 32 << 10], 64u32 << 10, wide(key), wide(name));
+        // SAFETY: semua tulisannya diakhiri nol, dan `size` tidak lebih dari isi `buf`.
         let code = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
         // Panjangnya dalam byte, dan nol di ujungnya ikut dihitung.
         (code == 0).then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
     };
-    let home = exe().ok().and_then(|x| x.parent()).map(|x| x.to_string_lossy().to_lowercase());
-    if home.is_some() && read("InstallLocation").map(|x| x.to_lowercase()) == home && read("DisplayVersion").as_deref() != Some(NOW) {
-        let (name, now) = (wide("DisplayVersion"), wide(NOW));
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, now.as_ptr().cast(), now.len() as u32 * 2) };
+    let write = |key: &str, name: &str, value: &str| {
+        let (key, name, value, mut at) = (wide(key), wide(name), wide(value), std::ptr::null_mut());
+        // SAFETY: semua tulisannya diakhiri nol, dan kuncinya hanya dipakai kalau berhasil dibuka.
+        unsafe {
+            if RegCreateKeyW(HKEY_CURRENT_USER, key.as_ptr(), &mut at) == 0 {
+                RegSetValueExW(at, name.as_ptr(), 0, REG_SZ, value.as_ptr().cast(), value.len() as u32 * 2);
+                RegCloseKey(at);
+            }
+        }
+    };
+    let Ok(exe) = exe() else { return };
+    let home = exe.parent().map(|x| x.to_string_lossy().to_lowercase());
+    if home.is_none() || read(APP, "InstallLocation").map(|x| x.to_lowercase()) != home {
+        return;
     }
+    if read(APP, "DisplayVersion").as_deref() != Some(NOW) {
+        write(APP, "DisplayVersion", NOW);
+    }
+    let (key, open) = (format!(r"{LINK}\shell\open\command"), format!("\"{}\" \"%1\"", exe.display()));
+    if read(&key, "").is_none_or(|was| !was.eq_ignore_ascii_case(&open)) {
+        write(LINK, "", "URL:Tilik");
+        write(LINK, "URL Protocol", "");
+        write(&key, "", &open);
+    }
+}
+/// Menu aplikasi yang dibuat install.sh sebelum ada tautan `tilik://`. Menunya sendiri tetap sama, jadi `install.sh --remove` yang lama juga
+/// menghapus pendaftaran ini.
+#[cfg(target_os = "linux")]
+fn listed() {
+    let Some((dir, exe)) = directories::BaseDirs::new().map(|d| d.data_dir().join("applications")).zip(exe().ok()) else { return };
+    let menu = dir.join("tilik.desktop");
+    let Some(new) = fs::read_to_string(&menu).ok().and_then(|was| linked(&was, exe)) else { return };
+    if fs::write(&menu, new).is_ok() {
+        std::thread::spawn(move || Command::new("update-desktop-database").arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status());
+    }
+}
+#[cfg(target_os = "linux")]
+fn linked(menu: &str, exe: &Path) -> Option<String> {
+    let path = exe.display().to_string();
+    let was = format!("Exec=\"{path}\"\n");
+    // Tanda kutipnya hanya dipakai kalau perlu, sama seperti di install.sh.
+    let run = if path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)) { path } else { format!("\"{path}\"") };
+    (menu.contains(&was) && !menu.contains("MimeType=")).then(|| menu.replacen(&was, &format!("Exec={run} %u\nMimeType=x-scheme-handler/tilik;\n"), 1))
 }
 
 /// Buang sisa pembaruan setelah versi yang baru menyala. Yang lama mungkin masih berhenti, jadi ditunggu.
 pub fn tidy(dir: &Path) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     listed();
     if staged(dir).is_none() {
         clear(dir, None);
@@ -687,6 +728,19 @@ mod tests {
     }
     fn release(tag: &str, sha: &str) -> Value {
         json!({ "tag_name": tag, "draft": false, "prerelease": true, "assets": [{ "name": format!("Tilik-{}{PACK}", &tag[1..]), "size": 4, "digest": format!("sha256:{sha}") }] })
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn an_older_menu_entry_learns_to_open_links() {
+        let entry = include_str!("../tools/package/linux/install.sh").split_once("<<ENTRY\n").unwrap().1.split_once("ENTRY\n").unwrap().0;
+        for (at, run) in [("/home/me/.local/bin/tilik", "/home/me/.local/bin/tilik"), ("/home/my name/tilik", "\"/home/my name/tilik\"")] {
+            let new = entry.replace("$run", run);
+            let old = new.replace(&format!("Exec={run} %u\nMimeType=x-scheme-handler/tilik;\n"), &format!("Exec=\"{at}\"\n"));
+            assert_eq!(linked(&old, Path::new(at)).as_deref(), Some(new.as_str()));
+            // Sudah bisa, milik Tilik yang lain, atau sudah diubah sendiri oleh penggunanya.
+            assert!(linked(&new, Path::new(at)).is_none() && linked(&old, Path::new("/opt/tilik")).is_none() && linked(&old.replace("tilik\"\n", "tilik\" --browser\n"), Path::new(at)).is_none());
+        }
     }
 
     #[test]

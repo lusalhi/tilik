@@ -3,7 +3,7 @@ use crate::door::Door;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tilik_native::{Order, tell};
+use tilik_native::{Invite, Order, tell};
 
 /// Perintah untuk jendela. Boleh dikirim dari utas mana pun.
 #[derive(Clone, Copy, Debug)]
@@ -43,10 +43,21 @@ pub struct Plan {
 /// Buka jendela dan tunggu sampai ditutup. Harus dipanggil dari utas utama.
 /// Galat berarti jendelanya tidak sempat muncul.
 pub fn run(plan: Plan) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    tilik_native::on_link(crate::desk::follow);
     plan.remote.0.store(true, Ordering::Relaxed);
     let out = tilik_native::open(plan.door.port(), plan.door.key(), Some(plan.dir.join("window")));
     plan.remote.0.store(false, Ordering::Relaxed);
     out
+}
+
+/// Buka jendela untuk menyunting presentasi di komputer lain. Prosesnya berdiri sendiri: mesin dan folder data di komputer ini tidak pernah
+/// dibuka, jadi tidak ada yang bisa sampai ke komputer itu, dan Tilik yang sedang berjalan tidak terganggu.
+pub fn visit(i: Invite) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    tilik_native::on_link(crate::desk::follow);
+    // Di luar folder data, karena yang diingat hanya ukuran jendelanya.
+    tilik_native::visit(i, directories::ProjectDirs::from("", "", "Tilik").map(|d| d.cache_dir().join("visit")))
 }
 
 /// nsh menulis fungsi ini dalam C dengan berkas Apple, yang tidak ada saat merangkai versi macOS dari sistem lain.

@@ -15,8 +15,8 @@ pub extern "C" fn tilik_from(letter: u32) {
     tilik_native::from(letter);
 }
 
-/// Yang diberi tahu halamannya sebelum mulai: apakah papan ketiknya buatan Apple, dan apakah dibuka lewat tautan dari komputer lain.
+/// Yang diberi tahu halamannya sebelum mulai: apakah papan ketiknya buatan Apple, apakah dibuka lewat tautan dari komputer lain, dan apakah tautannya bisa dibuka di jendela Tilik.
 #[unsafe(no_mangle)]
-pub extern "C" fn tilik_start(apple: bool, guest: bool) {
-    tilik_native::start(apple, guest);
+pub extern "C" fn tilik_start(apple: bool, guest: bool, desk: bool) {
+    tilik_native::start(apple, guest, desk);
 }

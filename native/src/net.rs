@@ -1,40 +1,76 @@
-//! Sambungan ke mesin Tilik di komputer ini, lewat HTTP biasa.
-use crate::data::{Fail, Plan, head, read};
+//! Sambungan ke mesin Tilik di komputer ini, lewat HTTP biasa. Jendela tamu memakai jalan yang sama ke komputer pemilik presentasinya, dan
+//! jawabannya tidak dipercaya begitu saja.
+use crate::data::{Boot, Fail, Plan, head, read};
+use crate::gone::{lost, shut};
+use crate::invite::Invite;
 use nsh_core::image::loader::{Get, Transport, set_transport};
 use nsh_core::image::{CacheHeaders, Fetched};
 use nsh_core::prelude::{FileDropEvent, FileFilter, blocking, file_dialog};
 use serde::de::DeserializeOwned;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-static PORT: AtomicU16 = AtomicU16::new(0);
+static AT: RwLock<SocketAddrV4> = RwLock::new(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
 static KEY: RwLock<String> = RwLock::new(String::new());
-/// key: tanpa ini mesinnya tidak mau menjawab.
-pub fn connect(port: u16, key: &str) {
+/// Diisi kalau jendela ini dibuka dari sebuah undangan. Prosesnya sendiri, tanpa mesin, folder data, atau kunci milik pengguna komputer ini.
+static CAME: OnceLock<Invite> = OnceLock::new();
+fn aim(at: SocketAddrV4, key: &str) {
     *KEY.write().unwrap_or_else(|e| e.into_inner()) = key.into();
-    PORT.store(port, Ordering::Relaxed);
+    *AT.write().unwrap_or_else(|e| e.into_inner()) = at;
     set_transport(Arc::new(Pictures));
 }
+/// key: tanpa ini mesinnya tidak mau menjawab.
+pub fn connect(port: u16, key: &str) {
+    aim(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port), key);
+}
+/// Jadikan jendela ini tamu. Belum ada yang dikirim sampai pengguna menyetujui alamatnya.
+pub fn visit(i: Invite) {
+    aim(i.at, &i.token);
+    _ = CAME.set(i);
+}
+/// Undangan yang membuka jendela ini.
+pub fn came() -> Option<&'static Invite> {
+    CAME.get()
+}
+fn at() -> SocketAddrV4 {
+    *AT.read().unwrap_or_else(|e| e.into_inner())
+}
+/// Nama yang disebut di kepala permintaannya. Mesin di komputer ini hanya mau dipanggil localhost.
+fn host(at: SocketAddrV4) -> String {
+    if at.ip().is_loopback() { format!("localhost:{}", at.port()) } else { at.to_string() }
+}
 pub fn base() -> String {
-    format!("http://localhost:{}", PORT.load(Ordering::Relaxed))
+    format!("http://{}", host(at()))
 }
 
 pub fn key() -> String {
     KEY.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Hanya halaman di browser yang bisa menjadi tamu.
-pub fn admit(_: &str) {}
+/// Pakai kunci tamu yang baru didapat, bersama kunci tautannya. Hanya diingat selama jendelanya terbuka.
+pub fn admit(pass: &str) {
+    if let Some(i) = came() {
+        // Kunci dari komputer lain masuk ke kepala permintaan berikutnya, jadi bentuknya harus benar.
+        let pass: String = pass.chars().filter(char::is_ascii_alphanumeric).take(200).collect();
+        *KEY.write().unwrap_or_else(|e| e.into_inner()) = format!("{}.{pass}", i.token);
+    }
+}
+/// Versi Tilik di komputer pemiliknya, kalau berbeda. Halaman di browser selalu datang dari komputer itu, sedangkan jendela ini tidak, jadi
+/// keduanya hanya pasti cocok kalau versinya sama.
+pub fn unlike(b: &Boot) -> Option<String> {
+    came().filter(|_| b.version != env!("CARGO_PKG_VERSION")).map(|_| b.version.chars().filter(|c| c.is_ascii_graphic()).take(20).collect())
+}
 
 /// Sambungan sebuah kueri yang boleh dihentikan. Mesin membatalkan kuerinya begitu sambungannya putus.
 #[derive(Clone, Default)]
-pub struct Wire(Arc<Mutex<Option<TcpStream>>>);
+pub struct Wire(Arc<(Mutex<Option<TcpStream>>, AtomicBool)>);
 impl Wire {
     pub fn cut(&self) {
-        if let Some(s) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        self.0.1.store(true, Ordering::Relaxed);
+        if let Some(s) = self.0.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
             _ = s.shutdown(std::net::Shutdown::Both);
         }
     }
@@ -42,20 +78,40 @@ impl Wire {
 
 /// Satu permintaan ke mesin. Dijalankan di utas lain supaya jendelanya tidak ikut menunggu.
 pub async fn reach<T: DeserializeOwned + Send + 'static>(method: &'static str, path: String, kind: &'static str, body: Vec<u8>, wire: Option<Wire>) -> Result<T, Fail> {
-    away(move || speak(method, &path, kind, body.len() as u64, &mut body.as_slice(), wire.as_ref())).await
+    let mine = wire.clone();
+    let got = away(move || speak(method, &path, kind, body.len() as u64, &mut body.as_slice(), wire.as_ref())).await;
+    // Yang dihentikan sendiri bukan tanda bahwa komputernya tidak bisa dihubungi.
+    if mine.is_none_or(|w| !w.0.1.load(Ordering::Relaxed)) {
+        heard(&got);
+    }
+    got
 }
 async fn away<T: DeserializeOwned + Send + 'static>(work: impl FnOnce() -> Result<(u16, Vec<u8>), Fail> + Send + 'static) -> Result<T, Fail> {
     blocking(move || work().and_then(|(code, body)| read(code, &body))).await.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))
 }
+const SILENT: &str = "Tilik's engine did not answer.";
+/// Mesin di komputer ini tertutup bersama jendelanya. Yang di komputer lain bisa hilang lalu kembali, atau mematikan tautannya.
+fn heard<T>(got: &Result<T, Fail>) {
+    if came().is_none() {
+        return;
+    }
+    match got {
+        Err(e) if e.code == 401 => shut(),
+        Err(e) if e.code == 0 && e.message == SILENT => lost(true),
+        _ => lost(false),
+    }
+}
 /// Isi sebuah berkas dari mesin, apa adanya.
 pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
     let got = blocking(move || speak("GET", &path, "application/json", 0, &mut std::io::empty(), None)).await;
-    match got.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))? {
-        (200, body) => Ok(body),
-        (code, body) => Err(read::<serde_json::Value>(code, &body).err().unwrap_or_else(|| Fail::new("The request failed.", code))),
-    }
+    let got = got.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e))).and_then(|(code, body)| match code {
+        200 => Ok(body),
+        code => Err(read::<serde_json::Value>(code, &body).err().unwrap_or_else(|| Fail::new("The request failed.", code))),
+    });
+    heard(&got);
+    got
 }
-/// Pemuat gambar milik jendela, karena nsh dirangkai tanpa pengunduh. Yang boleh dimuat hanya gambar dari mesin ini.
+/// Pemuat gambar milik jendela, karena nsh dirangkai tanpa pengunduh. Yang boleh dimuat hanya gambar dari mesin yang tersambung.
 struct Pictures;
 impl Transport for Pictures {
     fn get(&self, get: Get<'_>) -> Result<Fetched, String> {
@@ -66,15 +122,21 @@ impl Transport for Pictures {
     }
 }
 fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<(u16, Vec<u8>), Fail> {
-    let port = PORT.load(Ordering::Relaxed);
-    let stopped = |e: std::io::Error| Fail::new("Tilik's engine did not answer.", e);
-    let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(stopped)?;
+    talk((at(), came().is_some()), method, path, kind, size, body, wire)
+}
+/// far: mesinnya di komputer lain.
+fn talk((to, far): (SocketAddrV4, bool), method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, wire: Option<&Wire>) -> Result<(u16, Vec<u8>), Fail> {
+    let stopped = |e: std::io::Error| Fail::new(SILENT, e);
+    let mut s = if far { TcpStream::connect_timeout(&to.into(), Duration::from_secs(10)) } else { TcpStream::connect(to) }.map_err(stopped)?;
     // Batas waktu kueri diatur mesin. Yang ini hanya menjaga agar jendelanya tidak menunggu selamanya.
     s.set_read_timeout(Some(Duration::from_secs(3700))).map_err(stopped)?;
-    if let Some(w) = wire {
-        *w.0.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
+    if far {
+        s.set_write_timeout(Some(Duration::from_secs(60))).map_err(stopped)?;
     }
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: localhost:{port}\r\nX-Tilik: {}\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n", key());
+    if let Some(w) = wire {
+        *w.0.0.lock().unwrap_or_else(|e| e.into_inner()) = s.try_clone().ok();
+    }
+    let head = format!("{method} {path} HTTP/1.1\r\nHost: {}\r\nX-Tilik: {}\r\nContent-Type: {kind}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n", host(to), key());
     let sent = s.write_all(head.as_bytes()).and_then(|_| std::io::copy(body, &mut s));
     // Yang terkirim kurang dari yang dijanjikan, misalnya berkasnya diubah di tengah jalan. Tanpa ini mesin menunggu sisanya.
     let short = matches!(sent, Ok(n) if n < size);
@@ -82,7 +144,11 @@ fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, w
         _ = s.shutdown(std::net::Shutdown::Write);
     }
     let mut raw = Vec::new();
-    let got = s.read_to_end(&mut raw);
+    // Komputer lain bisa mengirim tanpa henti, dan memori jendela ini tidak boleh ikut habis.
+    let got = (&s).take(if far { LONGEST + 1 } else { u64::MAX }).read_to_end(&mut raw);
+    if far && raw.len() as u64 > LONGEST {
+        return Err(Fail { message: "The other computer sent more than Tilik can use here.".into(), detail: None, code: 0 });
+    }
     if short {
         return Err(Fail { message: "This file changed while it was being sent. Try again.".into(), detail: None, code: 0 });
     }
@@ -93,6 +159,9 @@ fn speak(method: &str, path: &str, kind: &str, size: u64, body: &mut dyn Read, w
     }
     answer(&raw).ok_or_else(|| Fail::new("Tilik's engine gave an answer that can't be read.", path))
 }
+
+/// Jawaban terpanjang dari komputer lain. Gambar yang bisa dipasang di slide paling besar 50 MB.
+const LONGEST: u64 = 64 << 20;
 
 /// Kode dan isi jawaban HTTP, termasuk yang dikirim sepotong-sepotong.
 fn answer(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
@@ -126,9 +195,9 @@ pub async fn choose(name: &'static str, types: &'static [&'static str]) -> Resul
 pub fn file_name(file: &Handed) -> String {
     file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
-/// Berkas yang dikirim apa adanya, seperti gambar, paling besar sebanyak ini.
+/// Berkas yang dikirim apa adanya, seperti gambar, paling besar sebanyak ini. Kiriman tamu disimpan di komputer orang lain, jadi lebih kecil.
 pub fn most() -> usize {
-    50 << 20
+    if came().is_some() { 20 << 20 } else { 50 << 20 }
 }
 pub fn too_big() -> String {
     format!("This file can't be opened, or it is larger than {} MB.", most() >> 20)
@@ -250,6 +319,31 @@ mod tests {
         let said = speak("POST", "/api/image", "application/octet-stream", 10, &mut &b"half"[..], None);
         assert!(said.unwrap_err().message.contains("changed while"));
         assert!(engine.join().unwrap() > 4);
+    }
+
+    #[test]
+    fn another_computer_cannot_fill_the_memory() {
+        // Mengirim sampai penerimanya menutup sambungannya.
+        let flood = || {
+            let door = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let std::net::SocketAddr::V4(to) = door.local_addr().unwrap() else { unreachable!() };
+            let sent = std::thread::spawn(move || {
+                let (mut s, part) = (door.accept().unwrap().0, vec![b'x'; 1 << 20]);
+                s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                (0..1000).take_while(|_| s.write_all(&part).is_ok()).count()
+            });
+            (to, sent)
+        };
+        let (to, sent) = flood();
+        let said = talk((to, true), "GET", "/api/boot", "application/json", 0, &mut std::io::empty(), None);
+        assert!(said.unwrap_err().message.contains("more than Tilik can use"));
+        assert!(sent.join().unwrap() < 100);
+    }
+
+    #[test]
+    fn the_engine_is_called_by_the_name_it_expects() {
+        assert_eq!(host(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7373)), "localhost:7373");
+        assert_eq!(host(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 5), 7400)), "192.168.1.5:7400");
     }
 
     #[test]
