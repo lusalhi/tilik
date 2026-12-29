@@ -150,6 +150,22 @@ fn titled(t: &Tile, card: &Card) -> String {
     t.opts["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&card.name).to_string()
 }
 
+// Filter dashboard hanya masuk ke salinan. Variabel SQL bisa dibawa tanpa mengubah pertanyaan tersimpan.
+fn peek_page(card: &Card, body: &Value) -> Page {
+    match card.id {
+        Some(id) if card.ask["native"].is_object() && body["vars"].as_object().is_some_and(|v| !v.is_empty()) => {
+            Page::draft(json!({ "id": id, "vars": body["vars"] }))
+        }
+        Some(id) => Page::card(id),
+        None => Page::query(merged(card, body), card.viz.clone()),
+    }
+}
+
+fn filtered_copy(card: &Card, body: &Value) -> Option<Page> {
+    let filtered = body["filters"].as_array().is_some_and(|f| !f.is_empty()) || !body["unit"].is_null();
+    (card.id.is_some() && card.ask["query"].is_object() && filtered).then(|| Page::query(merged(card, body), card.viz.clone()))
+}
+
 fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
     let (sh, k, t, state) = (b.sh, c.k, c.tile, c.state);
     let Some(card) = t.with_untracked(|t| t.card.clone()).map(Rc::new) else { return frame().into_element() };
@@ -157,20 +173,10 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
         let card = card.clone();
         computed(move || t.with(|t| titled(t, &card)))
     };
-    // Pertanyaannya dibuka dengan saringan yang sama hanya kalau memang tidak ada saringan yang dipakai.
     let body = move || untracked(|| t.with(|t| b.params.with(|p| b.picked.with(|m| asked(t, p, m).0))));
-    // Dibuka dengan saringan yang sama seperti yang sedang tampil.
     let open = {
         let card = card.clone();
-        move || {
-            let now = body();
-            let plain = now["filters"].as_array().is_none_or(Vec::is_empty) && now["vars"].as_object().is_none_or(|v| v.is_empty()) && now["unit"].is_null();
-            match card.id {
-                Some(id) if plain => sh.hop(Page::card(id)),
-                Some(id) if card.ask["native"].is_object() => sh.hop(Page::draft(json!({ "id": id, "vars": now["vars"] }))),
-                _ => sh.hop(Page::query(merged(&card, &now), card.viz.clone())),
-            }
-        }
+        move || sh.hop(peek_page(&card, &body()))
     };
     // Kartu yang diatur membuka dashboard lain langsung pindah ke sana, tanpa menu.
     let goal = computed(move || {
@@ -223,11 +229,14 @@ fn card(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement {
                 rows.push(item("board", format!("Open \u{201c}{name}\u{201d}"), move || go(&Dot::default(), None)));
             }
             rows.push(item("expand", if card.id.is_none() || b.id.is_none() { "Open as peek" } else { "Open peek" }, open.clone()));
+            let mut all = body();
+            if let Some(copy) = filtered_copy(&card, &all) {
+                rows.push(item("filter", "Open filtered copy", move || sh.hop(copy.clone())));
+            }
             if !card.trashed && state.with_untracked(|s| s.chart.is_some()) {
                 let c = own.clone();
                 rows.push(item("image", "Copy as image", move || shoot_one(b, &c, title.get_untracked(), size.get_untracked())));
             }
-            let mut all = body();
             all["name"] = title.get_untracked().into();
             rows.push(nest("download", "Download all rows", "", downloads(sh, all)));
             if card.ask["query"].is_object() {
@@ -580,6 +589,37 @@ fn figure(c: Rc<Chart>, (w, h): (f64, f64), tiny: bool, edit: bool, on: Hover, b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_filters_only_go_into_the_copy() {
+        let mut card = Card {
+            id: Some(7),
+            ask: json!({ "query": { "groups": [{ "bucket": "month" }] } }),
+            viz: json!({ "type": "bar" }),
+            ..Card::default()
+        };
+        let city = json!({ "col": { "field": 3 }, "op": "=", "args": ["Bali"] });
+        let body = json!({ "filters": [city] });
+        assert_eq!(peek_page(&card, &body), Page::card(7));
+        let copy = Page::query(json!({ "query": { "groups": [{ "bucket": "month" }], "filters": [city] } }), card.viz.clone());
+        assert_eq!(filtered_copy(&card, &body), Some(copy.clone()));
+        let unit = json!({ "unit": "week" });
+        assert_eq!(peek_page(&card, &unit), Page::card(7));
+        assert_eq!(filtered_copy(&card, &unit), Some(Page::query(json!({ "query": { "groups": [{ "bucket": "week" }] } }), card.viz.clone())));
+        assert!(filtered_copy(&card, &json!({ "filters": [] })).is_none());
+
+        card.id = None;
+        assert_eq!(peek_page(&card, &body), copy);
+        assert!(filtered_copy(&card, &body).is_none());
+    }
+
+    #[test]
+    fn sql_peeks_keep_their_id_and_dashboard_variables() {
+        let card = Card { id: Some(7), ask: json!({ "native": {} }), ..Card::default() };
+        let body = json!({ "vars": { "city": "Bali" } });
+        assert_eq!(peek_page(&card, &body), Page::draft(json!({ "id": 7, "vars": { "city": "Bali" } })));
+        assert!(filtered_copy(&card, &body).is_none());
+    }
 
     #[test]
     fn notes_understand_a_few_marks() {
