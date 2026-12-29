@@ -119,7 +119,7 @@ pub use frame::start;
 pub fn page() -> nsh_core::element::Root {
     let mut can = nsh_core::access::Capabilities::all();
     // Pesan ke halamannya harus disebut satu per satu.
-    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full", "pass"].map(String::from).into();
+    can.host = ["at", "turn", "busy", "stay", "again", "reload", "full", "pass", "keep"].map(String::from).into();
     HEADS.iter().fold(nsh_core::element::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f)).capabilities(can)
 }
 #[cfg(target_arch = "wasm32")]
@@ -133,6 +133,7 @@ pub fn open(port: u16, key: &str, dir: Option<std::path::PathBuf>) -> Result<(),
     let root = HEADS.iter().fold(platform::Root::of::<app::App>().font(SANS).font(MONO), |r, f| r.font(*f));
     frame::run(root, platform::AppOptions { title: "Tilik".into(), app_id: "app.tilik.native".into(), size: (1280, 840), data_dir: dir, ..Default::default() })
 }
+pub use export::SENT;
 /// Banyaknya warna untuk bagian-bagian sebuah grafik.
 pub use look::COLORS;
 pub use model::key_of;

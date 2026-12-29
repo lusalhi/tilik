@@ -84,6 +84,25 @@ const does = {
   },
 };
 
+const calls = {
+  /** Simpan jawaban mesinnya sebagai berkas di komputer ini. Kalau ditolak, sebabnya diteruskan ke isi halamannya. */
+  async keep({ path, key, body }) {
+    let code = null;
+    try {
+      const r = await fetch(path, { method: "POST", headers: { "X-Tilik": key, "Content-Type": "application/json" }, body });
+      if (!r.ok) return { code: r.status, said: await r.text() };
+      const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
+      a.href = url;
+      a.download = decodeURIComponent(r.headers.get("Content-Disposition")?.split("''")[1] ?? "Slides");
+      a.click();
+      // Browser yang lambat masih membacanya sesudah ditekan.
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      code = r.status;
+    } catch (e) { return { code, said: String(e) }; }
+    return { code };
+  },
+};
+
 addEventListener("popstate", () => {
   // Alamat yang diketik sendiri belum punya catatan, dan selalu berada di depan.
   const to = history.state?.pos ?? pos + 1;
@@ -131,7 +150,7 @@ addEventListener("storage", (e) => {
 if (!known) instead(guest ? "off" : "shut");
 else try {
   const { createPlayer } = await import("/nsh.js");
-  player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call() {}, post: (name, args) => does[name]?.(args) } });
+  player = await createPlayer(document.getElementById("app"), { wasm: "/tilik.wasm", dialogs: "viewport", idiom: "desktop", history: false, baseURL: "/", host: { call: (name, args) => calls[name](args), post: (name, args) => does[name]?.(args) } });
   give(key);
   spell(player.wasm.tilik_from, location.origin);
   player.wasm.tilik_start(/Mac|iPhone|iPad/.test(navigator.platform), guest);

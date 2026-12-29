@@ -10,7 +10,7 @@ use crate::live::Word;
 use crate::query::Ask;
 use crate::store::{Board, Card, Store};
 use crate::types::{Fail, OutCol, Res};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
@@ -20,7 +20,7 @@ use axum::{Json, Router};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::Path;
@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS share(
   at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(board_id, home));
 CREATE TABLE IF NOT EXISTS share_deck(
   deck_id INTEGER NOT NULL REFERENCES deck(id) ON DELETE CASCADE, home TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
-  at TEXT NOT NULL DEFAULT (datetime('now')), peeks INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(deck_id, home));
+  at TEXT NOT NULL DEFAULT (datetime('now')), peeks INTEGER NOT NULL DEFAULT 0,
+  exports INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(deck_id, home));
 ";
 /// Catatan komputer ini, di folder bawaan.
 const FILE: &str = "share.json";
@@ -93,6 +94,8 @@ pub struct Link {
     pub at: String,
     /// Orang yang masuk lewat tautan presentasi ini boleh memasang peek yang tersimpan.
     pub peeks: bool,
+    /// Mereka boleh mengekspornya jadi PowerPoint atau PDF. Bawaannya tidak.
+    pub exports: bool,
 }
 /// Folder di tempat sampah, beserta semua folder di dalamnya.
 const GONE: &str = "WITH RECURSIVE gone(id) AS (SELECT id FROM folder WHERE trashed_at IS NOT NULL UNION SELECT f.id FROM folder f JOIN gone g ON f.parent_id = g.id)";
@@ -106,9 +109,9 @@ impl Store {
             let mut st = c.prepare(&format!(
                 "{GONE} SELECT s.{item}_id, b.name, s.token, s.at, {} FROM {table} s JOIN {item} b ON b.id = s.{item}_id
                  WHERE s.home = ?1 AND b.trashed_at IS NULL AND (b.folder_id IS NULL OR b.folder_id NOT IN (SELECT id FROM gone)) ORDER BY b.name",
-                if kind == Kind::Deck { "s.peeks" } else { "0" },
+                if kind == Kind::Deck { "s.peeks, s.exports" } else { "0, 0" },
             ))?;
-            for l in st.query_map([home], |r| Ok(Link { kind, id: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)?, peeks: r.get(4)? }))? {
+            for l in st.query_map([home], |r| Ok(Link { kind, id: r.get(0)?, name: r.get(1)?, token: r.get(2)?, at: r.get(3)?, peeks: r.get(4)?, exports: r.get(5)? }))? {
                 all.push(l?);
             }
         }
@@ -125,6 +128,10 @@ impl Store {
     }
     fn link_peeks(&self, deck: i64, home: &str, on: bool) -> Res<()> {
         let n = self.conn().execute("UPDATE share_deck SET peeks = ?3 WHERE deck_id = ?1 AND home = ?2", params![deck, home, on])?;
+        if n == 0 { Err(Fail::not_found("The link")) } else { Ok(()) }
+    }
+    fn link_exports(&self, deck: i64, home: &str, on: bool) -> Res<()> {
+        let n = self.conn().execute("UPDATE share_deck SET exports = ?3 WHERE deck_id = ?1 AND home = ?2", params![deck, home, on])?;
         if n == 0 { Err(Fail::not_found("The link")) } else { Ok(()) }
     }
     /// Peek yang bisa dipasang tamu, tanpa keterangan tentang asal datanya. only: hanya yang satu ini.
@@ -154,10 +161,13 @@ pub struct Hub {
     pub guests: Guests,
     /// Gambar dari tamu dibuka satu per satu.
     pub drawing: tokio::sync::Mutex<()>,
+    /// Ekspor tamu yang sedang dibuat, dan siapa saja yang memintanya.
+    pub exports: Arc<Semaphore>,
+    pub making: Mutex<HashSet<u64>>,
 }
 impl Default for Hub {
     fn default() -> Hub {
-        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default(), guests: Guests::default(), drawing: Default::default() }
+        Hub { door: Default::default(), turns: Semaphore::new(TURNS), warm: Mutex::default(), guests: Guests::default(), drawing: Default::default(), exports: Arc::new(Semaphore::new(guests::EXPORTS)), making: Mutex::default() }
     }
 }
 impl Hub {
@@ -191,7 +201,7 @@ impl App {
     /// Yang sedang dibagikan, untuk pemiliknya.
     pub async fn shares(&self) -> Res<Value> {
         let base = self.share.door.lock().await.as_ref().map(|d| d.0).and_then(|p| Some(format!("http://{}:{p}", address()?)));
-        let links = self.links()?.into_iter().map(|l| json!({ "kind": l.kind, "id": l.id, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at, "peeks": l.peeks })).collect::<Vec<_>>();
+        let links = self.links()?.into_iter().map(|l| json!({ "kind": l.kind, "id": l.id, "name": l.name, "path": format!("/s/{}", l.token), "at": l.at, "peeks": l.peeks, "exports": l.exports })).collect::<Vec<_>>();
         Ok(json!({ "base": base, "links": links, "guests": self.guests() }))
     }
     pub async fn share_on(self: &Arc<App>, kind: Kind, id: i64) -> Res<()> {
@@ -216,6 +226,15 @@ impl App {
     }
     pub fn peeks_shared(&self, deck: i64) -> bool {
         self.links().is_ok_and(|all| all.iter().any(|l| l.kind == Kind::Deck && l.id == deck && l.peeks))
+    }
+    /// Boleh tidaknya tamu sebuah presentasi mengekspornya.
+    pub fn share_exports(&self, deck: i64, on: bool) -> Res<()> {
+        self.store.link_exports(deck, &Here::read(&self.place.home).id, on)?;
+        self.deck_ring(deck);
+        Ok(())
+    }
+    pub fn exports_shared(&self, deck: i64) -> bool {
+        self.links().is_ok_and(|all| all.iter().any(|l| l.kind == Kind::Deck && l.id == deck && l.exports))
     }
     /// Peek ini boleh dipasang tamu di presentasi yang tautannya membolehkan.
     pub fn peek_open(&self, card: i64) -> bool {
@@ -343,6 +362,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/pictures", post(picture_add).layer(DefaultBodyLimit::max(20 << 20)))
         .route("/api/pictures/{id}", get(picture))
         .route("/api/fonts/{id}", get(font))
+        // Batas kirimannya diperiksa sendiri, setelah gilirannya tiba.
+        .route("/api/deck/export", post(deck_export))
         .route_layer(from_fn(editing));
     Router::new()
         .route("/api/boot", get(boot))
@@ -509,7 +530,7 @@ impl Shown {
     }
 }
 /// Pesan dari database bisa menyebut tabel, SQL, atau alamat servernya, jadi tamu hanya mendapat pesan umum.
-fn vague(e: Fail) -> Fail {
+pub fn vague(e: Fail) -> Fail {
     match e.status {
         422 => Fail { detail: None, ..e },
         _ => Fail::new("Try again later, or tell the person who shared this link."),
@@ -708,6 +729,13 @@ async fn picture_add(State(a): Ax, Extension(v): Extension<Visitor>, Query(q): Q
 async fn font(State(a): Ax, Extension(v): Extension<Visitor>, UrlPath(id): UrlPath<i64>) -> Result<Response, Fail> {
     a.deck_uses(v.deck, "face", id)?;
     api::font_of(&a, id)
+}
+/// Presentasi jadi berkas untuk disimpan di komputer tamunya.
+async fn deck_export(State(a): Ax, Extension(v): Extension<Visitor>, body: Body) -> Result<Response, Fail> {
+    let (name, data) = a.guest_export(v, body).await?;
+    let kind = if name.ends_with(".pdf") { "application/pdf" } else { "application/vnd.openxmlformats-officedocument.presentationml.presentation" };
+    let name: String = name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    Ok(([(header::CONTENT_TYPE, kind.to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{name}"))], data).into_response())
 }
 
 #[cfg(test)]
@@ -1029,6 +1057,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.dir);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn people_export_slides_only_while_the_owner_allows_it() {
+        let (app, _, _) = shop("export").await;
+        let svg = |w: u32| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="20"><rect width="9" height="9" fill="#f00"/></svg>"##);
+        let pic = |name: &str, w: u32| app.store.save_picture(&crate::decks::picture(name, svg(w).as_bytes()).unwrap()).unwrap()["id"].as_i64().unwrap();
+        let face = |data: &[u8]| app.store.save_font(&crate::fonts::typeface("a.ttf", data).unwrap()).unwrap()["face"].as_i64().unwrap();
+        let (logo, payroll) = (pic("Logo", 30), pic("Payroll", 50));
+        let (sora, secret) = (face(include_bytes!("../assets/fonts/sora.ttf")), face(include_bytes!("../assets/fonts/newsreader.ttf")));
+        let body = json!({ "look": { "font": { "face": sora } }, "slides": [{ "id": "e1", "kind": "Empty", "back": "bg", "els": [{ "id": "e2", "t": "pic", "x": 1.0, "y": 1.0, "w": 90.0, "h": 90.0, "pic": logo }] }] });
+        let id = app.store.add_deck(&serde_json::from_value(json!({ "name": "Rapat", "body": body })).unwrap()).unwrap();
+        app.share_on(Kind::Deck, id).await.unwrap();
+        // Izin yang satu tidak ikut membuka yang lain.
+        assert!(app.peeks_shared(id) && !app.exports_shared(id));
+        let (port, token) = (app.share.door.lock().await.as_ref().unwrap().0, app.links().unwrap()[0].token.clone());
+        let key = async |name: &str| format!("{token}.{}", ask(port, "POST /api/join", &token, json!({ "name": name })).await.1["key"].as_str().unwrap());
+        let (rina, budi) = (key("Rina").await, key("Budi").await);
+        let who = app.guests()[0]["id"].as_u64().unwrap();
+        app.guest_let(who, true).unwrap();
+
+        // Kepala jawabannya dan isinya.
+        let get = async |key: &str, ask: &Value| {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+            let ask = ask.to_string();
+            s.write_all(format!("POST /api/deck/export HTTP/1.1\r\nHost: 192.168.1.5:{port}\r\nX-Tilik: {key}\r\nContent-Length: {}\r\n\r\n{ask}", ask.len()).as_bytes()).await.unwrap();
+            let mut got = Vec::new();
+            s.read_to_end(&mut got).await.unwrap();
+            let cut = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8(got[..cut].to_vec()).unwrap();
+            (head.split(' ').nth(1).unwrap().parse::<u16>().unwrap(), head.to_lowercase(), got[cut + 4..].to_vec())
+        };
+        let ppt = |pic: i64, face: i64| json!({ "name": "Rapat é", "form": "pptx", "look": { "head": crate::fonts::family(face), "body": "Arial" }, "kinds": [{ "name": "Empty" }], "slides": [{ "items": [{ "t": "pic", "id": pic, "w": 90, "h": 90 }] }] });
+        let pdf = |pic: i64, face: i64| json!({ "name": "Rapat", "form": "pdf", "sheets": [{ "ops": [{ "k": "image", "id": pic, "x": 0, "y": 0, "w": 90, "h": 90 }, { "k": "text", "s": "Halo", "z": 20, "font": crate::fonts::family(face), "c": "#000000" }] }] });
+        let code = async |key: &str, ask: Value| get(key, &ask).await.0;
+
+        assert_eq!((code(&rina, ppt(logo, sora)).await, ask(port, "GET /api/deck", &rina, Value::Null).await.1["exports"].clone()), (403, json!(false)));
+        app.share_exports(id, true).unwrap();
+        assert_eq!(ask(port, "GET /api/deck", &rina, Value::Null).await.1["exports"], json!(true));
+        let before = std::fs::read_dir(&app.dir).unwrap().count();
+        let (status, head, file) = get(&rina, &ppt(logo, sora)).await;
+        assert!(status == 200 && head.contains("attachment; filename*=utf-8''rapat_%c3%a9_") && head.contains(".pptx") && file.starts_with(b"PK"), "{head}");
+        let (status, head, file) = get(&rina, &pdf(logo, sora)).await;
+        assert!(status == 200 && head.contains("application/pdf") && head.contains("cache-control: no-store") && file.starts_with(b"%PDF-"), "{head}");
+        // Tidak ada yang tertinggal di komputer pemiliknya.
+        assert_eq!((std::fs::read_dir(&app.dir).unwrap().count(), app.saved.lock().unwrap().len()), (before, 0));
+
+        // Gambar dan huruf lain di komputer ini tidak ikut, dan yang ditolak tidak menyebut apa pun tentangnya.
+        for bad in [ppt(payroll, sora), ppt(logo, secret), ppt(999, sora), pdf(payroll, sora), pdf(logo, secret)] {
+            let (status, _, said) = get(&rina, &bad).await;
+            assert!(status == 409 && !String::from_utf8_lossy(&said).contains("Payroll"), "{bad}");
+        }
+        let (status, _, said) = get(&rina, &json!({ "slides": "x" })).await;
+        assert_eq!((status, serde_json::from_slice::<Value>(&said).unwrap()), (400, json!({ "error": "These slides can't be exported.", "detail": null })));
+        assert_eq!(code(&rina, json!({ "form": "pdf", "sheets": vec![json!({}); crate::slides::PARTS + 1] })).await, 400);
+
+        // Yang belum disetujui, yang dikeluarkan, dan yang hanya memegang tautannya.
+        for k in [&budi, &token, &format!("{token}.{}", "0".repeat(64)), &"x".to_string()] {
+            assert!([401, 403].contains(&code(k, ppt(logo, sora)).await));
+        }
+        assert_eq!(ask(port, "GET /api/deck/export", &rina, Value::Null).await.0, 405);
+
+        // Satu orang satu, dan yang dicabut selagi menunggu gilirannya tidak mendapat berkasnya.
+        let busy = app.share.exports.clone().acquire_many_owned(guests::EXPORTS as u32).await.unwrap();
+        let wish = ppt(logo, sora);
+        let (first, _) = tokio::join!(get(&rina, &wish), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(code(&rina, wish.clone()).await, 400);
+            app.share_exports(id, false).unwrap();
+            drop(busy);
+        });
+        assert_eq!((first.0, app.share.making.lock().unwrap().len()), (403, 0));
+        app.share_exports(id, true).unwrap();
+        assert_eq!(code(&rina, wish.clone()).await, 200);
+        app.guest_let(who, false).unwrap();
+        assert_eq!(code(&rina, wish.clone()).await, 403);
+        app.guest_let(who, true).unwrap();
+        // Tautan yang baru mulai dari mati lagi.
+        app.share_off(Kind::Deck, id).await.unwrap();
+        app.share_on(Kind::Deck, id).await.unwrap();
+        assert!(!app.exports_shared(id));
+        let _ = std::fs::remove_dir_all(&app.dir);
+    }
+
     #[test]
     fn links_from_before_peeks_were_shared_stay_closed() {
         let path = std::env::temp_dir().join(format!("tilik-peeks-{}.db", std::process::id()));
@@ -1036,7 +1146,7 @@ mod tests {
             let s = Store::open(&path).unwrap();
             let deck = || s.add_deck(&serde_json::from_value(json!({ "name": "Rapat", "body": { "slides": [] } })).unwrap()).unwrap();
             let all = (deck(), deck());
-            s.conn().execute_batch("ALTER TABLE share_deck DROP COLUMN peeks").unwrap();
+            s.conn().execute_batch("ALTER TABLE share_deck DROP COLUMN peeks; ALTER TABLE share_deck DROP COLUMN exports").unwrap();
             s.conn().execute("INSERT INTO share_deck(deck_id, home, token) VALUES(?1, 'here', 'one')", [all.0]).unwrap();
             all
         };
@@ -1046,6 +1156,7 @@ mod tests {
         s.link_add(Kind::Deck, old, "here", "three").unwrap();
         let of = |id: i64| s.links("here").unwrap().into_iter().find(|l| l.id == id).unwrap().peeks;
         assert_eq!((of(old), of(new)), (false, true));
+        assert!(s.links("here").unwrap().iter().all(|l| !l.exports));
         drop(s);
         for end in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{end}", path.display()));

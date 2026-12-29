@@ -41,8 +41,9 @@ struct Share {
     name: String,
     path: String,
     at: String,
-    /// Tamu presentasinya boleh memasang peek.
+    /// Tamu presentasinya boleh memasang peek, dan boleh mengekspornya.
     peeks: bool,
+    exports: bool,
 }
 impl Shares {
     fn of(&self, kind: &str, id: i64) -> Option<&Share> {
@@ -89,23 +90,24 @@ impl Shell {
             self.shared(got);
         }));
     }
-    fn lend_peeks(self, id: i64, on: bool) {
+    /// what: "peeks" atau "exports".
+    fn lend(self, id: i64, what: &'static str, on: bool) {
         work(async move {
-            let got = put(format!("/api/shares/deck/{id}"), json!({ "peeks": on })).await.and_then(|v| serde_json::from_value(v).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e)));
+            let got = put(format!("/api/shares/deck/{id}"), json!({ what: on })).await.and_then(|v| serde_json::from_value(v).map_err(|e| Fail::new("Tilik's engine gave an answer that can't be read.", e)));
             self.shared(got);
         });
     }
     /// Buat tautannya, atau lihat yang sudah ada.
     pub fn share(self, kind: &'static str, id: i64) {
         spawn(self.read_shares());
-        let (busy, peeks) = (signal(false), signal(true));
+        let (busy, peeks, exports) = (signal(false), signal(true), signal(false));
         let make = move || {
             if busy.get_untracked() {
                 return;
             }
             busy.set(true);
             work(async move {
-                self.shared(post::<Shares>("/api/shares", json!({ "kind": kind, "id": id, "peeks": peeks.get_untracked() })).await);
+                self.shared(post::<Shares>("/api/shares", json!({ "kind": kind, "id": id, "peeks": peeks.get_untracked(), "exports": exports.get_untracked() })).await);
                 busy.set(false);
             });
         };
@@ -115,8 +117,14 @@ impl Shell {
         self.dialog(if deck { "Edit together" } else { "Share link" }, 540.0, move || {
             let shut = move || self.dialog.set(None);
             let body = view().child(dynamic(move || Some(match mine.get() {
-                None => view().gap(p(12.0)).child(say(what, 450, 14.0, 21.0)).when(deck, |v| v.child(lend(move || peeks.get(), move |on| peeks.set(on)))).children(notes(deck)),
-                Some(l) => view().gap(p(12.0)).child(address(self, &l.path)).when(deck, |v| v.child(lend(move || mine.with(|l| l.as_ref().is_some_and(|l| l.peeks)), move |on| self.lend_peeks(id, on)))).children(notes(deck)).when(deck, |v| v.child(crate::join::people(self, id))),
+                None => view().gap(p(12.0)).child(say(what, 450, 14.0, 21.0)).when(deck, |v| v.children([
+                    lend(&PEEKS, move || peeks.get(), move |on| peeks.set(on)),
+                    lend(&EXPORTS, move || exports.get(), move |on| exports.set(on)),
+                ])).children(notes(deck)),
+                Some(l) => view().gap(p(12.0)).child(address(self, &l.path)).when(deck, |v| v.children([
+                    lend(&PEEKS, move || mine.with(|l| l.as_ref().is_some_and(|l| l.peeks)), move |on| self.lend(id, "peeks", on)),
+                    lend(&EXPORTS, move || mine.with(|l| l.as_ref().is_some_and(|l| l.exports)), move |on| self.lend(id, "exports", on)),
+                ])).children(notes(deck)).when(deck, |v| v.child(crate::join::people(self, id))),
             })));
             let left = view().child(dynamic(move || Some(match mine.get() {
                 None => button(Kind::Bare, "", "Cancel").on_press(shut),
@@ -135,13 +143,15 @@ impl Shell {
     }
 }
 
-/// Pilihan apakah tamu boleh memasang peek pemiliknya.
-fn lend(on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
+/// Yang bisa diizinkan ke tamu: namanya, lalu keterangannya saat menyala dan saat mati.
+const PEEKS: [&str; 3] = ["Let them add your peeks", "They see the names of all your saved peeks, can add any of them to these slides, and can change the filters you set up.", "They can only use the charts, numbers and filters that are already on these slides."];
+const EXPORTS: [&str; 3] = ["Let them export", "They can save these slides as PowerPoint or PDF. A PowerPoint file carries the numbers behind its charts, and is easy to pass on.", "Only you can save these slides as a file. A PowerPoint file carries the numbers behind its charts, and is easy to pass on."];
+fn lend([name, yes, no]: &'static [&'static str; 3], on: impl Fn() -> bool + Clone + 'static, set: impl Fn(bool) + 'static) -> View {
     let said = on.clone();
-    let why = move || SharedString::from(if said() { "They see the names of all your saved peeks, can add any of them to these slides, and can change the filters you set up." } else { "They can only use the charts, numbers and filters that are already on these slides." });
+    let why = move || SharedString::from(if said() { *yes } else { *no });
     row().gap(p(16.0)).px(p(14.0)).py(p(10.0)).rounded(p(8.0)).border(p(1.0)).border_color(LINE)
-        .child(view().flex_1().child(say("Let them add your peeks", 600, 14.0, 21.0)).child(say(why, 450, 13.0, 19.5).text_color(INK2)))
-        .child(toggle("Let them add your peeks", on, set))
+        .child(view().flex_1().child(say(*name, 600, 14.0, 21.0)).child(say(why, 450, 13.0, 19.5).text_color(INK2)))
+        .child(toggle(name, on, set))
 }
 /// Alamat yang dikirim ke orang lain.
 fn address(sh: Shell, path: &str) -> View {

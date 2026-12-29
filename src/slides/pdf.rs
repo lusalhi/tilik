@@ -10,17 +10,22 @@ use krilla::image::Image;
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
-use krilla::page::PageSettings;
+use krilla::page::{Page, PageSettings};
 use krilla::paint::{Fill, FillRule, LineCap, LineJoin, LinearGradient, Paint, SpreadMethod, Stop, Stroke, StrokeDash};
 use krilla::surface::Surface;
 use krilla::{Data, Document};
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 
 /// Kertas A4 untuk slide yang disertai catatannya.
 const PAPER: (f64, f64) = (595.0, 842.0);
 const EDGE: f64 = 48.0;
 /// Ukuran huruf dan tinggi baris catatannya.
 const NOTE: (f64, f64) = (11.0, 16.5);
+/// Paling banyak titik di gambar sebuah bayangan. Slide yang penuh satu bentuk memakai sekitar 170 ribu.
+const MOST_DOTS: f64 = 1e6;
+/// Bayangan yang sejauh ini tidak digambar. Lebar slidenya 960.
+const SEEN: f64 = 1e5;
 
 fn part(v: f64) -> NormalizedF32 {
     NormalizedF32::new(v.clamp(0.0, 1.0) as f32).unwrap_or(NormalizedF32::ONE)
@@ -65,17 +70,31 @@ fn shade(op: &Op) -> Option<(Image, (f64, f64, f64, f64))> {
     };
     // Sama dengan bayangan di layar: kabur 34, turun 14, kepekatan 28%.
     const FAR: f64 = 52.0;
-    let (a, b, c, e) = room(&steps(d))?;
+    // Ditulis lagi dari yang terbaca, supaya yang bukan garis tidak ikut masuk ke SVG-nya. Slidenya bisa datang dari komputer lain, dan
+    // sebuah SVG bisa menyebut berkas di komputer ini.
+    let all = steps(d);
+    let (a, b, c, e) = room(&all).filter(|r| [r.0, r.1, r.2, r.3].iter().all(|v| v.abs() < SEEN))?;
+    let d = svg(&all);
     let (x, y, w, h) = (a - FAR, b + 14.0 - FAR, c - a + FAR * 2.0, e - b + FAR * 2.0);
     let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{x} {y} {w} {h}"><filter id="b" filterUnits="userSpaceOnUse" x="{x}" y="{y}" width="{w}" height="{h}"><feGaussianBlur stdDeviation="17"/></filter>{defs}<g filter="url(#b)"><path d="{d}" transform="translate(0 14)" {paint}/></g></svg>"##);
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
     // Yang kabur tidak butuh titik yang rapat.
-    let k = 0.5;
+    let k = (MOST_DOTS / (w * h)).sqrt().min(0.5);
     let (pw, ph) = ((w * k).ceil().max(1.0) as u32, (h * k).ceil().max(1.0) as u32);
     let mut map = tiny_skia::Pixmap::new(pw, ph)?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(k as f32, k as f32), &mut map.as_mut());
     let dots = map.pixels().iter().flat_map(|p| [0, 0, 0, p.alpha()]).collect();
     Some((Image::from_rgba8(dots, pw, ph), (x, y, pw as f64 / k, ph as f64 / k)))
+}
+
+/// Garis yang sama, ditulis seperti di SVG.
+fn svg(all: &[Step]) -> String {
+    all.iter().map(|s| match *s {
+        Step::Move(x, y) => format!("M{x} {y}"),
+        Step::Line(x, y) => format!("L{x} {y}"),
+        Step::Curve(a, b, c, d, x, y) => format!("C{a} {b} {c} {d} {x} {y}"),
+        Step::Close => "Z".into(),
+    }).collect()
 }
 
 struct Pen<'a> {
@@ -226,13 +245,21 @@ impl Turned for Transform {
 fn paper(w: f64, h: f64) -> Res<PageSettings> {
     PageSettings::from_wh(w as f32, h as f32).ok_or_else(|| Fail::new("The page has no size."))
 }
+/// Tempat menggambar di satu halaman. krilla tidak mau dilepas di tengah gambar, jadi gambar yang gagal karena angkanya tidak masuk akal
+/// akan mematikan seluruh Tilik. Yang gagal tidak dilepas, dan hanya ekspornya yang batal.
+fn sheet<'a>(page: &'a mut Page) -> ManuallyDrop<Surface<'a>> {
+    ManuallyDrop::new(page.surface())
+}
+fn finish(g: ManuallyDrop<Surface>) {
+    ManuallyDrop::into_inner(g).finish();
+}
 /// Slide di atas, catatannya di bawah. Catatan yang panjang berlanjut ke halaman berikutnya.
 fn noted(doc: &mut Document, pen: &mut Pen, s: &Sheet) -> Res<usize> {
     let k = (PAPER.0 - EDGE * 2.0) / W;
     let (mut rest, mut pages) = (s.notes.as_slice(), 0);
     loop {
         let mut page = doc.start_page_with(paper(PAPER.0, PAPER.1)?);
-        let mut g = page.surface();
+        let mut g = sheet(&mut page);
         let mut y = EDGE;
         if pages == 0 {
             g.push_transform(&Transform::from_row(k as f32, 0.0, 0.0, k as f32, EDGE as f32, EDGE as f32));
@@ -251,7 +278,7 @@ fn noted(doc: &mut Document, pen: &mut Pen, s: &Sheet) -> Res<usize> {
             y += NOTE.1;
             pen.word(&mut g, &Word { s: l.clone(), x: EDGE, y: y - 4.5, b: 450, z: NOTE.0, c: Ink([0x17, 0x19, 0x1c, 255]), font: "Hanken Grotesk".into(), ..Word::default() });
         }
-        g.finish();
+        finish(g);
         page.finish();
         pages += 1;
         rest = next;
@@ -275,9 +302,9 @@ pub fn write(ask: &Ask, photos: &Photos, added: Added) -> Res<Vec<u8>> {
             continue;
         }
         let mut page = doc.start_page_with(paper(W, H)?);
-        let mut g = page.surface();
+        let mut g = sheet(&mut page);
         pen.draw(&mut g, &s.ops);
-        g.finish();
+        finish(g);
         page.finish();
         at += 1;
     }
@@ -309,6 +336,31 @@ mod tests {
         let d = made(0);
         assert!(d.starts_with(b"%PDF-"));
         assert_eq!(pages(&d), 2);
+    }
+
+    #[test]
+    fn a_shadow_draws_only_its_shape() {
+        let made = |d: &str| {
+            let ask: Ask = serde_json::from_value(json!({ "form": "pdf", "sheets": [{ "ops": [{ "k": "lift" }, { "k": "fill", "d": d, "c": "#ffffff" }] }] })).unwrap();
+            write(&ask, &Photos::default(), Added::default()).unwrap()
+        };
+        let png = std::env::temp_dir().join(format!("tilik-shade-{}.png", std::process::id()));
+        std::fs::write(&png, include_bytes!("../../assets/tilik.png")).unwrap();
+        // Bayangannya digambar lewat SVG, dan sebuah SVG bisa membaca berkas di komputer ini.
+        let square = "M200 200H400V400H200Z";
+        let tail = format!(r#""/><image x="150" y="150" width="300" height="300" href="{}"/><path d="M0 0"#, png.display());
+        assert!([made(square), made("")].contains(&made(&format!("{square}{tail}"))));
+        let _ = std::fs::remove_file(&png);
+        // Yang jauh lebih besar dari slidenya tidak memakan memori sebanyak itu.
+        assert!(made("M0 0H90000V90000H0Z").len() < 2_000_000 && made("M0 0H9V1e38H0Z").len() < 100_000);
+    }
+
+    #[test]
+    fn numbers_that_make_no_sense_fail_only_this_file() {
+        for notes in [false, true] {
+            let ask: Ask = serde_json::from_value(json!({ "form": "pdf", "notes": notes, "sheets": [{ "ops": [{ "k": "dim", "by": 0.5 }, { "k": "grow", "x": 1e308, "y": 0, "by": 1e308 }, { "k": "fill", "d": "M0 0H9V9Z", "c": "#112233" }] }] })).unwrap();
+            assert!(std::panic::catch_unwind(|| write(&ask, &Photos::default(), Added::default())).is_err());
+        }
     }
 
     #[test]
