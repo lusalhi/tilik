@@ -23,6 +23,8 @@ These are problems worth reporting:
 - A website, another computer, or another account on the same computer can read your data or control Tilik.
 - Someone with the link to a shared dashboard can see or do more than that dashboard shows and its filters allow, such as reading another table, seeing the SQL, or opening another dashboard. The same goes for someone who uses a link after it was turned off.
 - Someone with the link to shared slides can read or change them before you let them in or after you removed them, or can do more than edit those slides, such as seeing a query, or reading a peek that isn't on them while **Let them add your peeks** is off.
+- A website or a `tilik://` link makes Tilik connect to an address before you agree to it, start with other options, or reach the Tilik on your own computer.
+- The computer behind an **Edit together** link can read your dashboards, slides or files, or run code, when you open its slides in Tilik's window.
 - A file you open in Tilik, such as a CSV, Excel, PowerPoint, picture or font file, or an answer from a database, makes Tilik run code or touch files it shouldn't.
 - Someone you let in to shared slides can export them while **Let them export** is off, can get a picture, a font or a file from your computer that isn't part of those slides, or can use an export to stop Tilik or to make your computer run out of memory.
 - Tilik changes something in a database that you only connected to.

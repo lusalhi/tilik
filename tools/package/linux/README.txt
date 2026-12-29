@@ -3,7 +3,8 @@ TILIK FOR LINUX (64-bit, x86)
 Start
   Option 1: run ./tilik in a terminal. Tilik opens in its own window.
   Option 2: run ./install.sh once. After that Tilik is in your
-            applications menu and opens with one click.
+            applications menu and opens with one click. The button
+            "Open in desktop" on a page with shared slides works too.
 
 If Tilik opens in your browser instead of its own window
   The window needs GTK 4.14 or newer. Ubuntu 24.04, Mint 22, Debian 13 and

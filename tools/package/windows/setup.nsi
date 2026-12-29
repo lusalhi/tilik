@@ -23,6 +23,7 @@ ManifestDPIAware true
 !include x64.nsh
 
 !define DAFTAR "Software\Microsoft\Windows\CurrentVersion\Uninstall\Tilik"
+!define TAUTAN "Software\Classes\tilik"
 !define SITUS "https://github.com/lusalhi/tilik"
 
 Name "Tilik"
@@ -141,6 +142,11 @@ Section
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Tilik.lnk" "$INSTDIR\Tilik.exe"
 
+  ; Tautan tilik:// dari halaman Edit together. Yang sudah terpasang sebelumnya didaftarkan Tilik sendiri, lihat src/update.rs
+  WriteRegStr HKCU "${TAUTAN}" "" "URL:Tilik"
+  WriteRegStr HKCU "${TAUTAN}" "URL Protocol" ""
+  WriteRegStr HKCU "${TAUTAN}\shell\open\command" "" '"$INSTDIR\Tilik.exe" "%1"'
+
   ; DisplayVersion juga diganti Tilik sendiri setelah memperbarui dirinya.
   WriteRegStr HKCU "${DAFTAR}" "DisplayName" "Tilik"
   WriteRegStr HKCU "${DAFTAR}" "DisplayVersion" "${VERSI}"
@@ -192,6 +198,9 @@ Section Uninstall
   Delete "$SMPROGRAMS\Tilik.lnk"
   Delete "$DESKTOP\Tilik.lnk"
   DeleteRegKey HKCU "${DAFTAR}"
+  DeleteRegKey HKCU "${TAUTAN}"
+  ; Ukuran jendela untuk slide di komputer lain.
+  RMDir /r "$LOCALAPPDATA\Tilik\cache"
   ; Versi baru yang belum sempat dipasang.
   RMDir /r "$LOCALAPPDATA\Tilik\data\update"
   ${If} $Data == "ya"
