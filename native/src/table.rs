@@ -11,6 +11,7 @@ use crate::shot::Shot;
 use crate::sketch::{Side, Sketch};
 use crate::soft::*;
 use crate::ui::*;
+use heck::ToSnakeCase;
 use nsh_base::text_view::PartStyle;
 use nsh_base::{DataTableAlign, DataTableCell, DataTableColumn, DataTableColumnPress, DataTableElement, DataTableEvent, DataTableHeaderCell, DataTablePress, DataTableRows, DataTableStyles, data_table};
 use nsh_core::element::StyleRefinement;
@@ -230,20 +231,74 @@ impl Numbers {
     }
 }
 
+pub fn can_total(col: &Col) -> bool {
+    col.is_num() && col.bucket.is_none() && col.bin_width.is_none()
+}
+
+// SQL dan hasil lama bisa tidak punya informasi tentang hitungan asalnya.
+fn non_additive_name(name: &str) -> bool {
+    let normalized = name.to_snake_case();
+    let mut words = normalized.split('_').peekable();
+    while let Some(word) = words.next() {
+        if word == "no" && words.peek() != Some(&"of") {
+            return true;
+        }
+        if matches!(word,
+            "id" | "code" | "kode" | "kd" | "nomor" | "nip" | "npwp" | "year" | "tahun" | "month" | "bulan" |
+            "avg" | "average" | "mean" | "median" | "min" | "max" | "stddev" | "distinct" | "ratio" |
+            "rate" | "pct" | "percent" | "percentage" | "persen" | "score" | "rating" | "skor")
+        {
+            return true;
+        }
+    }
+    name.contains('%')
+}
+
+fn automatic_sum(c: &Chart, i: usize) -> bool {
+    let col = &c.res.cols[i];
+    let fmt = c.opts.fmt(col);
+    if is_key(col) || col.means("percent") || is_pct(col, fmt) {
+        return false;
+    }
+    if col.role("metric") {
+        return additive(&c.ask, &c.res.cols, i);
+    }
+    if col.role("dim") || extra(col) || col.means("score") || fmt.suffix.contains('%') {
+        return false;
+    }
+    col.auto_sum.unwrap_or_else(|| {
+        !["id", "code", "year"].iter().any(|s| col.means(s))
+            && !non_additive_name(&col.name) && !non_additive_name(&col.label)
+    })
+}
+
 fn totals(c: &Chart, vis: &[usize]) -> Vec<String> {
     if !c.on("totalRow", false) || c.res.rows.is_empty() {
         return Vec::new();
     }
-    let cols = &c.res.cols;
     vis.iter().enumerate().map(|(k, &i)| {
-        let col = &cols[i];
-        let fmt = c.opts.fmt(col);
-        let add = additive(&c.ask, cols, i) && !is_key(col) && col.bucket.is_none() && !col.means("percent") && !is_pct(col, fmt);
-        if !add {
+        let col = &c.res.cols[i];
+        if !can_total(col) {
             return if k == 0 && !col.is_num() { "Total".into() } else { String::new() };
         }
-        let sum = c.res.rows.iter().filter_map(|r| number(&r[i])).reduce(|a, b| a + b);
-        sum.map_or_else(String::new, |n| show(&Value::from(n), col, fmt))
+        let average = match c.viz["formats"][&col.name]["total"].as_str() {
+            Some("none") => return String::new(),
+            Some("average") => true,
+            Some("sum") => false,
+            _ if automatic_sum(c, i) => false,
+            _ => return String::new(),
+        };
+        let mut count = 0usize;
+        let mut sum = 0.0;
+        for value in c.res.rows.iter().filter_map(|row| number(&row[i])) {
+            count += 1;
+            sum += value;
+        }
+        if count == 0 {
+            return String::new();
+        }
+        let value = if average { sum / count as f64 } else { sum };
+        show(&Value::from(value), col, c.opts.fmt(col))
     }).collect()
 }
 
@@ -367,6 +422,20 @@ fn partial(c: &Chart) -> Option<String> {
         .then(|| format!("Based on the first {} rows", num(c.res.rows.len() as f64, 0, 0)))
 }
 
+fn table_notes(c: &Chart, vis: &[usize], foot: &[String], editor: bool, width: f64) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(text) = partial(c) {
+        let rows = num(c.res.rows.len() as f64, 0, 0);
+        notes.push(if wide(&text, 450, 12.5) + 24.0 <= width { text } else { format!("First {rows} rows") });
+    }
+    if editor && !foot.is_empty() && vis.iter().any(|&i| can_total(&c.res.cols[i]))
+        && foot.iter().all(|value| value.is_empty() || value == "Total")
+    {
+        notes.push("Set totals in Display → Value format".into());
+    }
+    notes
+}
+
 /// Tabel biasa. Klik judul kolom mengurutkan hasilnya di layar, kecuali kalau ada kaitnya.
 pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hooks: Option<Hooks>, seen: Seen) -> View {
     let (acts, sized) = hooks.map_or((None, None), |h| (h.acts.map(Rc::new), Some(h.wide)));
@@ -375,6 +444,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
     let lead = acts.as_ref().is_some_and(|h| h.open.is_some()) as usize;
     let (res, size) = (c.res.clone(), 12.5);
     let Plan { vis, titles, rules, size: wide_, right: align, numbers, mut foot } = Plan::new(c, w - lead as f64 * LEAD);
+    let notes = table_notes(c, &vis, &foot, free, w);
     let header = Band::new(c, "headerColor", INK);
     let width = numbers.width(res.rows.len());
     let offset = lead + usize::from(width > 0.0);
@@ -469,7 +539,6 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
         let dims = (0..cols.len()).filter(|&i| cols[i].role("dim")).map(|i| (i, row[i].clone())).collect();
         click(&Dot { dims, metric: cols[i].role("metric").then(|| (i, number(&row[i]))) }, Some(row), at.get());
     });
-    let note = partial(c);
     let mut widths = Vec::new();
     let low = (!foot.is_empty()).then(|| {
         foot.splice(..0, std::iter::repeat_n(String::new(), offset));
@@ -478,7 +547,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
         right.extend(align);
         footer(&foot, &widths, &right, Band::new(c, "totalColor", INK), w, seen, false)
     });
-    let body = h - if low.is_some() { TALL } else { 0.0 } - if note.is_some() { 26.0 } else { 0.0 };
+    let body = h - if low.is_some() { TALL } else { 0.0 } - 26.0 * notes.len() as f64;
     follow(view(), spot).w(p(w)).h(p(h)).child(
         bare().when_some(press, |v, press| v.on_row_press(press)).w(p(w)).h(p(body.max(HEAD))).row_height(p(ROW)).header_height(Some(p(HEAD))).font_size(p(size)).styles(styles(size, 33.0, header)).columns(cols).data(data)
             .resizable_columns(free)
@@ -516,7 +585,7 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
             })
             .on_scroll(move |e: &DataTableEvent| scrolled(sh, seen, e)),
     ).when_some(low, |v, b| v.child(b))
-        .when_some(note, |v, t| v.child(say(t, 450, 12.5, 19.5).px(p(12.0)).text_color(INK2)))
+        .children(notes.into_iter().map(|t| say(t, 450, 12.5, 19.5).px(p(12.0)).text_color(INK2)))
         .when(none, |v| v.child(row().absolute().left(p(0.0)).right(p(0.0)).top(p(HEAD + 34.0)).justify_center().child(say("No matching rows.", 450, 13.0, 19.5).text_color(INK2))))
 }
 
@@ -1079,6 +1148,73 @@ mod tests {
         let made = chart(r, &card, "row");
         let p = Plan::new(&made, 0.0);
         assert_eq!(p.face(&made, 0, 0, order[0]).text, "1");
+    }
+
+    #[test]
+    fn automatic_totals_and_overrides_follow_column_names() {
+        let r = res(json!({
+            "cols": [
+                {"name":"amount", "ty":"int", "role":"raw"},
+                {"name":"joined", "ty":"float", "role":"raw", "auto_sum":true},
+                {"name":"sql", "ty":"int"},
+                {"name":"ticket", "ty":"float", "role":"raw", "auto_sum":false},
+                {"name":"customer_id", "ty":"int"},
+                {"name":"Code", "ty":"int"},
+                {"name":"year", "ty":"int"},
+                {"name":"avg_cost", "ty":"float"},
+                {"name":"margin", "ty":"float", "semantic":"percent"},
+                {"name":"empty", "ty":"float"}
+            ],
+            "rows": [[4, 2, 1, 10, 1, 11, 2024, 2, 0.2, null],
+                     [9, 3, 0, 20, 2, 12, 2025, 4, 0.4, null],
+                     [null, null, null, null, null, null, null, null, null, null]]
+        }));
+        let mut card = Card { viz: json!({"type":"table", "totalRow":true}), ..Card::default() };
+        let made = chart(r.clone(), &card, "raw");
+        assert_eq!(Plan::new(&made, 0.0).foot, ["13", "5", "1", "", "", "", "", "", "", ""]);
+        card.viz["formats"] = json!({
+            "amount":{"total":"average"}, "joined":{"total":"none"}, "ticket":{"total":"sum"},
+            "sql":{"total":"average"}, "empty":{"total":"average"}
+        });
+        card.viz["order"] = json!(["ticket", "sql", "joined", "amount"]);
+        let made = Rc::new(chart(r, &card, "raw"));
+        assert_eq!(grid(&made, 0, 1).foot, ["30", "0.5", "", "6.5", "", "", "", "", "", ""]);
+    }
+
+    #[test]
+    fn automatic_totals_skip_identifiers_dates_and_ratings() {
+        for name in ["avgCost", "customerId", "customerID", "kd_cabang", "nomor", "nip", "NPWP", "bulan", "month", "no_faktur", "noFaktur", "rating"] {
+            assert!(non_additive_name(name), "{name}");
+        }
+        for name in ["No. of orders", "noOfOrders", "orderCount", "paidAmount", "invoiceTotal", "sales"] {
+            assert!(!non_additive_name(name), "{name}");
+        }
+        let r = res(json!({
+            "cols": [{"name":"points", "ty":"int", "semantic":"score", "role":"raw"},
+                     {"name":"avgCost", "ty":"float"}, {"name":"customerId", "ty":"int", "role":"raw"},
+                     {"name":"No. of orders", "ty":"int"}],
+            "rows": [[4, 8, 1, 3], [5, 10, 2, 4]]
+        }));
+        let card = Card { viz: json!({"type":"table", "totalRow":true}), ..Card::default() };
+        let made = chart(r, &card, "ratings");
+        assert_eq!(Plan::new(&made, 0.0).foot, ["", "", "", "7"]);
+    }
+
+    #[test]
+    fn total_advice_requires_a_visible_numeric_column_and_an_editor() {
+        let card = Card { viz: json!({"type":"table", "totalRow":true}), ..Card::default() };
+        let text = res(json!({"cols":[{"name":"city","ty":"text"}], "rows":[["Solo"]]}));
+        let made = chart(text, &card, "text");
+        let plan = Plan::new(&made, 0.0);
+        assert!(table_notes(&made, &plan.vis, &plan.foot, true, 300.0).is_empty());
+
+        let r = res(json!({"cols":[{"name":"city","ty":"text"}, {"name":"kd_cabang","ty":"int"}],
+                           "rows":[["Solo",1], ["Bali",2]], "truncated":true}));
+        let made = chart(r, &card, "codes");
+        let plan = Plan::new(&made, 0.0);
+        assert_eq!(table_notes(&made, &plan.vis, &plan.foot, false, 130.0), ["First 2 rows"]);
+        assert_eq!(table_notes(&made, &[0], &plan.foot[..1], true, 300.0), ["Based on the first 2 rows"]);
+        assert_eq!(table_notes(&made, &plan.vis, &plan.foot, true, 300.0).len(), 2);
     }
 
     #[test]

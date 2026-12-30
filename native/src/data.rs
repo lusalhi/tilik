@@ -185,6 +185,7 @@ pub struct Col {
     pub ty: String,
     pub semantic: Option<String>,
     pub role: Option<String>,
+    pub auto_sum: Option<bool>,
     pub bucket: Option<String>,
     pub bin_width: Option<f64>,
     pub of: Option<String>,

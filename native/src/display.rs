@@ -259,7 +259,7 @@ fn panel(d: Desk, res: &Rc<Res>, viz: &Value, open: Signal<Option<String>>, rule
         "map" => made.pick.ys.clone(),
         _ => r.ys.clone(),
     };
-    out.push(section("Value format", vec![formats(d, res.clone(), shown, open)]));
+    out.push(section("Value format", vec![formats(d, res.clone(), shown, open, kind == "table" && made.on("totalRow", false))]));
     out
 }
 
@@ -611,7 +611,7 @@ fn fold(name: impl IntoReactive<SharedString>, mark: Option<View>, on: bool, fli
     row().min_h(p(33.0)).px(p(10.0)).py(p(4.0)).gap(p(9.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Button).on_press(flip)
         .when_some(mark, |v, m| v.child(m)).child(say(name, 550, 13.5, 20.0).flex_1()).child(icon(if on { "chevUp" } else { "chevDown" }, 14.0).text_color(INK3))
 }
-fn formats(d: Desk, res: Rc<Res>, shown: Vec<usize>, open: Signal<Option<String>>) -> View {
+fn formats(d: Desk, res: Rc<Res>, shown: Vec<usize>, open: Signal<Option<String>>, totals: bool) -> View {
     view().mx(p(-9.0)).children(shown.into_iter().map(move |i| {
         let res = res.clone();
         let name = res.cols[i].name.clone();
@@ -622,11 +622,11 @@ fn formats(d: Desk, res: Rc<Res>, shown: Vec<usize>, open: Signal<Option<String>
             view().child(fold(c.label.clone(), None, on, move || {
                 glide();
                 open.set((!on).then(|| name.clone()));
-            })).when(on, |v| v.child(format_box(d, c).fade(180.0)))
+            })).when(on, |v| v.child(format_box(d, c, totals).fade(180.0)))
         }))
     }))
 }
-fn format_box(d: Desk, c: &Col) -> View {
+fn format_box(d: Desk, c: &Col, totals: bool) -> View {
     let name = c.name.clone();
     let now = d.viz.get_untracked()["formats"][&name].clone();
     let text = |k: &str| now[k].as_str().unwrap_or_default().to_string();
@@ -651,6 +651,15 @@ fn format_box(d: Desk, c: &Col) -> View {
                 many.set(v);
                 b("decimals", v.map_or(Value::Null, Value::from));
             })).flex_1()).child(live("Suffix", "e.g. kg", &text("suffix"), move |t| e("suffix", t.into())).flex_1()))
+        })
+        .when(totals && crate::table::can_total(c), |v| {
+            let mode = signal(text("total"));
+            let choices = [("", "Automatic"), ("sum", "Sum"), ("average", "Average"), ("none", "None")];
+            let all = choices.map(|(k, label)| (k.to_string(), label.to_string())).to_vec();
+            v.child(field("Total", select(d.sh, "Total", move || mode.get(), all, move |value| {
+                mode.set(value.clone());
+                up("total", value.into());
+            })))
         })
         .child(when(move || style.with(|s| s == "image"), || note("alert", "Images are loaded from their original address on the internet.", false)))
 }

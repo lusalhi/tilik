@@ -2558,6 +2558,7 @@ dependencies = [
  "chrono-tz",
  "dispatch2",
  "gtk4",
+ "heck",
  "libloading",
  "nsh-base",
  "nsh-core",

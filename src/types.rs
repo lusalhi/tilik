@@ -132,6 +132,9 @@ pub struct OutCol {
     pub ty: Ty,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic: Option<String>,
+    /// Boleh dijumlahkan setelah dipakai sebagai sumber peek lain. None untuk angka biasa.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sum: Option<bool>,
     /// "raw", "dim" (kelompok), "metric" (hitungan), atau pendamping sebuah hitungan:
     /// "before" (nilai masa sebelumnya) dan "change" (perubahannya, 0.1 berarti naik 10%)
     #[serde(default)]
@@ -150,12 +153,21 @@ pub struct OutCol {
 }
 
 impl OutCol {
+    pub fn source_sum(&self) -> Option<bool> {
+        if matches!(self.semantic.as_deref(), Some("pk" | "fk")) || matches!(self.role.as_str(), "dim" | "before" | "change") {
+            Some(false)
+        } else {
+            self.auto_sum
+        }
+    }
+
     pub fn plain(name: &str, ty: Ty) -> OutCol {
         OutCol {
             name: name.into(),
             label: name.into(),
             ty,
             semantic: None,
+            auto_sum: None,
             role: "raw".into(),
             field_id: None,
             bucket: None,
