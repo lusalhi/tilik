@@ -1,16 +1,19 @@
 //! Orang yang ikut menyunting presentasi lewat tautan. Pintunya ada di share.rs. Tautannya saja belum cukup: tiap orang menyebut namanya dan
 //! menunggu disetujui pemiliknya, lalu mendapat kunci sendiri. Yang bisa mereka ubah hanya tulisan, tata letak, catatan, dan slidenya. Peek
 //! yang belum ada di presentasi itu hanya bisa mereka pasang, dan filternya hanya bisa mereka ganti, kalau pemiliknya mengizinkan. Gambar yang bisa mereka tambahkan hanya
-//! dari komputer mereka sendiri. Database serta kuerinya tidak pernah dikirim ke mereka.
+//! dari komputer mereka sendiri, dan presentasinya hanya bisa mereka ekspor kalau pemiliknya mengizinkan. Database serta kuerinya tidak pernah dikirim ke mereka.
 use crate::app::App;
 use crate::decks::named;
 use crate::ops::{Doc, Op, id_of, list};
+use crate::slides;
 use crate::store::Card;
 use crate::types::{Fail, Res};
+use axum::body::Body;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// Yang masih menunggu dianggap batal kalau halamannya tidak bertanya lagi selama ini. Browser
 /// hanya membangunkan halaman yang tidak sedang dilihat sekali semenit.
@@ -20,6 +23,10 @@ const QUEUE: usize = 12;
 const MOST: usize = 60;
 /// Paling banyak gambar yang bisa dikirim satu orang.
 const PICTURES: usize = 50;
+/// Ekspor tamu yang dibuat bersamaan, berapa lama seseorang menunggu gilirannya, dan berapa lama kirimannya ditunggu.
+pub const EXPORTS: usize = 2;
+const QUEUED: Duration = Duration::from_secs(60);
+const SLOW: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -126,6 +133,7 @@ impl App {
         named(&v["body"], "card", &mut ids);
         v["cards"] = ids.into_iter().filter_map(|id| self.store.card(id).ok()).map(|c| card_view(&c)).collect();
         v["peeks"] = json!(self.peeks_shared(id));
+        v["exports"] = json!(self.exports_shared(id));
         v["filters"] = json!(self.deck_filters(id)?);
         Ok(v)
     }
@@ -203,6 +211,54 @@ impl App {
     pub fn guest_seen(&self, who: &Visitor) -> HashSet<u64> {
         book(self).all.iter().find(|v| v.id == who.id).map(|v| v.seen.clone()).unwrap_or_default()
     }
+    /// Presentasi jadi berkas untuk seorang tamu: namanya dan isinya. Tidak ada yang ditulis di komputer ini.
+    pub async fn guest_export(self: &Arc<App>, who: Visitor, body: Body) -> Res<(String, Vec<u8>)> {
+        let deck = who.deck;
+        let open = || if self.exports_shared(deck) { Ok(()) } else { Err(Fail { status: 403, ..Fail::new("The person who shared these slides turned off exporting.") }) };
+        open()?;
+        let mut turn = Turn::take(self, who.id)?;
+        let permit = tokio::time::timeout(QUEUED, self.share.exports.clone().acquire_owned()).await;
+        turn.permit = permit.map_err(|_| Fail::new("Other exports are still being made. Try again in a moment."))?.ok();
+        // Baru dibaca setelah gilirannya tiba, supaya kiriman yang menunggu tidak menumpuk di memori.
+        let body = tokio::time::timeout(SLOW, axum::body::to_bytes(body, tilik_native::SENT)).await;
+        let body = body.map_err(|_| Fail::new("These slides took too long to arrive. Try again."))?.map_err(|_| too_big())?;
+        let app = self.clone();
+        let made = tokio::task::spawn_blocking(move || {
+            // Gilirannya dipegang sampai berkasnya jadi, juga kalau tamunya sudah pergi.
+            let _turn = turn;
+            app.guest_file(&who, &body)
+        });
+        // Yang macet pun tidak menyebut apa-apa tentang komputer ini.
+        let file = made.await.unwrap_or_else(|_| Err(Fail::new("These slides can't be exported.")))?;
+        // Izinnya bisa saja dicabut selama berkasnya dibuat.
+        open()?;
+        Ok(file)
+    }
+    /// Slidenya disusun halaman tamu itu sendiri, jadi diperiksa dulu. Angka dan tulisannya hanya bisa berasal dari yang sudah dibacanya. Yang
+    /// diambil dari komputer ini hanya gambar dan huruf, dan keduanya harus memang dipakai di presentasi ini.
+    fn guest_file(&self, who: &Visitor, body: &[u8]) -> Res<(String, Vec<u8>)> {
+        // Dihitung sebelum dibaca, karena bagian yang kosong pun makan tempat setelah dibaca.
+        if body.iter().filter(|b| matches!(b, b'{' | b'[')).count() > slides::PARTS {
+            return Err(too_big());
+        }
+        let ask: slides::Ask = serde_json::from_slice(body).map_err(|_| Fail::new("These slides can't be exported."))?;
+        if ask.heft() > slides::HEFT {
+            return Err(too_big());
+        }
+        let mut v = json!(self.store.deck(who.deck).map_err(crate::share::vague)?);
+        self.veil(&mut v);
+        let uses = |key: &str| {
+            let mut ids = BTreeSet::new();
+            named(&v["body"], key, &mut ids);
+            ids
+        };
+        let (pics, faces) = (uses("pic"), uses("face"));
+        if !ask.pictures().all(|id| pics.contains(&id) || who.pics.contains(&id)) || !ask.faces().all(|id| faces.contains(&id)) {
+            return Err(Fail { status: 409, ..Fail::new("These slides were just changed. Reload the page and export them again.") });
+        }
+        let (end, data) = slides::file(&self.store, &ask).map_err(crate::share::vague)?;
+        Ok((self.file_name(&ask.name, end), data))
+    }
     /// Yang boleh ditambahkan tamu ini lewat suntingannya.
     pub fn deck_offer(&self, id: i64, who: &Visitor, ops: &[Op]) -> Res<Offer> {
         let mut out = Offer { pics: who.pics.clone(), ..Offer::default() };
@@ -213,6 +269,28 @@ impl App {
             out.filters = filter_ids(&self.store.deck(id)?.body);
         }
         Ok(out)
+    }
+}
+fn too_big() -> Fail {
+    Fail::new("These slides are too big to export here. Ask the person who shared them for the file.")
+}
+/// Giliran satu tamu untuk mengekspor. Satu orang satu, dan dilepas begitu dibuang.
+struct Turn {
+    app: Arc<App>,
+    who: u64,
+    permit: Option<OwnedSemaphorePermit>,
+}
+impl Turn {
+    fn take(app: &Arc<App>, who: u64) -> Res<Turn> {
+        if !app.share.making.lock().unwrap_or_else(|e| e.into_inner()).insert(who) {
+            return Err(Fail::new("Your last export is still being made. Try again in a moment."));
+        }
+        Ok(Turn { app: app.clone(), who, permit: None })
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.app.share.making.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.who);
     }
 }
 pub fn filter_ids(body: &Value) -> HashSet<String> {

@@ -814,7 +814,7 @@ async fn slides_save(State(a): Ax, Json(ask): Json<crate::slides::Ask>) -> Out {
     let dir = desk::downloads()?;
     let path = tokio::task::block_in_place(|| {
         let (end, data) = crate::slides::file(&a.store, &ask)?;
-        let file = format!("{}_{}.{end}", import::slug(&ask.name), a.now().format("%Y-%m-%d"));
+        let file = a.file_name(&ask.name, end);
         // Baru diberi namanya setelah utuh, supaya yang gagal di tengah jalan tidak meninggalkan berkas rusak.
         let part = dir.join(format!(".{file}.{}.part", std::process::id()));
         let done = std::fs::write(&part, &data).and_then(|_| {
@@ -1630,23 +1630,34 @@ struct ShareIn {
     id: i64,
     /// Untuk presentasi: tamunya boleh memasang peek. Bawaannya boleh.
     peeks: Option<bool>,
+    /// Untuk presentasi: tamunya boleh mengekspornya. Bawaannya tidak.
+    exports: Option<bool>,
 }
 async fn share_on(State(a): Ax, Json(x): Json<ShareIn>) -> Out {
     a.share_on(x.kind, x.id).await?;
     if let (Kind::Deck, Some(on)) = (x.kind, x.peeks) {
         a.share_peeks(x.id, on)?;
     }
+    if let (Kind::Deck, Some(on)) = (x.kind, x.exports) {
+        a.share_exports(x.id, on)?;
+    }
     shares(State(a)).await
 }
 #[derive(Deserialize)]
-struct PeeksIn {
-    peeks: bool,
+struct LendIn {
+    peeks: Option<bool>,
+    exports: Option<bool>,
 }
-async fn share_set(State(a): Ax, Path((kind, id)): Path<(Kind, i64)>, Json(x): Json<PeeksIn>) -> Out {
+async fn share_set(State(a): Ax, Path((kind, id)): Path<(Kind, i64)>, Json(x): Json<LendIn>) -> Out {
     if kind != Kind::Deck {
         return Err(Fail::not_found("The presentation"));
     }
-    a.share_peeks(id, x.peeks)?;
+    if let Some(on) = x.peeks {
+        a.share_peeks(id, on)?;
+    }
+    if let Some(on) = x.exports {
+        a.share_exports(id, on)?;
+    }
     shares(State(a)).await
 }
 async fn share_off(State(a): Ax, Path((kind, id)): Path<(Kind, i64)>) -> Out {

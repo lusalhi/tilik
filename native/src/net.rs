@@ -265,6 +265,23 @@ pub async fn upload(file: Handed) -> Result<Plan, Fail> {
         speak("POST", "/api/upload", &format!("multipart/form-data; boundary={MARK}"), all, &mut head.as_bytes().chain(open.take(size)).chain(tail.as_bytes()), None)
     }).await
 }
+/// Simpan jawaban mesin sebagai berkas di komputer ini, di tempat yang dipilih penggunanya. Salah: tidak jadi. Hanya untuk jendela tamu.
+pub async fn keep(path: &'static str, ask: &serde_json::Value) -> Result<bool, Fail> {
+    let end = if ask["form"] == "pdf" { "pdf" } else { "pptx" };
+    // Yang tidak boleh ada di nama berkas, di sistem mana pun.
+    let name: String = ask["name"].as_str().unwrap_or_default().chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).take(60).collect();
+    let body = ask.to_string();
+    let got = blocking(move || speak("POST", path, "application/json", body.len() as u64, &mut body.as_bytes(), None)).await;
+    let data = match got.unwrap_or_else(|e| Err(Fail::new("The request stopped halfway.", e)))? {
+        (200, data) => data,
+        (code, said) => return Err(read::<serde_json::Value>(code, &said).err().unwrap_or_else(|| Fail::new("The request failed.", code))),
+    };
+    let to = file_dialog().title("Save slides").file_name(format!("{}.{end}", name.trim())).filter(FileFilter::new(if end == "pdf" { "PDF" } else { "PowerPoint" }, [end])).save_file().await;
+    let bad = |e: String| Fail::new("The file could not be saved.", e);
+    let Some(to) = to.map_err(bad)? else { return Ok(false) };
+    blocking(move || std::fs::write(to, data)).await.map_err(|e| bad(e.to_string()))?.map_err(|e| bad(e.to_string()))?;
+    Ok(true)
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,15 +1,18 @@
 //! Sambungan ke mesin Tilik dari halaman di browser, lewat `fetch`.
 use crate::gone::{lost, shut};
 use crate::data::{Fail, Plan, head, read};
+use crate::export::SENT;
 use nsh_core::picker::{FilePickRequest, PickedFile, PickedStatus};
 use nsh_core::platform::{HttpBody, HttpCache, HttpRequest};
-use nsh_core::prelude::{FileDropEvent, FileFilter, fetch, pick_files};
+use nsh_core::prelude::{FileDropEvent, FileFilter, HostCallOptions, fetch, host_call_with, pick_files};
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
+use std::time::Duration;
 
 thread_local! {
     static HOME: RefCell<String> = const { RefCell::new(String::new()) };
@@ -105,6 +108,23 @@ pub async fn bytes(path: String) -> Result<Vec<u8>, Fail> {
         Ok(r) => Err(read::<serde_json::Value>(r.status(), &r.body).err().unwrap_or_else(|| Fail::new("The request failed.", r.status()))),
         Err(e) => Err(Fail::new("Tilik's engine did not answer.", e)),
     }
+}
+
+/// Simpan jawaban mesin sebagai berkas di komputer ini. Yang menyimpannya browser, lewat start.js, jadi letaknya diatur di sana.
+pub async fn keep(path: &'static str, ask: &Value) -> Result<bool, Fail> {
+    let body = ask.to_string();
+    if body.len() > SENT {
+        return Err(Fail { message: "These slides are too big to export here. Ask the person who shared them for the file.".into(), detail: None, code: 0 });
+    }
+    // Tanpa batas waktu di sini, karena giliran dan batasnya diatur mesin.
+    let got = host_call_with("keep", json!({ "path": path, "key": key(), "body": body }), HostCallOptions::default().timeout(Duration::ZERO)).await;
+    let got = got.map_err(|e| Fail::new("The file could not be downloaded.", e))?;
+    let Some(code) = got["code"].as_u64() else {
+        lost(true);
+        return Err(Fail::new("Tilik's engine did not answer.", got["said"].as_str().unwrap_or_default()));
+    };
+    heard(code as u16);
+    if code == 200 { Ok(true) } else { Err(read::<Value>(code as u16, got["said"].as_str().unwrap_or_default().as_bytes()).err().unwrap_or_else(|| Fail::new("The request failed.", code))) }
 }
 
 /// Batas kiriman di mesin. Browser tidak meneruskan penolakannya, jadi yang terlalu besar tidak usah dikirim.

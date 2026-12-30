@@ -179,6 +179,10 @@ impl App {
         pick.or_else(|| iana_time_zone::get_timezone().ok()).and_then(|t| t.parse().ok()).unwrap_or(Tz::UTC)
     }
 
+    /// Nama berkas untuk sebuah presentasi yang diekspor hari ini.
+    pub fn file_name(&self, name: &str, end: &str) -> String {
+        format!("{}_{}.{end}", crate::import::slug(name), self.now().format("%Y-%m-%d"))
+    }
     pub fn now(&self) -> NaiveDateTime {
         Utc::now().with_timezone(&self.tz()).naive_local()
     }

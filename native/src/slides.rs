@@ -91,6 +91,8 @@ pub struct Show {
     pub people: Signal<Rc<Vec<Person>>>,
     /// Untuk tamu: boleh memasang peek pemiliknya.
     pub peeks: Signal<bool>,
+    /// Untuk tamu: boleh mengekspor presentasi ini.
+    pub exports: Signal<bool>,
     /// Untuk tamu: filter yang boleh digantinya, dan kartu-kartu yang mengikutinya. Aturan aslinya menyebut kolom, jadi tidak dikirim.
     pub filters: Signal<Rc<Vec<Value>>>,
     /// Slide yang terbuka, dan elemen yang dipilih.
@@ -206,7 +208,7 @@ impl Show {
         }
         let kept = sh.stay().borrow().tab.clone();
         let first = file.deck.slides.iter().find(|s| Some(&s.id) == kept.as_ref()).or(file.deck.slides.first()).map(|s| s.id.clone()).unwrap_or_default();
-        let (file, hues, peeks, filters) = (Rc::new(file), Rc::new(line.hues.clone()), signal(line.peeks), signal(Rc::new(line.filters.clone())));
+        let (file, hues, peeks, exports, filters) = (Rc::new(file), Rc::new(line.hues.clone()), signal(line.peeks), signal(line.exports), signal(Rc::new(line.filters.clone())));
         let (saved, now) = (signal_with(file.clone(), SignalEquals::Never), signal_with(file.clone(), SignalEquals::Never));
         let (at, own, old) = (signal(first), signal_with(Rc::new(own), SignalEquals::Never), signal_with(None::<Rc<Old>>, SignalEquals::Never));
         let mut all: HashMap<i64, Option<Rc<Card>>> = file.deck.cards().into_iter().map(|c| (c, None)).collect();
@@ -215,7 +217,7 @@ impl Show {
             sh, id, tpl, saved, now, at, own, old,
             past: signal_with(Vec::new(), SignalEquals::Never),
             next: signal_with(Vec::new(), SignalEquals::Never),
-            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()), peeks, filters,
+            line: signal_with(Rc::new(RefCell::new(line)), SignalEquals::Never), saving: signal(Save::Done), people: signal(Rc::default()), peeks, exports, filters,
             sel: signal(Rc::default()),
             typing: signal(None), typed: signal(Rc::default()), mood: signal(Mood::default()), caret: signal(None),
             guides: signal(Rc::default()), area: signal((0.0, 0.0)), zoom: signal(0.0),
@@ -784,6 +786,10 @@ impl Show {
     /// Peek bisa dipasang dari halaman ini.
     pub fn feeds(&self) -> bool {
         !guest() || self.peeks.get()
+    }
+    /// Presentasinya bisa diekspor dari halaman ini.
+    pub fn leaves(&self) -> bool {
+        !guest() || self.exports.get()
     }
     /// Tempat kosong ini bisa diisi dari sini. Gambar selalu bisa.
     pub fn fills(&self, e: &El) -> bool {

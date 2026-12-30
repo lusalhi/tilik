@@ -252,17 +252,18 @@ fn head(s: Show) -> View {
         .child(act("Shape", "group", move |me| picks::shapes(s, &me)))
         .child(act("Picture", "image", move |me| picks::pictures(s, &me)))
         .when(!s.tpl && own, |v| v.child(rule()).child(act("Template", "palette", move |me| picks::templates(s, &me))));
+    let export = move || button(Kind::Main, "download", "Export").on_press(move || crate::export::dialog(s));
     let end = side().justify_end().child(crowd(s)).child(undo).child(dynamic(move || match (s.tpl, s.old.with(Option::is_some)) {
         (true, _) => vec![
             button(Kind::Soft, "play", "Try it").mx(p(4.0)).on_press(move || crate::maker::try_it(s)),
             wait(button(Kind::Main, "save", "Save template"), move || !s.busy.get()).on_press(move || crate::maker::save(s)),
         ],
         (_, true) => vec![wait(button(Kind::Main, "save", "Restore"), move || !s.busy.get()).on_press(move || s.save())],
-        _ if !own => vec![kept(s)],
+        _ if !own => [Some(kept(s)), s.leaves().then(export)].into_iter().flatten().collect(),
         _ => vec![
             tool("More", 34.0, icon("more", 16.0)).on_press(move |e: &PressEvent| sh.menu_under(e, 34.0, 34.0, true, more(s))),
             if s.id.is_none() { wait(button(Kind::Soft, "save", "Save"), move || !s.busy.get()).mx(p(4.0)).on_press(move || s.save()) } else { kept(s) },
-            button(Kind::Main, "download", "Export").on_press(move || crate::export::dialog(s)),
+            export(),
         ],
     }));
     row().h(p(54.0)).flex_none().pl(p(18.0)).pr(p(16.0)).gap(p(4.0)).border_b(p(1.0)).border_b_color(LINE).child(title).child(tools).child(end)

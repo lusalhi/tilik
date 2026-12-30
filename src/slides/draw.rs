@@ -11,6 +11,9 @@ pub enum Step {
 /// Lengkung lingkaran ikut diterjemahkan jadi kurva biasa.
 pub fn steps(d: &str) -> Vec<Step> {
     let mut out = Vec::new();
+    if endless(d) {
+        return out;
+    }
     let mut at = (0.0, 0.0);
     for s in SimplifyingPathParser::from(d).map_while(Result::ok) {
         out.push(match s {
@@ -35,6 +38,20 @@ pub fn steps(d: &str) -> Vec<Step> {
         });
     }
     out
+}
+
+/// Lengkung yang angkanya raksasa. Makin besar jarinya makin banyak kurvanya, sampai memorinya habis untuk satu lengkung saja.
+fn endless(d: &str) -> bool {
+    let mut digits = 0;
+    d.contains(['a', 'A']) && d.bytes().any(|c| {
+        digits = match c {
+            b'0'..=b'9' if digits >= 0 => digits + 1,
+            // Yang di belakang koma tidak menambah besarnya.
+            b'0'..=b'9' | b'.' => -1,
+            _ => 0,
+        };
+        digits > 9 || matches!(c, b'e' | b'E')
+    })
 }
 
 /// Geseran, putaran, dan perbesaran yang sudah digabung.
@@ -119,5 +136,7 @@ mod tests {
         let (a, b, c, d) = room(&all).unwrap();
         assert!((a, b, c, d) == (0.0, 0.0, 20.0, 10.0), "{a} {b} {c} {d}");
         assert_eq!(steps("M0 0Lx"), [Step::Move(0.0, 0.0)]);
+        assert!(steps("M0 0a1e200 1e200 0 0 1 9 9").is_empty() && steps("M0 0a1 12345678901 0 0 1 9 9").is_empty());
+        assert!(steps("M0.12345678901234 0a999999999.12345678901 1.00000000001 0 0 1 9 9").len() < 60);
     }
 }

@@ -317,6 +317,7 @@ impl App {
             all.sort_by_key(|(_, p)| p.hue);
             if who.is_some() {
                 out["peeks"] = json!(self.peeks_shared(id));
+                out["exports"] = json!(self.exports_shared(id));
             }
             out["people"] = all.into_iter().map(|(page, p)| json!({ "page": page, "name": p.who.as_ref().map(|w| &w.1), "hue": p.hue, "here": p.here })).collect();
         }

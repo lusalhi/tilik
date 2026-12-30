@@ -3,9 +3,12 @@
 mod draw;
 mod faces;
 mod graph;
+mod heft;
 mod pdf;
 mod pptx;
 pub mod theirs;
+
+pub use heft::{HEFT, PARTS};
 
 use crate::fonts::{Typeface, id_of};
 use crate::types::Res;
@@ -373,16 +376,37 @@ impl Added {
     }
 }
 
+impl Ask {
+    fn ops(&self) -> impl Iterator<Item = &Op> {
+        self.sheets.iter().flat_map(|p| &p.ops)
+    }
+    fn items(&self) -> impl Iterator<Item = &Item> {
+        self.kinds.iter().chain(&self.slides).chain([&self.master]).flat_map(|p| &p.items)
+    }
+    /// Gambar yang dibaca untuk berkasnya.
+    pub fn pictures(&self) -> Box<dyn Iterator<Item = i64> + '_> {
+        if self.form == "pdf" {
+            return Box::new(self.ops().filter_map(|o| if let Op::Image { id, .. } = o { Some(*id) } else { None }));
+        }
+        Box::new(self.items().filter_map(|i| if let Item::Pic { id, .. } = i { Some(*id) } else { None }))
+    }
+    /// Nama huruf yang dibaca untuk berkasnya.
+    fn families(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        if self.form == "pdf" {
+            return Box::new(self.ops().filter_map(|o| if let Op::Text(t) = o { Some(t.font.as_str()) } else { None }));
+        }
+        Box::new([self.look.head.as_str()].into_iter())
+    }
+    /// Huruf dari berkas pengguna yang dibaca untuk berkasnya.
+    pub fn faces(&self) -> impl Iterator<Item = i64> {
+        self.families().filter_map(id_of)
+    }
+}
+
 /// Buat berkasnya. Hasilnya nama akhiran dan isinya.
 pub fn file(s: &Store, ask: &Ask) -> Res<(&'static str, Vec<u8>)> {
-    if ask.form == "pdf" {
-        let ids = ask.sheets.iter().flat_map(|p| &p.ops).filter_map(|o| if let Op::Image { id, .. } = o { Some(*id) } else { None });
-        let names = ask.sheets.iter().flat_map(|p| &p.ops).filter_map(|o| if let Op::Text(t) = o { Some(t.font.as_str()) } else { None });
-        return Ok(("pdf", pdf::write(ask, &Photos::read(s, ids), Added::read(s, names))?));
-    }
-    let pages = ask.kinds.iter().chain(&ask.slides).chain([&ask.master]);
-    let ids = pages.flat_map(|p| &p.items).filter_map(|i| if let Item::Pic { id, .. } = i { Some(*id) } else { None });
-    Ok(("pptx", pptx::write(ask, &Photos::read(s, ids), &Added::read(s, [ask.look.head.as_str()].into_iter()))?))
+    let (photos, added) = (Photos::read(s, ask.pictures()), Added::read(s, ask.families()));
+    Ok(if ask.form == "pdf" { ("pdf", pdf::write(ask, &photos, added)?) } else { ("pptx", pptx::write(ask, &photos, &added)?) })
 }
 
 #[cfg(test)]

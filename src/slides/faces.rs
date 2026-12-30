@@ -28,6 +28,9 @@ pub const CARRIED: [(&str, bool, &[u8]); 8] = [
     ("Newsreader SemiBold", false, font!("newsreader")),
 ];
 
+/// Paling banyak aksara yang dicari di komputer ini tanpa hasil. Tiap pencariannya membuka semua huruf yang terpasang.
+const LOST: usize = 500;
+
 type Bytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 /// Satu huruf dengan ketebalan tertentu.
 #[derive(Clone)]
@@ -64,6 +67,7 @@ pub struct Faces {
     spare: HashMap<(ID, bool), Option<Face>>,
     /// Huruf yang dipilih untuk sebuah aksara, tebal atau tidak.
     found: HashMap<(char, bool), Option<ID>>,
+    lost: usize,
 }
 impl Faces {
     pub fn with(added: Added) -> Faces {
@@ -90,13 +94,18 @@ impl Faces {
             db
         });
         let id = *self.found.entry((c, bold)).or_insert_with(|| {
+            if self.lost >= LOST {
+                return None;
+            }
             let has = |id: ID| db.with_face_data(id, |data, i| ttf_parser::Face::parse(data, i).is_ok_and(|f| f.glyph_index(c).is_some())).unwrap_or(false);
             let want = if bold { 700 } else { 400 };
             let mut all: Vec<_> = db.faces().filter(|f| f.style == Style::Normal).map(|f| (f.monospaced, f.weight.0.abs_diff(want), f.id)).collect();
             // Yang sudah terpakai dicoba dulu, supaya satu kalimat tidak bercampur huruf.
             let used = |id: ID| !self.spare.contains_key(&(id, bold));
             all.sort_by_key(|(mono, far, id)| (used(*id), *mono, *far));
-            all.into_iter().map(|a| a.2).find(|id| has(*id))
+            let id = all.into_iter().map(|a| a.2).find(|id| has(*id));
+            self.lost += id.is_none() as usize;
+            id
         });
         let id = id?;
         let db = self.system.as_ref()?;

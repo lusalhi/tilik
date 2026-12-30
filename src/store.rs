@@ -250,6 +250,9 @@ impl Store {
             // Tautan yang sudah dikirim tidak membuka lebih banyak dari yang dijanjikan saat dibuat.
             conn.execute("ALTER TABLE share_deck ADD COLUMN peeks INTEGER NOT NULL DEFAULT 0", [])?;
         }
+        if conn.prepare("SELECT exports FROM share_deck").is_err() {
+            conn.execute("ALTER TABLE share_deck ADD COLUMN exports INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         conn.pragma_update(None, "user_version", VERSION)?;
         conn.execute("UPDATE source SET status = 'new' WHERE status = 'syncing'", [])?;
         // Nomor pertanyaan tertinggi yang pernah dipakai. Lihat `save_card`.

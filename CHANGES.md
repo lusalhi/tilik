@@ -12,6 +12,7 @@ Tilik also shows them after an update: each **name** on a line of its own with t
 - Edit together in Tilik's own window: the page behind an **Edit together** link now has an **Open in desktop** button for people who have Tilik installed. Tilik shows them the address and asks before it connects, and the owner still lets them in. Both computers need the same version of Tilik. The browser keeps working as before.
 - Templates from PowerPoint files with a smaller page, such as those from Google Slides, now have text in the right size. Dashed lines, arrowheads and many more shapes in a template show too.
 - Pictures, logos and backgrounds now show on slides in Tilik's window on Windows and Linux. They stayed blank there and only showed in the browser.
+- People who edit slides with you can export them too, if you turn on **Let them export** under **Edit together**. The PowerPoint or PDF file is saved on their own computer. It is off at first, because a PowerPoint file carries the numbers behind its charts and is easy to pass on.
 
 ## 0.10.0
 

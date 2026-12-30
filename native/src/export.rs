@@ -2,6 +2,7 @@
 use crate::data::post;
 use crate::deck::{Deck, Dress, H, Slide, W};
 use crate::format::{ago_ms, count, moment, past};
+use crate::frame::guest;
 use crate::look::*;
 use crate::pack::{Pack, name_of, shaped};
 use crate::pane::{about, flag};
@@ -18,6 +19,8 @@ use std::rc::Rc;
 /// Lebar contoh slidenya, dan banyaknya yang ditampilkan.
 const SMALL: f64 = 228.0;
 const MOST: usize = 6;
+/// Kiriman terbesar dari halaman tamu, dalam bita. Mesinnya menolak yang lebih besar.
+pub const SENT: usize = 24 << 20;
 
 #[derive(Clone, Copy)]
 struct Pick {
@@ -38,7 +41,14 @@ pub fn dialog(s: Show) {
     }
     let noted = s.now.with_untracked(|f| f.deck.slides.iter().any(|x| !x.notes.trim().is_empty()));
     let k = Pick { ppt: signal(true), only: signal(false), arial: signal(false), notes: signal(noted), date: signal(false), old: signal(false) };
-    s.sh.dialog("Export slides", 900.0, move || (body(s, k, noted), foot(s, k)));
+    s.sh.dialog("Export slides", 900.0, move || {
+        // Pemiliknya bisa mencabut izinnya selagi dialog ini terbuka. Yang sedang dibuat ditunggu dulu, karena mesinnya sendiri yang menolaknya.
+        effect(move || if !s.leaves() && !s.busy.get() {
+            s.sh.dialog.set(None);
+            s.sh.toast("The person who shared these slides turned off exporting.", true, None);
+        });
+        (body(s, k, noted), foot(s, k))
+    });
 }
 
 /// Slide yang ikut diekspor.
@@ -169,11 +179,13 @@ fn foot(s: Show, k: Pick) -> Vec<View> {
         let ask = untracked(|| packed(look, k));
         s.busy.set(true);
         work(async move {
-            match post::<Value>("/api/slides/save", ask).await {
-                Ok(v) => {
-                    sh.dialog.set(None);
-                    done(sh, "", &v);
-                }
+            // Mesinnya bisa di komputer lain, dan di sana tidak ada yang disimpan untuk tamu.
+            let got = if guest() { crate::net::keep("/api/deck/export", &ask).await.inspect(|kept| if *kept {
+                sh.toast("Slides exported.", false, None);
+            }) } else { post::<Value>("/api/slides/save", ask).await.map(|v| done(sh, "", &v)).map(|_| true) };
+            match got {
+                Ok(true) => sh.dialog.set(None),
+                Ok(false) => {}
                 Err(e) => sh.failed(&e),
             }
             _ = s.busy.try_set(false);

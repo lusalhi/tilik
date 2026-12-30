@@ -26,6 +26,7 @@ These are problems worth reporting:
 - A website or a `tilik://` link makes Tilik connect to an address before you agree to it, start with other options, or reach the Tilik on your own computer.
 - The computer behind an **Edit together** link can read your dashboards, slides or files, or run code, when you open its slides in Tilik's window.
 - A file you open in Tilik, such as a CSV, Excel, PowerPoint, picture or font file, or an answer from a database, makes Tilik run code or touch files it shouldn't.
+- Someone you let in to shared slides can export them while **Let them export** is off, can get a picture, a font or a file from your computer that isn't part of those slides, or can use an export to stop Tilik or to make your computer run out of memory.
 - Tilik changes something in a database that you only connected to.
 - Tilik installs an update that didn't come from the place you chose in **Settings > Updates**.
 
