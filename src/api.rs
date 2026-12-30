@@ -990,7 +990,6 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
     let bad = |e: axum::extract::multipart::MultipartError| Fail::with("The file could not be received.", e);
     while let Some(mut f) = form.next_field().await.map_err(bad)? {
         let Some(name) = f.file_name().map(String::from) else { continue };
-        let excel = import::is_excel(&name);
         let mut bytes = vec![];
         while let Some(b) = f.chunk().await.map_err(bad)? {
             bytes.extend_from_slice(&b);
@@ -1003,7 +1002,7 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
                 while let Ok(Some(_)) = f.chunk().await {}
                 return Err(Fail::new(import::TOO_BIG));
             }
-            if excel && bytes.len() >= 4 << 20 {
+            if bytes.len() >= 4 << 20 && import::is_workbook(&name, &bytes) {
                 return upload_long(&a, name, bytes, f).await;
             }
         }
@@ -1015,7 +1014,7 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
 
 /// Terima sisa berkas yang besar langsung ke berkas sementara, tanpa menahannya di memori.
 async fn upload_long(a: &Arc<App>, name: String, first: Vec<u8>, mut f: axum::extract::multipart::Field<'_>) -> Out {
-    let excel = import::is_excel(&name);
+    let excel = import::is_workbook(&name, &first);
     let mut size = first.len() as u64;
     let part = a.file_part();
     let path = part.0.clone();

@@ -177,21 +177,33 @@ pub fn read_path(path: &Path) -> Res<Vec<Sheet>> {
     if std::fs::metadata(path).map_err(cannot_open)?.len() > LIMIT {
         return Err(Fail::new(TOO_BIG));
     }
-    if is_excel(&path.to_string_lossy()) {
-        return excel::read_file(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if !is_text(&name) {
+        use std::io::Read;
+        let mut prefix = [0; 2];
+        let mut file = std::fs::File::open(path).map_err(cannot_open)?;
+        let size = file.read(&mut prefix).map_err(cannot_open)?;
+        if is_workbook(&name, &prefix[..size]) {
+            return excel::read_file(path);
+        }
     }
-    read(std::fs::read(path).map_err(cannot_open)?, &path.file_name().unwrap_or_default().to_string_lossy())
+    read(std::fs::read(path).map_err(cannot_open)?, &name)
 }
 
-pub fn is_excel(file: &str) -> bool {
+fn is_excel(file: &str) -> bool {
     Path::new(file).extension().is_some_and(|e| ["xlsx", "xls", "xlsm", "xlsb", "ods"].iter().any(|t| e.eq_ignore_ascii_case(t)))
+}
+
+/// CSV tetap dibaca sebagai teks meskipun judul kolom pertama diawali PK.
+pub fn is_workbook(file: &str, bytes: &[u8]) -> bool {
+    is_excel(file) || (!is_text(file) && (bytes.starts_with(b"PK") || bytes.starts_with(&[0xD0, 0xCF])))
 }
 
 pub fn read(bytes: Vec<u8>, file: &str) -> Res<Vec<Sheet>> {
     let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Data".into());
     if is_text(file) {
         read_csv(&bytes, &stem)
-    } else if is_excel(file) || bytes.starts_with(b"PK") || bytes.starts_with(&[0xD0, 0xCF]) {
+    } else if is_workbook(file, &bytes) {
         excel::read(bytes)
     } else {
         Err(Fail::new("This file type is not supported yet. Use CSV, TSV, XLSX, XLS, or ODS."))
@@ -918,6 +930,16 @@ mod tests {
 
     fn store(path: &Path, s: &Sheet, cols: &[ColPick], want: &str, mode: Mode) -> Res<String> {
         super::store(path, &[Job { sheet: s, cols, want: want.into(), mode }], |_| Ok(())).map(|mut n| n.remove(0))
+    }
+
+    #[test]
+    fn workbook_detection_respects_text_files_and_recognizes_renamed_uploads() {
+        assert!(is_workbook("data.bin", b"PK\x03\x04"));
+        assert!(is_workbook("data", &[0xD0, 0xCF]));
+        assert!(is_workbook("data.XLSX", &[]));
+        assert!(!is_workbook("data.csv", b"PK,Name"));
+        assert!(!is_workbook("data.bin", b"P"));
+        assert!(!is_workbook("data.bin", b"plain text"));
     }
 
     #[test]
