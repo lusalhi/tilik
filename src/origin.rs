@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::copies::Part;
 use crate::drivers::duck;
-use crate::import::{self, Cell, ColPick, ColPlan, Kind, Misfit, Mode, Pile, Sheet, Tally};
+use crate::import::{self, Cell, ColPick, ColPlan, Kind, Mode, Pile, Sheet, Tally};
 use crate::long::{Look, Meter, is_long};
 use crate::pick::{self, KINDS, What};
 use crate::query::compile::unique;
@@ -298,7 +298,7 @@ impl Leaf {
     }
     fn tally(&self, i: usize) -> Tally {
         match self {
-            Leaf::Held(s) => Tally::of(s.rows.iter().map(|r| &r[i])),
+            Leaf::Held(s) => s.column(i),
             Leaf::Long(l) => l.tally[i].clone(),
         }
     }
@@ -332,27 +332,36 @@ fn chosen(mut sheets: Vec<Leaf>, cols: &[Want], name: Option<&str>) -> Option<Le
     Some(sheets.swap_remove(i))
 }
 
-/// Susun ulang isi lembar sesuai kolom yang dicari. Kolom yang tidak ada dibiarkan kosong.
-fn arrange(mut s: Sheet, cols: &[Want], file: &str) -> (Sheet, Vec<ColPick>, Vec<Odd>) {
-    let from: Vec<Option<usize>> = cols.iter().map(|w| if w.file { None } else { place(&s.head, &w.from) }).collect();
-    let rows = std::mem::take(&mut s.rows)
-        .into_iter()
-        .map(|mut r| cols.iter().zip(&from).map(|(w, i)| if w.file { Cell::Text(file.into()) } else { i.map_or(Cell::Empty, |i| std::mem::replace(&mut r[i], Cell::Empty)) }).collect())
-        .collect();
-    let s = Sheet { name: s.name, head: cols.iter().map(|w| w.from.clone()).collect(), rows };
-    let mut odd = vec![];
-    let picks = cols
-        .iter()
-        .enumerate()
-        .map(|(i, w)| {
-            let (kind, bad): (Kind, Misfit) = import::settle(&s, i, w.kind);
-            if let Some((n, example)) = bad {
-                odd.push(Odd { name: w.name.clone(), kind: w.kind, count: n, example });
-            }
-            ColPick { name: w.name.clone(), kind }
-        })
-        .collect();
-    (s, picks, odd)
+/// Pilih cara baca sekali untuk seluruh lembar, termasuk kalau isinya disimpan bertahap.
+fn pour_sheet(s: Sheet, cols: &[Want], file: &str, pile: &mut Pile, stop: &AtomicBool) -> Res<(i64, Vec<Odd>)> {
+    let kept: Vec<_> = cols.iter().filter(|w| w.kind != Kind::Skip).collect();
+    let names = import::unique_names(kept.iter().map(|w| w.name.as_str()));
+    let from: Vec<_> = kept.iter().map(|w| if w.file { None } else { place(&s.head, &w.from) }).collect();
+    let kinds: Vec<_> = kept.iter().zip(&from).map(|(w, i)| i.map_or(w.kind, |i| s.column(i).settle(w.kind))).collect();
+    let mut odd: Vec<_> = kept.iter().map(|w| Odd { name: w.name.clone(), kind: w.kind, count: 0, example: String::new() }).collect();
+    s.batches(|rows| {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Fail::new(STOPPED));
+        }
+        let data = rows.iter().map(|row| {
+            odd.iter_mut().enumerate().map(|(i, bad)| {
+                if kept[i].file {
+                    return Cell::Text(file.into());
+                }
+                let Some(col) = from[i] else { return Cell::Empty };
+                import::convert(&row[col], kinds[i]).unwrap_or_else(|| {
+                    if bad.count == 0 {
+                        bad.example = import::show(&row[col]);
+                    }
+                    bad.count += 1;
+                    Cell::Empty
+                })
+            }).collect()
+        });
+        pile.push(&names, import::Ready::of(data, &kinds))
+    })?;
+    odd.retain(|b| b.count > 0);
+    Ok((s.len() as i64, odd))
 }
 
 /// Hal yang perlu disetujui dulu sebelum isi tabelnya diganti.
@@ -467,12 +476,7 @@ fn gather(part: Part, files: &[Found], known: &[Arc<Look>], o: &Origin, stop: &A
                 }
                 let label = if several { format!("{}, {}", f.name, x.name()) } else { f.name.clone() };
                 let (rows, bad) = match x {
-                    Leaf::Held(x) => {
-                        let (x, picks, bad) = arrange(x, &s.cols, &label);
-                        let rows = x.rows.len() as i64;
-                        pile.add(x, &picks)?;
-                        (rows, bad)
-                    }
+                    Leaf::Held(x) => pour_sheet(x, &s.cols, &label, &mut pile, stop)?,
                     Leaf::Long(l) => l.pour(&s.cols, &label, &mut pile, stop, meter)?,
                 };
                 for b in bad {
@@ -581,7 +585,7 @@ pub fn survey(path: &Path, deep: bool, stop: &AtomicBool, meter: &Meter) -> Res<
     let mut at = 0;
     let read = |f: &Found| {
         let sum = |x: Leaf| match x {
-            Leaf::Held(s) => (import::tally(&s), s.rows.len(), s.name, s.head, None),
+            Leaf::Held(s) => (import::tally(&s), s.len(), s.name, s.head, None),
             Leaf::Long(l) => (l.tally.clone(), l.rows, l.name.clone(), l.head.clone(), Some(l)),
         };
         Ok(leaves(f, &[], stop, meter)?.into_iter().map(sum).collect::<Vec<_>>())
@@ -1325,6 +1329,21 @@ mod tests {
         // Gabungan beberapa unggahan tidak bisa dibaca dari satu berkas.
         app.store.origin_set(&Origin { many: true, ..app.store.origin("target").unwrap().unwrap() }).unwrap();
         assert!(app.refresh_file(&t, Some(p), false, false).await.err().unwrap().message.contains("several uploads"));
+    }
+
+    #[tokio::test]
+    async fn excel_refresh_checks_all_batches_with_the_original_choices() {
+        let (at, app) = place("excel-batches");
+        let path = at.put("items.xlsx", book(&[("Items", &[&["Item", "Qty"], &["A", "1"]])]));
+        let table = keep(&app, &path, |_| {}).await;
+        let mut data: Vec<&[&str]> = vec![&["Qty", "Item"]];
+        data.extend(std::iter::repeat_n(&["2", "B"][..], 100));
+        data.push(&["unknown", "C"]);
+        at.put("items.xlsx", book(&[("Items", &data)]));
+        let doubt = ask(app.refresh_file(&table, None, false, false).await.unwrap()).0;
+        assert_eq!(doubt.misfit[0].example, "unknown");
+        fresh(app.refresh_file(&table, None, true, false).await.unwrap());
+        assert_eq!(rows(&app, "SELECT count(*), sum(Qty), count(Item) FROM target").await, json!([[101, 200, 101]]));
     }
 
     #[tokio::test]

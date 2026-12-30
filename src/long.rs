@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// Di atas ini berkasnya dibaca bertahap. Di pengujian dibuat kecil, supaya jalurnya ikut teruji.
-pub const LONG: u64 = if cfg!(test) { 2 << 10 } else { 64 << 20 };
+pub const LONG: u64 = if cfg!(test) { 2 << 10 } else { 16 << 20 };
 /// Ukuran satu potong.
 const PIECE: usize = if cfg!(test) { 256 } else { 4 << 20 };
 

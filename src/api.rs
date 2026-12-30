@@ -1002,6 +1002,9 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
                 while let Ok(Some(_)) = f.chunk().await {}
                 return Err(Fail::new(import::TOO_BIG));
             }
+            if bytes.len() >= 4 << 20 && import::is_workbook(&name, &bytes) {
+                return upload_long(&a, name, bytes, f).await;
+            }
         }
         let file = name.clone();
         return file_plan(&a, name, None, move || import::read(bytes, &file)).await;
@@ -1009,8 +1012,10 @@ async fn upload(State(a): Ax, mut form: Multipart) -> Out {
     Err(Fail::new("No file was chosen."))
 }
 
-/// Terima sisa CSV yang besar langsung ke berkas sementara, tanpa menahannya di memori.
+/// Terima sisa berkas yang besar langsung ke berkas sementara, tanpa menahannya di memori.
 async fn upload_long(a: &Arc<App>, name: String, first: Vec<u8>, mut f: axum::extract::multipart::Field<'_>) -> Out {
+    let excel = import::is_workbook(&name, &first);
+    let mut size = first.len() as u64;
     let part = a.file_part();
     let path = part.0.clone();
     let (send, mut get) = tokio::sync::mpsc::channel::<Bytes>(16);
@@ -1027,7 +1032,15 @@ async fn upload_long(a: &Arc<App>, name: String, first: Vec<u8>, mut f: axum::ex
     loop {
         match f.chunk().await {
             // Kalau tidak bisa ditulis, sebabnya ada di jawaban yang menulis, dan sisanya dibuang.
-            Ok(Some(b)) => drop(send.send(b).await),
+            Ok(Some(b)) => {
+                size += b.len() as u64;
+                if excel && size > import::LIMIT {
+                    all = Err(Fail::new(import::TOO_BIG));
+                    while let Ok(Some(_)) = f.chunk().await {}
+                    break;
+                }
+                drop(send.send(b).await);
+            }
             Ok(None) => break,
             Err(e) => {
                 all = Err(Fail::with("The file could not be received.", e));
@@ -1038,6 +1051,9 @@ async fn upload_long(a: &Arc<App>, name: String, first: Vec<u8>, mut f: axum::ex
     drop(send);
     write.await.map_err(|e| Fail::with("The file could not be received.", e))?.map_err(|e| Fail::with("The file could not be kept on this computer. Check that there is enough free space.", e))?;
     all?;
+    if excel {
+        return file_plan(a, name, None, move || import::read_excel_file(&part.0)).await;
+    }
     let found = Found { name, ..Found::at(&part.0)? };
     long_plan(a, found, Some(part)).await
 }
@@ -1065,7 +1081,7 @@ async fn file_plan(a: &Arc<App>, name: String, from: Option<Found>, read: impl F
     let at = clock();
     let (sheets, plans) = tokio::task::spawn_blocking(move || {
         let out = read().map(|s| {
-            let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.rows.len(), "cols": import::plan(x) })).collect();
+            let p: Vec<Value> = s.iter().map(|x| json!({ "name": tidy(&x.name), "rows": x.len(), "cols": import::plan(x) })).collect();
             (s, p)
         });
         desk::release_memory();
@@ -1203,7 +1219,7 @@ fn store_sheets(app: &App, source: i64, held: &Held, picks: &[CommitSheet]) -> R
                     file: held.file.clone(),
                     sheet: Some(j.sheet.name.clone()),
                     cols: origin::wants(&j.sheet.head, j.cols),
-                    marks: held.from.iter().map(|f| Mark { several: held.sheets.len() > 1, ..f.mark(j.sheet.rows.len() as i64) }).collect(),
+                    marks: held.from.iter().map(|f| Mark { several: held.sheets.len() > 1, ..f.mark(j.sheet.len() as i64) }).collect(),
                     at: Some(held.at.clone()),
                     ..Default::default()
                 },

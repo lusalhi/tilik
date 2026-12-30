@@ -4584,6 +4584,7 @@ dependencies = [
  "serde_json",
  "svgtypes",
  "tar",
+ "tempfile",
  "tilik-native",
  "tokio",
  "tokio-postgres",
