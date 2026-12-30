@@ -12,7 +12,7 @@ use crate::query::sql::Dialect;
 use crate::query::{Ask, ColRef, Filter, Join, Query as Visual, Source, native};
 use crate::share::Kind;
 use crate::store::{Board, Card, Tile};
-use crate::types::{Fail, Res, Table};
+use crate::types::{Fail, OutCol, Res, Table};
 use crate::window::Cmd;
 use crate::{desk, export, insight, notes, update};
 use axum::body::{Body, Bytes};
@@ -31,6 +31,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::task::JoinHandle;
 
 type Ax = State<Arc<App>>;
 type Out = Result<Json<Value>, Fail>;
@@ -884,6 +886,43 @@ async fn place_do(State(a): Ax, Json(x): Json<PlaceIn>) -> Out {
     Ok(Json(out))
 }
 
+enum ExcelMsg {
+    Rows(Vec<Vec<Value>>),
+    Finish,
+}
+
+// Hanya kueri yang selesai tanpa terpotong boleh memulai kompresi workbook.
+// Jika penulis berhenti lebih dulu, pemanggil mengambil kesalahannya dari task penulis.
+async fn excel_rows(mut rx: Receiver<Msg>, query: JoinHandle<Res<bool>>, send: Sender<ExcelMsg>) -> Res<()> {
+    while let Some(m) = rx.recv().await {
+        if let Msg::Rows(rows) = m
+            && send.send(ExcelMsg::Rows(rows)).await.is_err()
+        {
+            return Ok(());
+        }
+    }
+    let cut = query.await.map_err(|e| Fail::with("The export stopped unexpectedly.", e))??;
+    if cut {
+        return Err(Fail::new("The result has more than 1,048,575 rows, which is over Excel's limit. Use CSV."));
+    }
+    let _ = send.send(ExcelMsg::Finish).await;
+    Ok(())
+}
+
+fn excel_file(cols: &[OutCol], mut get: Receiver<ExcelMsg>) -> Res<Vec<u8>> {
+    let mut sheet = export::Sheet::new(cols)?;
+    while let Some(msg) = get.blocking_recv() {
+        let rows = match msg {
+            ExcelMsg::Rows(rows) => rows,
+            ExcelMsg::Finish => return sheet.finish(),
+        };
+        for row in rows {
+            sheet.push(&row)?;
+        }
+    }
+    Err(Fail::new("The export stopped unexpectedly."))
+}
+
 async fn export_body(a: &Arc<App>, x: ExportIn) -> Result<(String, &'static str, Body), Fail> {
     let (ext, mime, cap) = match x.format.as_str() {
         "csv" => ("csv", "text/csv; charset=utf-8", 5_000_000),
@@ -907,29 +946,9 @@ async fn export_body(a: &Arc<App>, x: ExportIn) -> Result<(String, &'static str,
     let base = import::slug(if x.name.trim().is_empty() { "result" } else { &x.name });
     let file = format!("{base}_{day}.{ext}");
     let body = if ext == "xlsx" {
-        let (send, get) = tokio::sync::mpsc::channel::<Vec<Vec<Value>>>(4);
-        let made = tokio::task::spawn_blocking(move || {
-            let mut get = get;
-            let mut s = export::Sheet::new(&cols)?;
-            while let Some(rows) = get.blocking_recv() {
-                for r in rows {
-                    s.push(&r)?;
-                }
-            }
-            s.finish()
-        });
-        while let Some(m) = rx.recv().await {
-            if let Msg::Rows(rows) = m
-                && send.send(rows).await.is_err()
-            {
-                break;
-            }
-        }
-        drop(send);
-        let cut = h.await.map_err(|e| Fail::with("The export stopped unexpectedly.", e))??;
-        if cut {
-            return Err(Fail::new("The result has more than 1,048,575 rows, which is over Excel's limit. Use CSV."));
-        }
+        let (send, get) = tokio::sync::mpsc::channel(4);
+        let made = tokio::task::spawn_blocking(move || excel_file(&cols, get));
+        excel_rows(rx, h, send).await?;
         Body::from(made.await.map_err(|e| Fail::with("The export stopped unexpectedly.", e))??)
     } else {
         let json = ext == "json";
@@ -1721,6 +1740,37 @@ async fn board_save_as(State(a): Ax, Path(id): Path<i64>, Json(b): Json<Value>) 
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn excel_only_finishes_after_a_complete_query() {
+        use crate::types::Ty;
+        use tokio::sync::mpsc::channel;
+
+        // Satu batch sudah dikirim sebelum status akhir kueri diketahui.
+        async fn run(result: Res<bool>) -> (Res<()>, Res<Vec<u8>>) {
+            let (tx, rx) = channel(1);
+            let query = tokio::spawn(async move {
+                tx.send(Msg::Rows(vec![vec![json!(42)]])).await.unwrap();
+                result
+            });
+            let (send, get) = channel(1);
+            let writer = tokio::task::spawn_blocking(move || excel_file(&[OutCol::plain("Total", Ty::Int)], get));
+            (excel_rows(rx, query, send).await, writer.await.unwrap())
+        }
+
+        let (query, file) = run(Ok(true)).await;
+        assert!(query.unwrap_err().message.contains("Excel's limit"));
+        assert!(file.is_err());
+
+        let (query, file) = run(Err(Fail::new("Query failed"))).await;
+        assert_eq!(query.unwrap_err().message, "Query failed");
+        assert!(file.is_err());
+
+        let (query, file) = run(Ok(false)).await;
+        query.unwrap();
+        let sheets = import::read(file.unwrap(), "result.xlsx").unwrap();
+        assert_eq!(sheets[0].rows[0], [import::Cell::Int(42)]);
+    }
 
     #[tokio::test]
     async fn only_who_holds_the_key_gets_an_answer() {
