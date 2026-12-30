@@ -230,20 +230,64 @@ impl Numbers {
     }
 }
 
+pub fn can_total(col: &Col) -> bool {
+    col.is_num() && col.bucket.is_none() && col.bin_width.is_none()
+}
+
+// SQL dan hasil lama bisa tidak punya informasi tentang hitungan asalnya.
+fn non_additive_name(name: &str) -> bool {
+    name.contains('%') || name.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+        matches!(word.to_ascii_lowercase().as_str(),
+            "id" | "code" | "kode" | "year" | "tahun" | "avg" | "average" | "mean" | "median" |
+            "min" | "max" | "stddev" | "distinct" | "ratio" | "rate" | "pct" | "percent" | "percentage" | "persen")
+    })
+}
+
+fn automatic_sum(c: &Chart, i: usize) -> bool {
+    let col = &c.res.cols[i];
+    let fmt = c.opts.fmt(col);
+    if is_key(col) || col.means("percent") || is_pct(col, fmt) {
+        return false;
+    }
+    if col.role("metric") {
+        return additive(&c.ask, &c.res.cols, i);
+    }
+    if col.role("dim") || extra(col) || fmt.suffix.contains('%') {
+        return false;
+    }
+    col.auto_sum.unwrap_or_else(|| {
+        !["id", "code", "year"].iter().any(|s| col.means(s))
+            && !non_additive_name(&col.name) && !non_additive_name(&col.label)
+    })
+}
+
 fn totals(c: &Chart, vis: &[usize]) -> Vec<String> {
     if !c.on("totalRow", false) || c.res.rows.is_empty() {
         return Vec::new();
     }
-    let cols = &c.res.cols;
     vis.iter().enumerate().map(|(k, &i)| {
-        let col = &cols[i];
-        let fmt = c.opts.fmt(col);
-        let add = additive(&c.ask, cols, i) && !is_key(col) && col.bucket.is_none() && !col.means("percent") && !is_pct(col, fmt);
-        if !add {
+        let col = &c.res.cols[i];
+        if !can_total(col) {
             return if k == 0 && !col.is_num() { "Total".into() } else { String::new() };
         }
-        let sum = c.res.rows.iter().filter_map(|r| number(&r[i])).reduce(|a, b| a + b);
-        sum.map_or_else(String::new, |n| show(&Value::from(n), col, fmt))
+        let average = match c.viz["formats"][&col.name]["total"].as_str() {
+            Some("none") => return String::new(),
+            Some("average") => true,
+            Some("sum") => false,
+            _ if automatic_sum(c, i) => false,
+            _ => return String::new(),
+        };
+        let mut count = 0usize;
+        let mut sum = 0.0;
+        for value in c.res.rows.iter().filter_map(|row| number(&row[i])) {
+            count += 1;
+            sum += value;
+        }
+        if count == 0 {
+            return String::new();
+        }
+        let value = if average { sum / count as f64 } else { sum };
+        show(&Value::from(value), col, c.opts.fmt(col))
     }).collect()
 }
 
@@ -469,7 +513,11 @@ pub fn table(sh: Shell, c: &Rc<Chart>, w: f64, h: f64, click: Option<Click>, hoo
         let dims = (0..cols.len()).filter(|&i| cols[i].role("dim")).map(|i| (i, row[i].clone())).collect();
         click(&Dot { dims, metric: cols[i].role("metric").then(|| (i, number(&row[i]))) }, Some(row), at.get());
     });
-    let note = partial(c);
+    let mut note = partial(c);
+    if !foot.is_empty() && foot.iter().all(|value| value.is_empty() || value == "Total") {
+        let help = "No totals. Choose Sum or Average under Display → Value format.";
+        note = Some(note.map_or_else(|| help.into(), |text| format!("{text} · {help}")));
+    }
     let mut widths = Vec::new();
     let low = (!foot.is_empty()).then(|| {
         foot.splice(..0, std::iter::repeat_n(String::new(), offset));
@@ -1079,6 +1127,37 @@ mod tests {
         let made = chart(r, &card, "row");
         let p = Plan::new(&made, 0.0);
         assert_eq!(p.face(&made, 0, 0, order[0]).text, "1");
+    }
+
+    #[test]
+    fn automatic_totals_and_overrides_follow_column_names() {
+        let r = res(json!({
+            "cols": [
+                {"name":"amount", "ty":"int", "role":"raw"},
+                {"name":"joined", "ty":"float", "role":"raw", "auto_sum":true},
+                {"name":"sql", "ty":"int"},
+                {"name":"ticket", "ty":"float", "role":"raw", "auto_sum":false},
+                {"name":"customer_id", "ty":"int"},
+                {"name":"Code", "ty":"int"},
+                {"name":"year", "ty":"int"},
+                {"name":"avg_cost", "ty":"float"},
+                {"name":"margin", "ty":"float", "semantic":"percent"},
+                {"name":"empty", "ty":"float"}
+            ],
+            "rows": [[4, 2, 1, 10, 1, 11, 2024, 2, 0.2, null],
+                     [9, 3, 0, 20, 2, 12, 2025, 4, 0.4, null],
+                     [null, null, null, null, null, null, null, null, null, null]]
+        }));
+        let mut card = Card { viz: json!({"type":"table", "totalRow":true}), ..Card::default() };
+        let made = chart(r.clone(), &card, "raw");
+        assert_eq!(Plan::new(&made, 0.0).foot, ["13", "5", "1", "", "", "", "", "", "", ""]);
+        card.viz["formats"] = json!({
+            "amount":{"total":"average"}, "joined":{"total":"none"}, "ticket":{"total":"sum"},
+            "sql":{"total":"average"}, "empty":{"total":"average"}
+        });
+        card.viz["order"] = json!(["ticket", "sql", "joined", "amount"]);
+        let made = Rc::new(chart(r, &card, "raw"));
+        assert_eq!(grid(&made, 0, 1).foot, ["30", "0.5", "", "6.5", "", "", "", "", "", ""]);
     }
 
     #[test]

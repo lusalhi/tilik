@@ -280,7 +280,7 @@ fn stage(part: Part, known: Known, mut rx: mpsc::Receiver<Msg>) -> Res<Option<St
     let cols = cols
         .iter()
         .zip(&kinds)
-        .map(|(c, k)| OutCol { label: c.label.clone(), semantic: c.semantic.clone().filter(|s| !matches!(s.as_str(), "pk" | "fk")), ..OutCol::plain(&unique(&mut used, &c.name), k.map_or(Ty::Text, Kind::ty)) })
+        .map(|(c, k)| OutCol { auto_sum: c.source_sum(), label: c.label.clone(), semantic: c.semantic.clone().filter(|s| !matches!(s.as_str(), "pk" | "fk")), ..OutCol::plain(&unique(&mut used, &c.name), k.map_or(Ty::Text, Kind::ty)) })
         .collect();
     Ok(Some(Stage { part, cols, kinds, rows }))
 }

@@ -429,16 +429,17 @@ mod tests {
     #[test]
     fn styled_peek_bands_keep_their_colors_in_slide_exports() {
         let res = Rc::new(serde_json::from_value(json!({
-            "cols": [{ "name": "city", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" }],
-            "rows": [["Solo", 4], ["Bali", 9]]
+            "cols": [{ "name": "city", "label": "City", "ty": "text", "role": "dim" }, { "name": "n", "label": "Orders", "ty": "int", "role": "metric" },
+                     { "name": "fee", "ty": "int", "role": "raw" }, { "name": "cost", "ty": "int" }],
+            "rows": [["Solo", 4, 8, 10], ["Bali", 9, 9, 14]]
         })).unwrap());
         let card = crate::data::Card {
-            viz: json!({ "type": "table", "totalRow": true, "numberColumn": "row", "headerColor": "#212c5f", "totalColor": "#ffc91b" }),
+            viz: json!({ "type": "table", "totalRow": true, "formats": {"cost": {"total": "average"}}, "numberColumn": "row", "headerColor": "#212c5f", "totalColor": "#ffc91b" }),
             ask: json!({ "query": { "aggs": [{ "fn": "count" }] } }),
             ..Default::default()
         };
         let c = Rc::new(crate::model::chart(res, &card, "orders"));
-        let s = Slide { back: "p".into(), els: vec![El { t: T::Chart, card: Some(1), w: 400.0, h: 300.0, ..El::default() }], ..Slide::default() };
+        let s = Slide { back: "p".into(), els: vec![El { t: T::Chart, card: Some(1), w: 650.0, h: 300.0, ..El::default() }], ..Slide::default() };
         let d = Dress::tilik("nila");
         let p = Pack { name: String::new(), dress: &d, every: &[], slides: vec![&s], notes: false, stamp: None, chart: &|_, _| Got::Chart(c.clone()), live: &|_, _| None, called: &|_| "Orders".into() };
         let pptx = p.pptx();
@@ -446,9 +447,13 @@ mod tests {
         assert_eq!(table["head"][0][0], json!({ "s": "#", "bold": true, "bg": "#212c5fff", "c": "#ffffffff" }));
         assert_eq!(table["rows"][1][0]["s"], "2");
         assert_eq!(table["rows"][2][2], json!({ "s": "13", "bold": true, "bg": "#ffc91bff", "c": "#000000ff" }));
+        assert_eq!(table["rows"][2][3]["s"], "17");
+        assert_eq!(table["rows"][2][4]["s"], "12");
         let pdf = p.pdf();
         let ops = pdf["sheets"][0]["ops"].as_array().unwrap();
         assert!(ops.iter().any(|o| o["s"] == "#" && o["c"] == "#ffffffff"));
+        assert!(ops.iter().any(|o| o["s"] == "17"));
+        assert!(ops.iter().any(|o| o["s"] == "12"));
         assert!(ops.iter().any(|o| o["s"] == "13" && o["c"] == "#000000ff"));
     }
 

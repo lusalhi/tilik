@@ -35,6 +35,7 @@ pub struct ColX {
     pub name: String,
     pub field: Option<Field>,
     pub semantic: Option<String>,
+    auto_sum: Option<bool>,
     /// Tipe asli kolomnya di database. Kosong kalau bukan kolom tabel langsung.
     pub db_type: String,
 }
@@ -311,6 +312,7 @@ impl<'a> Builder<'a> {
             name: f.name.clone(),
             field: Some(f.clone()),
             semantic: f.semantic.clone(),
+            auto_sum: None,
             db_type,
         }
     }
@@ -332,6 +334,7 @@ impl<'a> Builder<'a> {
             name: c.name.clone(),
             field: None,
             semantic: c.semantic.clone().filter(|s| !matches!(s.as_str(), "pk" | "fk")),
+            auto_sum: c.source_sum(),
             db_type: String::new(),
         })
     }
@@ -389,7 +392,7 @@ impl<'a> Builder<'a> {
         let out = self.expression(&c.expr, false);
         self.stack.pop();
         let (sql, ty) = out.map_err(|e| Fail { message: format!("Custom column \"{}\": {}", c.name, e.message), ..e })?;
-        Ok(ColX { sql: self.d().value(sql), ty, label: c.name.clone(), name: c.name, field: None, semantic: None, db_type: String::new() })
+        Ok(ColX { sql: self.d().value(sql), ty, label: c.name.clone(), name: c.name, field: None, semantic: None, auto_sum: Some(false), db_type: String::new() })
     }
 
     fn expression(&mut self, src: &str, agg: bool) -> Res<(Sql, Ty)> {
@@ -472,6 +475,7 @@ impl<'a> Builder<'a> {
             label: c.label.clone(),
             ty: c.ty,
             semantic: c.semantic.clone(),
+            auto_sum: Some(false),
             role: "dim".into(),
             field_id: c.field.as_ref().map(|f| f.id),
             bucket: None,
@@ -752,6 +756,7 @@ impl<'a> Builder<'a> {
                     label: c.label.clone(),
                     ty: c.ty,
                     semantic: c.semantic.clone(),
+                    auto_sum: c.auto_sum,
                     role: "raw".into(),
                     field_id: c.field.as_ref().map(|f| f.id),
                     bucket: None,
@@ -786,7 +791,7 @@ impl<'a> Builder<'a> {
         if self.q.aggs.get(h.agg).is_some_and(|a| a.func.starts_with("cum_")) {
             return Err(Fail::new("Running totals can't be filtered."));
         }
-        let x = ColX { sql, ty: c.ty, label: c.label.clone(), name: c.name.clone(), field: None, semantic: None, db_type: String::new() };
+        let x = ColX { sql, ty: c.ty, label: c.label.clone(), name: c.name.clone(), field: None, semantic: None, auto_sum: None, db_type: String::new() };
         condition(self.ctx, &x, &h.op, &h.args)
     }
 
@@ -966,7 +971,8 @@ impl<'a> Builder<'a> {
             }
         };
         let label = a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(label);
-        let out = OutCol { name, label, ty, semantic, role: "metric".into(), field_id: None, bucket: None, bin_width: None, r: None, of: None };
+        let auto_sum = Some(matches!(a.func.as_str(), "sum" | "count"));
+        let out = OutCol { name, label, ty, semantic, auto_sum, role: "metric".into(), field_id: None, bucket: None, bin_width: None, r: None, of: None };
         Ok((sql, out))
     }
 }
@@ -1231,7 +1237,7 @@ pub fn field_condition(ctx: &Ctx, field: i64, alias: Option<&str>, op: &str, arg
         ty = Ty::Datetime;
         db_type.clear();
     }
-    condition(ctx, &ColX { sql, ty, label: f.label.clone(), name: f.name.clone(), field: None, semantic: None, db_type }, op, args)
+    condition(ctx, &ColX { sql, ty, label: f.label.clone(), name: f.name.clone(), field: None, semantic: None, auto_sum: None, db_type }, op, args)
 }
 
 /// Filter dashboard ditambahkan ke kueri tanpa mengubah aslinya.
@@ -1268,7 +1274,7 @@ mod tests {
     }
 
     fn group(name: &str, ty: Ty, bucket: Option<&str>) -> (Sql, OutCol) {
-        let c = OutCol { name: name.into(), label: name.into(), ty, semantic: None, role: "dim".into(), field_id: None, bucket: bucket.map(Into::into), bin_width: None, r: None, of: None };
+        let c = OutCol { name: name.into(), label: name.into(), ty, semantic: None, auto_sum: Some(false), role: "dim".into(), field_id: None, bucket: bucket.map(Into::into), bin_width: None, r: None, of: None };
         (Sql::raw(name), c)
     }
     fn order(groups: &[(Sql, OutCol)]) -> Vec<String> {
@@ -1294,8 +1300,19 @@ mod tests {
         let field = |id: i64, name: &str, ty: Ty| Field { id, table_id: 1, name: name.into(), label: name.into(), description: None, ty, db_type: String::new(), semantic: None, fk_field: None, coerce: None, hidden: false, pos: id, stats: None };
         let t = Table { id: 1, db_id: 1, schema: None, name: "sales".into(), label: "Sales".into(), description: None, kind: "table".into(), hidden: false, row_count: None, fields: vec![field(1, "at", Ty::Datetime), field(2, "city", Ty::Text), field(3, "total", Ty::Int)] };
         let meta = Meta { field_table: t.fields.iter().map(|f| (f.id, 1)).collect(), tables: HashMap::from([(1, Arc::new(t))]) };
-        let none = |_: i64| -> Res<CardDef> { Err(Fail::not_found("The peek")) };
-        let ctx = Ctx { meta: &meta, d: Dialect::Sqlite, now: dates::parse_moment("2026-12-24 13:45:00").unwrap().0, week: WeekStart::Monday, card: &none };
+        let card = |id: i64| -> Res<CardDef> {
+            if id != 1 {
+                return Err(Fail::not_found("The peek"));
+            }
+            let ask = serde_json::from_value(serde_json::json!({"query": {
+                "db": 1, "source": {"table": 1}, "aggs": [
+                    {"fn": "avg", "col": {"field": 3}, "name": "Ticket"},
+                    {"fn": "sum", "col": {"field": 3}}
+                ]
+            }}))?;
+            Ok(CardDef { name: "Summary".into(), ask, cols: vec![], files: None, copy: None })
+        };
+        let ctx = Ctx { meta: &meta, d: Dialect::Sqlite, now: dates::parse_moment("2026-12-24 13:45:00").unwrap().0, week: WeekStart::Monday, card: &card };
         let mut q = serde_json::json!({ "db": 1, "source": { "table": 1 } });
         q.as_object_mut().unwrap().extend(query.as_object().unwrap().clone());
         let c = compile(&serde_json::from_value(q).unwrap(), &ctx, None, 0).unwrap();
@@ -1324,6 +1341,14 @@ mod tests {
             V::Blob(_) => "?".into(),
         };
         rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join(" ")).collect()
+    }
+
+    #[test]
+    fn raw_columns_keep_the_source_aggregation_hint() {
+        let (c, _) = sales(serde_json::json!({"source": {"card": 1}}));
+        assert_eq!(c.cols[0].label, "Ticket");
+        assert_eq!(c.cols[0].auto_sum, Some(false));
+        assert_eq!(c.cols[1].auto_sum, Some(true));
     }
 
     #[test]
