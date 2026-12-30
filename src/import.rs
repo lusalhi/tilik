@@ -1,7 +1,8 @@
 //! Baca CSV dan Excel, tebak tipe tiap kolom, lalu simpan sebagai tabel DuckDB.
 use crate::drivers::duck;
 use crate::types::{Fail, Res};
-use calamine::{Data, Reader, open_workbook_auto_from_rs};
+mod excel;
+pub use excel::read_file as read_excel_file;
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use duckdb::types::{TimeUnit, Value as Duck};
 use duckdb::{Connection, appender_params_from_iter};
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub enum Cell {
     Empty,
     Text(String),
@@ -23,6 +24,27 @@ pub struct Sheet {
     pub name: String,
     pub head: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
+    spool: Option<excel::Spool>,
+}
+
+impl Sheet {
+    pub fn len(&self) -> usize {
+        self.spool.as_ref().map_or(self.rows.len(), |s| s.count)
+    }
+
+    pub fn batches(&self, mut visit: impl FnMut(&[Vec<Cell>]) -> Res<()>) -> Res<()> {
+        match &self.spool {
+            Some(s) => s.batches(visit),
+            None => visit(&self.rows),
+        }
+    }
+
+    pub fn column(&self, i: usize) -> Tally {
+        match &self.spool {
+            Some(s) => s.tally[i].clone(),
+            None => Tally::of(self.rows.iter().map(|r| &r[i])),
+        }
+    }
 }
 
 /// Cara membaca isi kolom.
@@ -130,56 +152,10 @@ fn read_csv(bytes: &[u8], name: &str) -> Res<Vec<Sheet>> {
         .into_iter()
         .map(|r| (0..width).map(|i| r.get(i).filter(|c| !c.is_empty()).map(|c| Cell::Text(c.clone())).unwrap_or(Cell::Empty)).collect())
         .collect();
-    Ok(vec![Sheet { name: name.into(), head, rows }])
+    Ok(vec![Sheet { name: name.into(), head, rows, spool: None }])
 }
 
-fn read_excel(bytes: Vec<u8>) -> Res<Vec<Sheet>> {
-    let bad = |e: &dyn std::fmt::Display| Fail::with("The Excel file can't be read. If it has a password, remove it first.", e);
-    let mut book = open_workbook_auto_from_rs(std::io::Cursor::new(bytes)).map_err(|e| bad(&e))?;
-    let mut out = vec![];
-    for name in book.sheet_names() {
-        let Ok(range) = book.worksheet_range(&name) else { continue };
-        let grid: Vec<Vec<Cell>> = range
-            .rows()
-            .map(|r| {
-                r.iter()
-                    .map(|c| match c {
-                        Data::Empty | Data::Error(_) => Cell::Empty,
-                        Data::String(s) if s.trim().is_empty() => Cell::Empty,
-                        Data::String(s) => Cell::Text(s.trim().to_string()),
-                        Data::Int(n) => Cell::Int(*n),
-                        Data::Float(f) if f.fract() == 0.0 && f.abs() < 9e15 => Cell::Int(*f as i64),
-                        Data::Float(f) => Cell::Num(*f),
-                        Data::Bool(b) => Cell::Bool(*b),
-                        Data::DateTime(d) => d.as_datetime().map(Cell::Moment).unwrap_or_else(|| Cell::Num(d.as_f64())),
-                        Data::DateTimeIso(s) => crate::query::dates::parse_moment(s).map(|m| Cell::Moment(m.0)).unwrap_or_else(|| Cell::Text(s.clone())),
-                        other => Cell::Text(other.to_string()),
-                    })
-                    .collect()
-            })
-            .collect();
-        let filled = |r: &Vec<Cell>| r.iter().filter(|c| **c != Cell::Empty).count();
-        let widest = grid.iter().take(50).map(filled).max().unwrap_or(0);
-        if widest == 0 {
-            continue;
-        }
-        // Judul laporan di baris atas dilewati: baris judul kolom biasanya terisi paling penuh.
-        let at = grid.iter().position(|r| filled(r) * 10 >= widest * 6).unwrap_or(0);
-        let width = grid.iter().map(Vec::len).max().unwrap_or(0);
-        let mut rows: Vec<Vec<Cell>> = grid.into_iter().skip(at).collect();
-        let head: Vec<String> = rows.remove(0).iter().map(show).collect();
-        rows.retain(|r| filled(r) > 0);
-        rows.iter_mut().for_each(|r| r.resize(width, Cell::Empty));
-        // Kolom tanpa judul dan tanpa isi dibuang.
-        let keep: Vec<usize> = (0..width).filter(|i| head.get(*i).is_some_and(|h| !h.is_empty()) || rows.iter().any(|r| r[*i] != Cell::Empty)).collect();
-        let head = header(keep.iter().map(|i| head.get(*i).cloned().unwrap_or_default()).collect(), keep.len());
-        let rows = rows.into_iter().map(|r| keep.iter().map(|i| r[*i].clone()).collect()).collect();
-        out.push(Sheet { name, head, rows });
-    }
-    if out.is_empty() { Err(Fail::new("None of the sheets contain data.")) } else { Ok(out) }
-}
-
-/// Paling besar segini satu berkas yang dibaca sekaligus ke memori. CSV yang lebih besar dibaca bertahap, lihat `long`.
+/// Batas berkas selain CSV. CSV besar dibaca bertahap, lihat `long`.
 pub const LIMIT: u64 = 300 << 20;
 pub const TOO_BIG: &str = "This file is larger than 300 MB, which is too big to read. Save each sheet as CSV instead. CSV files can be any size.";
 
@@ -201,17 +177,24 @@ pub fn read_path(path: &Path) -> Res<Vec<Sheet>> {
     if std::fs::metadata(path).map_err(cannot_open)?.len() > LIMIT {
         return Err(Fail::new(TOO_BIG));
     }
+    if is_excel(&path.to_string_lossy()) {
+        return excel::read_file(path);
+    }
     read(std::fs::read(path).map_err(cannot_open)?, &path.file_name().unwrap_or_default().to_string_lossy())
+}
+
+pub fn is_excel(file: &str) -> bool {
+    Path::new(file).extension().is_some_and(|e| ["xlsx", "xls", "xlsm", "xlsb", "ods"].iter().any(|t| e.eq_ignore_ascii_case(t)))
 }
 
 pub fn read(bytes: Vec<u8>, file: &str) -> Res<Vec<Sheet>> {
     let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Data".into());
-    let ext = Path::new(file).extension().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "xlsx" | "xls" | "xlsm" | "xlsb" | "ods" => read_excel(bytes),
-        _ if is_text(file) => read_csv(&bytes, &stem),
-        _ if bytes.starts_with(b"PK") || bytes.starts_with(&[0xD0, 0xCF]) => read_excel(bytes),
-        _ => Err(Fail::new("This file type is not supported yet. Use CSV, TSV, XLSX, XLS, or ODS.")),
+    if is_text(file) {
+        read_csv(&bytes, &stem)
+    } else if is_excel(file) || bytes.starts_with(b"PK") || bytes.starts_with(&[0xD0, 0xCF]) {
+        excel::read(bytes)
+    } else {
+        Err(Fail::new("This file type is not supported yet. Use CSV, TSV, XLSX, XLS, or ODS."))
     }
 }
 
@@ -533,7 +516,7 @@ impl Tally {
 }
 
 pub fn tally(s: &Sheet) -> Vec<Tally> {
-    (0..s.head.len()).map(|i| Tally::of(s.rows.iter().map(|r| &r[i]))).collect()
+    (0..s.head.len()).map(|i| s.column(i)).collect()
 }
 
 pub fn plan(s: &Sheet) -> Vec<ColPlan> {
@@ -541,10 +524,12 @@ pub fn plan(s: &Sheet) -> Vec<ColPlan> {
 }
 
 /// Isi yang tidak bisa dibaca dengan cara yang diminta: berapa banyak, dan satu contohnya.
+#[cfg(test)]
 pub type Misfit = Option<(usize, String)>;
 
 /// Cara membaca kolom yang sudah pernah diatur. Kalau penulisannya berubah tapi jenisnya tetap, misalnya dari 1.234,5
 /// menjadi 1,234.5, cara bacanya ikut disesuaikan.
+#[cfg(test)]
 pub fn settle(s: &Sheet, i: usize, want: Kind) -> (Kind, Misfit) {
     let vals = || s.rows.iter().map(|r| &r[i]);
     if want == Kind::NumberEach
@@ -716,9 +701,11 @@ fn store_one(c: &Connection, job: &Job) -> Res<String> {
         if mode == Mode::Replace {
             c.execute_batch(&format!("DROP TABLE {}", quote(&name)))?;
         }
-        let forms: Vec<Form> = cols.iter().map(|i| form(s, picks, *i, start(picks[*i].kind))).collect();
+        let mut forms: Vec<Form> = cols.iter().map(|i| start(picks[*i].kind)).collect();
+        let from: Vec<_> = cols.iter().copied().map(Some).collect();
+        fit_columns(s, picks, &from, &mut forms)?;
         create(c, &name, &names.into_iter().zip(forms.iter().copied()).collect::<Vec<_>>())?;
-        fill(c, &name, &forms, s.rows.iter().map(|r| cols.iter().map(|i| cell(r, picks, *i)).collect()))?;
+        s.batches(|rows| fill(c, &name, &forms, rows.iter().map(|r| cols.iter().map(|i| cell(r, picks, *i)).collect())))?;
         return Ok(name);
     }
     let mut st = c.prepare("SELECT column_name, data_type FROM information_schema.columns WHERE lower(table_name) = lower(?) ORDER BY ordinal_position")?;
@@ -732,12 +719,17 @@ fn store_one(c: &Connection, job: &Job) -> Res<String> {
     for (h, ty) in &have {
         let old = Form::parse(ty);
         let i = names.iter().position(|n| n.eq_ignore_ascii_case(h)).map(|k| cols[k]);
-        let new = i.map_or(old, |i| form(s, picks, i, old));
-        widen(c, &name, h, old, new)?;
-        forms.push(new);
+        forms.push(old);
         from.push(i);
     }
-    fill(c, &name, &forms, s.rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, picks, i))).collect()))?;
+    fit_columns(s, picks, &from, &mut forms)?;
+    for ((h, ty), new) in have.iter().zip(&forms) {
+        widen(c, &name, h, Form::parse(ty), *new)?;
+    }
+    s.batches(|rows| {
+        let data = rows.iter().map(|r| from.iter().map(|i| i.map_or(Cell::Empty, |i| cell(r, picks, i))).collect());
+        fill(c, &name, &forms, data)
+    })?;
     Ok(name)
 }
 
@@ -755,8 +747,17 @@ fn start(k: Kind) -> Form {
 }
 
 /// Mulai dari tipe yang ada, lalu diperlebar kalau isinya butuh, misalnya bilangan bulat jadi pecahan.
-fn form(s: &Sheet, picks: &[ColPick], i: usize, start: Form) -> Form {
-    s.rows.iter().fold(start, |f, r| f.fit(std::iter::once(&cell(r, picks, i))))
+fn fit_columns(s: &Sheet, picks: &[ColPick], from: &[Option<usize>], forms: &mut [Form]) -> Res<()> {
+    s.batches(|rows| {
+        for (form, i) in forms.iter_mut().zip(from) {
+            if let Some(i) = i {
+                for row in rows {
+                    *form = form.fit(std::iter::once(&cell(row, picks, *i)));
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 fn widen(c: &Connection, table: &str, col: &str, old: Form, new: Form) -> Res<()> {
@@ -843,12 +844,6 @@ impl<'a> Pile<'a> {
         Pile { c, name, cols: vec![] }
     }
 
-    pub fn add(&mut self, s: Sheet, picks: &[ColPick]) -> Res<()> {
-        let at: Vec<usize> = (0..picks.len()).filter(|i| picks[*i].kind != Kind::Skip).collect();
-        let kinds: Vec<Kind> = at.iter().map(|i| picks[*i].kind).collect();
-        self.push(&names(picks).into_iter().flatten().collect::<Vec<_>>(), Ready::of(s.rows.into_iter().map(|r| at.iter().map(|i| cell(&r, picks, *i)).collect()), &kinds))
-    }
-
     pub fn push(&mut self, names: &[String], r: Ready) -> Res<()> {
         if names.is_empty() {
             return Err(Fail::new("Pick at least one column."));
@@ -923,6 +918,41 @@ mod tests {
 
     fn store(path: &Path, s: &Sheet, cols: &[ColPick], want: &str, mode: Mode) -> Res<String> {
         super::store(path, &[Job { sheet: s, cols, want: want.into(), mode }], |_| Ok(())).map(|mut n| n.remove(0))
+    }
+
+    #[test]
+    fn excel_batches_keep_late_columns_and_can_be_saved_again() {
+        let mut book = rust_xlsxwriter::Workbook::new();
+        let data = book.add_worksheet();
+        data.write_string(0, 0, "Report").unwrap();
+        data.write_string(2, 1, "Code").unwrap();
+        data.write_string(2, 4, "Amount").unwrap();
+        for i in 3..103 {
+            data.write_string(i, 1, " A ").unwrap();
+            data.write_number(i, 4, 1).unwrap();
+        }
+        data.write_number(105, 4, 0.25).unwrap();
+        data.write_boolean(105, 8, true).unwrap();
+        book.add_worksheet().write_string(0, 0, "Header only").unwrap();
+        let sheets = read(book.save_to_buffer().unwrap(), "report.xlsx").unwrap();
+        let s = &sheets[0];
+        assert!(s.spool.is_some());
+        assert_eq!(s.len(), 101);
+        assert_eq!(s.head, ["Code", "Amount", "Column 3"]);
+        assert_eq!(sheets[1].len(), 0);
+        let plan = plan(s);
+        assert_eq!(plan[0].samples, ["A", "A", "A"]);
+        assert_eq!(plan[2].blanks, 100);
+        assert_eq!(plan[2].kind, Kind::Bool);
+        let picks: Vec<_> = plan.into_iter().map(|p| ColPick { name: p.name, kind: p.kind }).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("excel.duckdb");
+        store(&db, s, &picks, "data", Mode::New).unwrap();
+        store(&db, s, &picks, "data", Mode::Append).unwrap();
+        let got: (i64, f64, i64) = duck::read(&db, |c| {
+            Ok(c.query_row(r#"SELECT count(*), sum(Amount), count("Column 3") FROM data"#, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?)
+        }).unwrap();
+        assert_eq!(got, (202, 200.5, 2));
     }
 
     #[test]

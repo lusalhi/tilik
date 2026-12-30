@@ -115,7 +115,7 @@ Open the same slides in two windows, and each one follows the other while you ty
 | Oracle Database | Version 11.2 or newer, tested with 11.2, 18c and 26ai. You don't need to install Oracle Client. Columns that hold object types are listed but not shown |
 | SQLite | Any database file on your computer |
 | DuckDB | Any database file up to DuckDB 2.0. Queries can only read the file itself, so views that load other files don't work |
-| CSV, TSV and text files | Any size. Files over 64 MB are read in pieces, so they don't have to fit in memory. Files over 300 MB can't be dragged into a browser tab, so use **Choose file** for those |
+| CSV, TSV and text files | Any size. Files over 16 MB are read in pieces, so they don't have to fit in memory. Files over 300 MB can't be dragged into a browser tab, so use **Choose file** for those |
 | Excel and OpenDocument | `.xlsx`, `.xls`, `.xlsm`, `.xlsb` and `.ods`, up to 300 MB per file. Save larger ones as CSV |
 | Folders of these files | Up to 2,000 files at a time, with or without subfolders |
 
