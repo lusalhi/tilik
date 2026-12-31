@@ -4,15 +4,44 @@ The notes of each release. `tools/package/notes.py` adds the download table and 
 
 Tilik also shows them after an update: each **name** on a line of its own with the list below it. The first item of each list is the summary, so it has to make sense on its own.
 
-## Next
+## 0.11.0
+
+**Bring your PowerPoint slides.** Open a PowerPoint file and go on editing it in Tilik, or copy objects in PowerPoint and paste them on a slide. Tables in peeks can now have your own colors, a total row and ranks.
+
+**This is a pre-release.** Automated tests install, update and remove the Windows package on Windows, and start and update the Linux package. Most new features were tried by hand on Linux only, and pasting objects copied in PowerPoint itself has not been tried yet. Nobody has tried Tilik by hand on a Mac yet, and Macs with an Intel processor were not tested. Please open an issue if something does not work.
+
+**Known problems on Windows:** items on a slide can fall behind the pointer when you drag them quickly, and scrolling pages with the mouse wheel can feel heavy.
+
+### Update from 0.10.0
+
+- **Windows and Linux:** Tilik gets this version by itself, also when your network blocks GitHub. Press **Restart to update** when it appears.
+- **macOS:** download the new app and put it in place of the old one.
+
+### New in 0.11.0
+
+**PowerPoint**
+- Open a PowerPoint file and go on editing it: make new slides and choose **Open from PowerPoint**. Every text, picture and simple shape stays a separate item. Groups stay groups, and a group inside another group becomes part of the outer one. The notes and the template come along. Charts, tables and SmartArt become pictures, or leave an empty spot when Tilik can't draw them. A few unusual shapes are left out. Tilik lists what it could not bring.
+- Copy objects in PowerPoint and paste them on a slide in Tilik's window on Windows or macOS. Each text, picture and simple shape becomes an item of its own, and one undo removes them all. In the browser you still paste text or one picture.
+- Templates from PowerPoint files with a smaller page, such as those from Google Slides, now have text in the right size. Dashed lines, arrowheads and many more shapes in a template show too.
 
 **Slides**
-- Open a PowerPoint file and go on editing it: make new slides and choose **Open from PowerPoint**. Every text, picture and shape stays a separate item. Groups stay groups, and a group inside another group becomes part of the outer one. The notes and the template come along. Charts, tables and SmartArt become pictures, or leave an empty spot when Tilik can't draw them. A few unusual shapes are left out. Tilik lists what it could not bring.
-- Copy objects in PowerPoint and paste them on a slide in Tilik's window on Windows or macOS. Each text, picture and simple shape becomes an item of its own, and one undo removes them all. In the browser you still paste text or one picture.
-- Edit together in Tilik's own window: the page behind an **Edit together** link now has an **Open in desktop** button for people who have Tilik installed. Tilik shows them the address and asks before it connects, and the owner still lets them in. Both computers need the same version of Tilik. The browser keeps working as before.
-- Templates from PowerPoint files with a smaller page, such as those from Google Slides, now have text in the right size. Dashed lines, arrowheads and many more shapes in a template show too.
 - Pictures, logos and backgrounds now show on slides in Tilik's window on Windows and Linux. They stayed blank there and only showed in the browser.
+- Edit together in Tilik's own window: the page behind an **Edit together** link now has an **Open in desktop** button for people who have Tilik installed. Tilik shows them the address and asks before it connects, and the owner still lets them in. Both computers need the same version of Tilik. The browser keeps working as before.
 - People who edit slides with you can export them too, if you turn on **Let them export** under **Edit together**. The PowerPoint or PDF file is saved on their own computer. It is off at first, because a PowerPoint file carries the numbers behind its charts and is easy to pass on.
+
+**Tables in peeks**
+- Choose the colors of the header and the total row, and of subtotals in a pivot table.
+- Add a total row. Tilik adds up the columns where that makes sense and leaves codes, years and averages empty. With SQL and raw tables it goes by the column's name, so it can be wrong. For each column, choose **Sum**, **Average** or **None** under **Display → Value format**.
+- Number the rows, or show their rank. Equal values get the same rank.
+- Dashboards, shared peeks, slides and exported files show the same colors, totals and ranks.
+- Spread a long table over several slides with **Split across slides**. Each slide repeats the header, and the last one shows the total.
+
+**Dashboards**
+- Opening a peek from a filtered dashboard now opens the saved peek, so **Save** changes the one on the dashboard. To keep the filters, choose **Open filtered copy**.
+
+**Excel and CSV files**
+- Uploading a large Excel or CSV file takes much less memory. In our test with an Excel file of a million rows, it went from 453 MB to 76 MB.
+- An export to Excel that fails, or has more rows than Excel allows, now stops right away.
 
 ## 0.10.0
 
