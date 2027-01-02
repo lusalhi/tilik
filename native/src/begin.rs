@@ -284,7 +284,7 @@ pub fn begin(sh: Shell, board: Option<i64>) -> View {
         let grid = move || view().flex_row().flex_wrap().gap_x(p(20.0)).gap_y(p(24.0)).max_w(p(cols * 216.0 - 20.0));
         let right = view().flex_1().min_w(p(0.0)).child(say("Your templates", 700, 16.0, 34.0).mb(p(10.0))).child(grid().child(mine).child(new))
             .child(say("From Tilik", 700, 16.0, 34.0).mt(p(28.0)).mb(p(10.0))).child(grid().children(THEMES.map(|id| card(worn, Dress::tilik(id)))));
-        view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(view().when(side, |v| v.flex_row()).gap(p(if side { 48.0 } else { 32.0 })).px(p(if side { 56.0 } else { 32.0 })).pt(p(40.0)).pb(p(60.0)).child(left)
+        view().flex_1().min_h(p(0.0)).child(vertical_scroll().flex_1().child(view().when(side, |v| v.flex_row()).gap(p(if side { 48.0 } else { 32.0 })).px(p(if side { 56.0 } else { 32.0 })).pt(p(40.0)).pb(p(60.0)).child(left)
             // Berkas PowerPoint membawa templatenya sendiri.
             .child(right.opacity(move || if from.get() == 2 { 0.4f32 } else { 1.0 }).pointer_events(move || if from.get() == 2 { PointerEvents::None } else { PointerEvents::Auto }))))
     }))

@@ -219,7 +219,7 @@ pub fn pivot_panel(d: Desk) -> View {
     });
     view().flex_1().min_h(p(0.0))
         .child(fields(d))
-        .child(scroll().flex_none().max_h(relative(0.62)).border_t(p(1.0)).border_t_color(LINE).child(zones))
+        .child(vertical_scroll().flex_none().max_h(relative(0.62)).border_t(p(1.0)).border_t_color(LINE).child(zones))
 }
 
 fn zone(d: Desk, (z, sign, title, hold): (Zone, &'static str, &'static str, &'static str), q: &Value, lay: &Lay, all: &Rc<Vec<Group>>, mark: Mark, ask: Rc<dyn Fn(Pick)>) -> View {
@@ -350,7 +350,7 @@ fn fields(d: Desk) -> View {
             }
         })
         .child(row().h(p(43.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(line(q, "Search columns", false)))
-        .child(scroll().flex_1().child(body))
+        .child(vertical_scroll().flex_1().child(body))
 }
 /// Satu kolom di daftar. c kosong: banyaknya baris.
 fn source(d: Desk, sign: &'static str, name: String, c: Option<Pick>, used: Memo<Vec<Value>>) -> View {

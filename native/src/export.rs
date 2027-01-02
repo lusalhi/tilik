@@ -130,7 +130,7 @@ fn body(s: Show, k: Pick, noted: bool) -> View {
             .when(odd > 0, |v| v.child(note("info", if odd == 1 { "One chart has no match in PowerPoint, so it is sent as shapes.".to_string() } else { format!("{odd} charts have no match in PowerPoint, so they are sent as shapes.") }, false)))
     });
     let right = view().flex_1().min_w(p(0.0)).rounded(p(12.0)).bg(WELL).p(p(16.0)).gap(p(14.0))
-        .child(scroll().max_h(p(410.0)).child(view().flex_row().flex_wrap().gap(p(12.0)).justify_center().child(small)).child(more)).child(promises);
+        .child(vertical_scroll().max_h(p(410.0)).child(view().flex_row().flex_wrap().gap(p(12.0)).justify_center().child(small)).child(more)).child(promises);
     view().flex_row().gap(p(22.0)).min_h(p(430.0)).child(left).child(right)
 }
 fn card(now: Signal<bool>, me: bool, name: &'static str, note: &'static str) -> View {

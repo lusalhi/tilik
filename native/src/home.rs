@@ -99,7 +99,7 @@ pub fn home(sh: Shell) -> View {
         move || sh.open(&x)
     };
     let starts = [("search", "", "Take a peek", "Pick a table, filter, summarize. No SQL needed.", "/peek"), ("sql", "", "Write SQL", "With variables you can change.", "/sql"), ("board", "board", "Build a dashboard", "Bring several charts together.", "/dashboard/new"), ("layers", "deck", "Make slides", "For PowerPoint or PDF, with your latest numbers.", "/slides/new"), ("upload", "", "Upload file", "Turn CSV or Excel into tables.", "/upload")];
-    view().flex_1().child(scroll().flex_1().child(dynamic(move || {
+    view().flex_1().child(vertical_scroll().flex_1().child(dynamic(move || {
         let w = (window().width.0 as f64 - 48.0).min(1032.0);
         // Kolomnya sebanyak yang muat, paling sempit 250.
         let cols = ((w + GAP) / (250.0 + GAP)).floor().max(1.0);

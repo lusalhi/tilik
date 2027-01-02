@@ -584,7 +584,7 @@ pub fn peeks(d: Desk) -> View {
     } else {
         view().flex_1().min_h(p(0.0))
             .child(row().h(p(43.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(line(q, "Search saved peeks", false)))
-            .child(scroll().flex_1().child(dynamic(move || {
+            .child(vertical_scroll().flex_1().child(dynamic(move || {
                 let (w, engine) = (look.get(), d.book.with(|b| b.as_ref().map_or(String::new(), |b| b.source.engine.clone())));
                 let hit = |name: &str| name.to_lowercase().contains(&w);
                 let used = d.used.get();
@@ -603,7 +603,7 @@ pub fn tree(d: Desk) -> View {
     let look = computed(move || q.with(|q| q.trim().to_lowercase()));
     view().flex_1().min_h(p(0.0))
         .child(row().h(p(43.0)).flex_none().px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(line(q, "Search tables or columns", false)))
-        .child(scroll().flex_1().child(dynamic(move || {
+        .child(vertical_scroll().flex_1().child(dynamic(move || {
             let Some(b) = d.book.get() else { return loading() };
             let (w, open_) = (look.get(), open.get());
             let hit = |s: &str| s.to_lowercase().contains(&w);

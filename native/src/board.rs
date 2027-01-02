@@ -590,7 +590,7 @@ fn show(sh: Shell, b: Board, id: Option<i64>, auto: bool, from: &Picked) -> View
     let (list, first) = (b.list, Slot::new(true));
     let about = computed(move || b.now.with(|b| b.description.clone().filter(|d| !d.is_empty())));
     let old = move || b.old.with(Option::is_some);
-    let scrolls = scroll().element_ref(&list).flex_1().on_scroll(move |e: &ScrollEvent| {
+    let scrolls = vertical_scroll().element_ref(&list).flex_1().on_scroll(move |e: &ScrollEvent| {
         sh.hint.set(None);
         let down = e.offset.y.0 as f64;
         moved.borrow_mut().down = down;

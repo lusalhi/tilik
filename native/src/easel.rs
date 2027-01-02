@@ -54,6 +54,80 @@ enum Hold {
     /// Menandai banyak elemen sekaligus dengan menarik kotak di tempat kosong.
     Net { x: f64, y: f64 },
 }
+struct Drag {
+    show: Show,
+    scale: Memo<f64>,
+    net: Signal<Option<Rect>>,
+    hold: RefCell<Option<Hold>>,
+    pending: Cell<Option<ResponderEvent>>,
+}
+
+impl Drag {
+    fn drag(self: &Rc<Self>, e: ResponderEvent) {
+        // Tetap dianggap bergeser meski penunjuk kembali ke asal sebelum bingkai berikutnya.
+        if let Some(Hold::Move { moved, .. }) = self.hold.borrow_mut().as_mut() {
+            let delta = e.gesture.delta;
+            if !*moved && delta.x.0.abs() < 3.0 && delta.y.0.abs() < 3.0 {
+                return;
+            }
+            *moved = true;
+        }
+        if !cfg!(windows) {
+            return self.apply(e);
+        }
+        // Delta dihitung sejak awal tarikan, jadi cukup pakai posisi terakhir.
+        if self.pending.replace(Some(e)).is_none() {
+            let drag = self.clone();
+            request_animation_frame(move |_| drag.flush());
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(e) = self.pending.take() {
+            self.apply(e);
+        }
+    }
+
+    fn finish(&self) -> Option<Hold> {
+        self.flush();
+        self.show.guides.set(Rc::default());
+        self.hold.borrow_mut().take()
+    }
+
+    fn apply(&self, e: ResponderEvent) {
+        let s = self.show;
+        let k = self.scale.get_untracked();
+        let mut by = (e.gesture.delta.x.0 as f64 / k, e.gesture.delta.y.0 as f64 / k);
+        let free = e.modifiers.alt || e.modifiers.ctrl;
+        match self.hold.borrow_mut().as_mut() {
+            Some(Hold::Move { tag, frame, from, others, .. }) => {
+                if e.modifiers.shift {
+                    // Shift: hanya mendatar atau tegak.
+                    if by.0.abs() > by.1.abs() { by.1 = 0.0 } else { by.0 = 0.0 }
+                }
+                let (to, guides) = slide_to(*frame, by, others, free);
+                let (dx, dy) = (to.0 - frame.0, to.1 - frame.1);
+                s.guides.set(Rc::new(guides));
+                let ids: Vec<String> = from.iter().map(|f| f.0.clone()).collect();
+                s.change(tag, &ids, |e| if let Some(f) = from.iter().find(|f| f.0 == e.id) {
+                    (e.x, e.y) = (f.1 + dx, f.2 + dy);
+                });
+            }
+            Some(Hold::Net { x, y }) => {
+                let (x2, y2) = (*x + by.0, *y + by.1);
+                self.net.set(Some((x.min(x2), y.min(y2), by.0.abs(), by.1.abs())));
+            }
+            Some(Hold::Size { tag, id, grip, was, others, keep }) => {
+                // Shift membalik: gambar jadi bebas, yang lain jadi terjaga perbandingannya.
+                let (r, guides) = stretch(*was, *grip, by, *keep != e.modifiers.shift, others, e.modifiers.alt || e.modifiers.ctrl);
+                s.guides.set(Rc::new(guides));
+                s.change(tag, std::slice::from_ref(id), |e| (e.x, e.y, e.w, e.h) = r);
+            }
+            None => {}
+        }
+    }
+}
+
 fn rect(e: &El) -> Rect {
     (e.x, e.y, e.w, e.h)
 }
@@ -68,10 +142,12 @@ fn caret_at(l: &Lines, text: &str, x: f64, y: f64) -> u32 {
 
 pub fn easel(s: Show) -> View {
     let net: Signal<Option<Rect>> = signal(None);
-    let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
     let over: Signal<Option<String>> = signal(None);
     let drop = signal(false);
     let k = computed(move || scale(s));
+    let hold = Rc::new(Drag {
+        show: s, scale: k, net, hold: RefCell::default(), pending: Cell::default(),
+    });
     // Besar bidang yang digulir, dan letak slidenya di situ.
     let room = computed(move || {
         let ((w, h), k) = (s.area.get(), k.get());
@@ -123,7 +199,7 @@ pub fn easel(s: Show) -> View {
                 if !e.modifiers.shift {
                     s.pick(Vec::new());
                 }
-                *h1.borrow_mut() = Some(Hold::Net { x, y });
+                *h1.hold.borrow_mut() = Some(Hold::Net { x, y });
                 return;
             };
             let was = s.sel.get_untracked();
@@ -146,40 +222,11 @@ pub fn easel(s: Show) -> View {
             let Some(frame) = untracked(|| s.frame()) else { return };
             let from = ids.iter().filter_map(|id| s.find(id).map(|(_, e)| (id.clone(), e.x, e.y))).collect();
             // Klik kedua di tulisan yang sudah dipilih berarti ingin mengetik.
-            *h1.borrow_mut() = Some(Hold::Move { tag: stroke(), frame, from, others: others(s, &ids), moved: false, on, again: on && was.len() == 1 && !e.modifiers.shift });
+            *h1.hold.borrow_mut() = Some(Hold::Move { tag: stroke(), frame, from, others: others(s, &ids), moved: false, on, again: on && was.len() == 1 && !e.modifiers.shift });
         })
-        .on_responder_move(move |e: &ResponderEvent| {
-            let k = k.get_untracked();
-            let mut by = (e.gesture.delta.x.0 as f64 / k, e.gesture.delta.y.0 as f64 / k);
-            let free = e.modifiers.alt || e.modifiers.ctrl;
-            match h2.borrow_mut().as_mut() {
-                Some(Hold::Move { tag, frame, from, others, moved, .. }) => {
-                    if !*moved && (by.0 * k).abs() < 3.0 && (by.1 * k).abs() < 3.0 {
-                        return;
-                    }
-                    *moved = true;
-                    if e.modifiers.shift {
-                        // Shift: hanya mendatar atau tegak.
-                        if by.0.abs() > by.1.abs() { by.1 = 0.0 } else { by.0 = 0.0 }
-                    }
-                    let (to, guides) = slide_to(*frame, by, others, free);
-                    let (dx, dy) = (to.0 - frame.0, to.1 - frame.1);
-                    s.guides.set(Rc::new(guides));
-                    let ids: Vec<String> = from.iter().map(|f| f.0.clone()).collect();
-                    s.change(tag, &ids, |e| if let Some(f) = from.iter().find(|f| f.0 == e.id) {
-                        (e.x, e.y) = (f.1 + dx, f.2 + dy);
-                    });
-                }
-                Some(Hold::Net { x, y }) => {
-                    let (x2, y2) = (*x + by.0, *y + by.1);
-                    net.set(Some((x.min(x2), y.min(y2), by.0.abs(), by.1.abs())));
-                }
-                _ => {}
-            }
-        })
+        .on_responder_move(move |e: &ResponderEvent| h2.drag(*e))
         .on_responder_release(move |e: &ResponderEvent| {
-            s.guides.set(Rc::default());
-            let done = h3.borrow_mut().take();
+            let done = h3.finish();
             match done {
                 Some(Hold::Net { .. }) => {
                     let Some(r) = net.get_untracked() else { return };
@@ -215,9 +262,8 @@ pub fn easel(s: Show) -> View {
             }
         })
         .on_responder_terminate(move |_: &ResponderEvent| {
-            h4.borrow_mut().take();
+            h4.finish();
             net.set(None);
-            s.guides.set(Rc::default());
         })
         .on_context_menu(move |e: &ContextMenuEvent| {
             let (x, y) = to(e.position.x.0 as f64, e.position.y.0 as f64);
@@ -305,7 +351,7 @@ pub fn easel(s: Show) -> View {
                 picks::take(s, f, at);
             }));
         })
-        .child(scroll().flex_1().child(scroll().horizontal().child(view().w(move || p(room.get().0)).h(move || p(room.get().1)).overflow_hidden()
+        .child(vertical_scroll().flex_1().child(scroll().horizontal().child(view().w(move || p(room.get().0)).h(move || p(room.get().1)).overflow_hidden()
             .child(sheet).child(press).child(others).child(picked).child(grips).child(write))))
         .child(when(move || drop.get(), || view().absolute().inset(p(12.0)).items_center().justify_center().gap(p(10.0)).rounded(p(16.0)).border(p(2.0)).border_dashed().border_color(FOCUS).bg(fade(PAGE, 0.9, 0.9)).text_color(LINK).pointer_events(PointerEvents::None)
             .child(icon("image", 28.0)).child(say("Drop the picture here", 650, 17.0, 25.5))))
@@ -378,7 +424,7 @@ fn menu(s: Show) -> Vec<Row> {
 }
 
 /// Pegangan untuk mengubah ukuran elemen yang dipilih.
-fn grip(s: Show, g: Grip, hold: Rc<RefCell<Option<Hold>>>, k: Memo<f64>, spot: Memo<(f64, f64)>) -> View {
+fn grip(s: Show, g: Grip, hold: Rc<Drag>, k: Memo<f64>, spot: Memo<(f64, f64)>) -> View {
     let el = computed(move || s.one().and_then(|id| s.find_now(&id)));
     // Tinggi tulisan mengikuti isinya, dan garis hanya punya panjang.
     let on = move || el.with(|e| e.as_ref().is_some_and(|(_, e)| {
@@ -390,7 +436,7 @@ fn grip(s: Show, g: Grip, hold: Rc<RefCell<Option<Hold>>>, k: Memo<f64>, spot: M
         let (o, k) = (spot.get(), k.get());
         (o.0 + (e.x + e.w * (g.0 as f64 + 1.0) / 2.0) * k, o.1 + (e.y + e.h * (g.1 as f64 + 1.0) / 2.0) * k)
     })).unwrap_or_default();
-    let (h1, h2, h3) = (hold.clone(), hold.clone(), hold);
+    let (h1, h2, h3) = (hold.clone(), hold.clone(), hold.clone());
     // Bidang tangkapnya lebih besar daripada kotak kecilnya.
     view().absolute().w(p(19.0)).h(p(19.0)).left(move || p(at().0 - 9.5)).top(move || p(at().1 - 9.5)).items_center().justify_center()
         .opacity(move || if on() { 1.0f32 } else { 0.0 }).pointer_events(move || if on() { PointerEvents::Auto } else { PointerEvents::None })
@@ -403,21 +449,11 @@ fn grip(s: Show, g: Grip, hold: Rc<RefCell<Option<Hold>>>, k: Memo<f64>, spot: M
         .claim_touches(TouchClaim::on_start()).keep_touches(true)
         .on_responder_grant(move |_: &ResponderEvent| if let Some((_, e)) = el.get_untracked() {
             s.sh.shut();
-            *h1.borrow_mut() = Some(Hold::Size { tag: stroke(), others: others(s, std::slice::from_ref(&e.id)), grip: g, was: rect(&e), keep: matches!(e.t, T::Pic | T::Art), id: e.id });
+            *h1.hold.borrow_mut() = Some(Hold::Size { tag: stroke(), others: others(s, std::slice::from_ref(&e.id)), grip: g, was: rect(&e), keep: matches!(e.t, T::Pic | T::Art), id: e.id });
         })
-        .on_responder_move(move |e: &ResponderEvent| if let Some(Hold::Size { tag, id, grip, was, others, keep }) = &*h2.borrow() {
-            let k = k.get_untracked();
-            let by = (e.gesture.delta.x.0 as f64 / k, e.gesture.delta.y.0 as f64 / k);
-            // Shift membalik: gambar jadi bebas, yang lain jadi terjaga perbandingannya.
-            let (r, guides) = stretch(*was, *grip, by, *keep != e.modifiers.shift, others, e.modifiers.alt || e.modifiers.ctrl);
-            s.guides.set(Rc::new(guides));
-            s.change(tag, std::slice::from_ref(id), |e| (e.x, e.y, e.w, e.h) = r);
-        })
-        .on_responder_release(move |_: &ResponderEvent| {
-            h3.borrow_mut().take();
-            s.guides.set(Rc::default());
-        })
-        .on_responder_terminate(move |_: &ResponderEvent| s.guides.set(Rc::default()))
+        .on_responder_move(move |e: &ResponderEvent| h2.drag(*e))
+        .on_responder_release(move |_: &ResponderEvent| { h3.finish(); })
+        .on_responder_terminate(move |_: &ResponderEvent| { hold.finish(); })
         .child(view().w(p(14.0)).h(p(14.0)).rounded(p(4.5)).bg(HALO).items_center().justify_center().child(view().w(p(11.0)).h(p(11.0)).rounded(p(3.0)).border(p(2.0)).border_color(PICK).bg(HALO)))
 }
 

@@ -78,7 +78,7 @@ pub fn tile(b: Bench, c: Cell, size: Memo<(f64, f64)>, edit: bool) -> AnyElement
         ("text", true) => frame().child(row().h(p(37.0)).pt(p(9.0)).pl(p(15.0)).pr(p(9.0)).flex_none().child(grab(b, k, false, row().flex_1().h(p(28.0)).child(say("Note", 450, 14.0, 21.0).text_color(INK2)))).child(tools(b, k)))
             .child(view().flex_1().mt(p(6.0)).mx(p(12.0)).mb(p(12.0)).px(p(11.0)).py(p(7.0)).rounded(p(8.0)).border(p(1.0)).border_color(EDGE).bg(CARD).soft().hover(|s| s.border_color(INK3)).focus_within(|s| s.border_color(FOCUS))
                 .child(input().multiline(true).flex_1().font_family(SANS).font_weight(FontWeight(450)).text_size(p(14.0)).line_height(p(21.0)).text_color(INK).placeholder("Write a note. You can use **bold**, *italic*, - lists, and [links](https://...).").placeholder_color(move || if dark() { INK3.dark } else { INK3.light }).default_value(untracked(words)).on_change(move |s: &str| write(s.to_string())))).into_element(),
-        ("text", _) => frame().child(scroll().flex_1().child(dynamic(move || view().px(p(16.0)).py(p(14.0)).gap(p(7.0)).children(note(&words()))))).into_element(),
+        ("text", _) => frame().child(vertical_scroll().flex_1().child(dynamic(move || view().px(p(16.0)).py(p(14.0)).gap(p(7.0)).children(note(&words()))))).into_element(),
         _ => card(b, c, size, edit),
     }
 }
@@ -556,7 +556,7 @@ pub fn plotted(c: &Rc<Chart>, w: f64, h: f64, on: Hover) -> View {
                 return spot.child(roam(sheet, i, w, tall, on));
             }
             let area = on.area(part.find.clone(), w, tall, move |dark| sheet.at(on.act.get(), zoom.get()).get(i).map_or(Painter::new(), |p| p.sketch.painter(dark)));
-            if tall > part.h + 0.5 { spot.child(scroll().size_full().on_scroll(move |e: &ScrollEvent| {
+            if tall > part.h + 0.5 { spot.child(vertical_scroll().size_full().on_scroll(move |e: &ScrollEvent| {
                 on.seen.at.set((0.0, e.offset.y.0 as f64));
                 on.leave();
             }).child(area)) } else { spot.child(area) }

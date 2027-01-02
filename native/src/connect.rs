@@ -301,7 +301,7 @@ fn schemas(only: Signal<Only>, parts: Signal<Option<Rc<Vec<Part>>>>, q: Signal<S
         let text = move |t: &'static str, go: fn(Signal<Only>)| row().cursor_pointer().focusable(true).accessible(true).role(AccessibilityRole::Button).label(t).on_press(move || go(only)).child(say(t, 600, 13.0, 19.5).text_color(LINK));
         view().rounded(p(8.0)).border(p(1.0)).border_color(EDGE).overflow_hidden()
             .when(every > 8, |v| v.child(row().px(p(11.0)).gap(p(8.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 15.0)).child(line(q, "Search schemas", false))))
-            .child(scroll().max_h(p(190.0)).child(view().p(p(4.0)).child(dynamic(move || {
+            .child(vertical_scroll().max_h(p(190.0)).child(view().p(p(4.0)).child(dynamic(move || {
                 let find = q.with(|q| q.trim().to_lowercase());
                 let shown: Vec<View> = rows.iter().filter(|x| x.name.to_lowercase().contains(&find)).map(|x| {
                     let (all, mine, name) = (rows.clone(), x.name.clone(), x.name.clone());

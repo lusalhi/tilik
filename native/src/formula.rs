@@ -260,7 +260,7 @@ impl Formula {
             }))
             .child(when(move || help.get(), move || {
                 let insert = Rc::new(insert.clone());
-                view().rounded(p(8.0)).border(p(1.0)).border_color(LINE2).overflow_hidden().child(scroll().max_h(p(190.0)).child(view().p(p(4.0)).children(funs.iter().map(|f| {
+                view().rounded(p(8.0)).border(p(1.0)).border_color(LINE2).overflow_hidden().child(vertical_scroll().max_h(p(190.0)).child(view().p(p(4.0)).children(funs.iter().map(|f| {
                     let (insert, new) = (insert.clone(), if f.3.is_empty() { f.1 } else { f.3 });
                     view().flex_row().items_start().gap(p(10.0)).px(p(8.0)).py(p(5.0)).rounded(p(6.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).accessible(true).role(AccessibilityRole::Button).label(f.1).on_press(move || insert(new))
                         .child(view().basis(p(0.0)).flex_grow(1.15).child(say(f.1, 500, 12.0, 18.0).font_family(MONO))).child(view().basis(p(0.0)).flex_grow(1.0).child(say(f.2, 450, 12.5, 18.0).text_color(INK2)))
@@ -287,7 +287,7 @@ fn choices(s: Rc<(usize, Vec<Tip>)>, cur: Signal<usize>, take: impl Fn(usize) + 
     on_key_with("enter", always(), move |_| a(cur.get_untracked()));
     on_key_with("tab", always(), move |_| b(cur.get_untracked()));
     on_key_with("escape", always(), move |_| sug.set(None));
-    view().rounded(p(8.0)).border(p(1.0)).border_color(LINE).bg(RAISE).overflow_hidden().child(scroll().element_ref(&list).max_h(p(190.0)).child(view().p(p(4.0)).children(s.1.iter().enumerate().map(|(i, t)| {
+    view().rounded(p(8.0)).border(p(1.0)).border_color(LINE).bg(RAISE).overflow_hidden().child(vertical_scroll().element_ref(&list).max_h(p(190.0)).child(view().p(p(4.0)).children(s.1.iter().enumerate().map(|(i, t)| {
         let take = take.clone();
         row().h(p(30.0)).px(p(8.0)).gap(p(8.0)).rounded(p(6.0)).flex_none().cursor_pointer().bg(move || if cur.get() == i { WASH } else { fade(RAISE, 0.0, 0.0) }).soft().hover(|s| s.bg(WASH)).accessible(true).role(AccessibilityRole::Menuitem).label(t.name.clone()).on_press(move || take(i))
             .child(icon(t.icon, 14.0).text_color(INK3)).child(say(t.name.clone(), 550, 13.0, 19.5).truncate().flex_1()).when(!t.hint.is_empty(), |v| v.child(say(t.hint.clone(), 500, 12.0, 18.0).text_color(INK3).truncate().max_w(p(170.0))))

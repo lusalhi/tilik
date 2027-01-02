@@ -1142,14 +1142,14 @@ fn desk(d: Desk) -> View {
     } else {
         view().flex_1().min_h(p(0.0))
             .child(view().px(p(12.0)).py(p(11.0)).flex_none().border_b(p(1.0)).border_b_color(LINE2).child(sides(d.cross, vec![(false, "Steps".to_string()), (true, "Pivot table".into())])))
-            .child(dynamic(move || if d.cross.get() { pivot_panel(d).into_element() } else { scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))).into_element() }))
+            .child(dynamic(move || if d.cross.get() { pivot_panel(d).into_element() } else { vertical_scroll().flex_1().child(recipe(d, d.card.with_untracked(|c| c.as_ref().and_then(|c| c.id)))).into_element() }))
     }));
     let right = move || frame().fade(160.0).w(p(312.0)).flex_none()
         .child(row().justify_between().pl(p(16.0)).pr(p(10.0)).pt(p(12.0)).pb(p(4.0)).flex_none().child(head2("Display")).child(tool("Close", 34.0, icon("x", 16.0)).on_press(move || {
             glide();
             d.panel.set(false);
         })))
-        .child(scroll().flex_1().child(display(d)));
+        .child(vertical_scroll().flex_1().child(display(d)));
     // Di jendela yang sempit panelnya menutupi hasilnya, bukan mendesaknya.
     let narrow = move || (window().width.0 as f64) < if side.get() { 1180.0 } else { 861.0 };
     let open = move || d.panel.get() && d.res.with(|r| r.is_some());
@@ -1272,7 +1272,7 @@ fn result(d: Desk) -> View {
     view().flex_1().min_h(p(0.0)).on_layout(move |b: &Bounds<Points>| size.set((b.size.width.0 as f64, b.size.height.0 as f64)))
         .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().soft().opacity(move || if dim.get() { 0.45f32 } else { 1.0 }).child(dynamic(move || {
             if let Some(e) = d.fail.get() {
-                return scroll().flex_1().child(view().px(p(16.0)).py(p(6.0)).child(problem(&e, Some(Box::new(move || d.run()))))).into_element();
+                return vertical_scroll().flex_1().child(view().px(p(16.0)).py(p(6.0)).child(problem(&e, Some(Box::new(move || d.run()))))).into_element();
             }
             let ((w, h), Some(c)) = (size.get(), d.shown.get()) else {
                 return if d.hand.get() && !d.busy.get() { empty("play", "Not run yet", "Write SQL above, then press Run or Ctrl+Enter.") } else { loading() }.into_element();

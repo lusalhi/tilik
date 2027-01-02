@@ -63,7 +63,7 @@ fn landing(sh: Shell, inside: View) -> View {
                 crate::upload::open(sh, Some(f), None);
             }
         })
-        .child(scroll().flex_1().child(inside))
+        .child(vertical_scroll().flex_1().child(inside))
         .child(when(move || over.get(), || view().absolute().left(p(12.0)).right(p(12.0)).top(p(12.0)).bottom(p(12.0)).items_center().justify_center().gap(p(10.0)).rounded(p(16.0)).border(p(2.0)).border_dashed().border_color(FOCUS).bg(fade(PAGE, 0.9, 0.9)).text_color(LINK).pointer_events(PointerEvents::None)
             .child(icon("upload", 28.0)).child(say("Drop the file here", 650, 17.0, 25.5))))
 }
@@ -320,7 +320,7 @@ pub fn table(sh: Shell, id: i64) -> View {
     spawn(sh.read_copies());
     spawn(sh.read_origins());
     sh.on_renewed(move |r| r.tables.contains(&id) || sh.copy_in(id).is_some_and(|c| r.cards.contains(&c.card)), move |_| read());
-    view().flex_1().child(scroll().flex_1().child(sheet().child(dynamic(move || match got.get() {
+    view().flex_1().child(vertical_scroll().flex_1().child(sheet().child(dynamic(move || match got.get() {
         None => loading(),
         Some(Err(e)) => problem(&e, Some(Box::new(read))),
         Some(Ok(d)) => detail(sh, &d, around),
