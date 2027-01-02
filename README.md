@@ -7,7 +7,7 @@
 
 <br>
 
-**Local data analytics, built in Rust.**
+**Your personal business intelligence tool, built in Rust.**
 
 **ti·lik** &nbsp;*Indonesian* &nbsp;a close, careful look
 
