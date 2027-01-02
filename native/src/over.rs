@@ -509,7 +509,7 @@ fn menu(sh: Shell, m: Menu) -> View {
                     at.set(rows.iter().position(|r| matches!(r, Row::Item(_))));
                     shown.set(Rc::new(rows));
                 }))))
-            .child(scroll().element_ref(&list).flex_1().child(view().p(p(5.0)).child(body))))
+            .child(vertical_scroll().element_ref(&list).flex_1().child(view().p(p(5.0)).child(body))))
 }
 
 fn sheet(sh: Shell, m: Panel) -> View {
@@ -538,7 +538,7 @@ fn sheet(sh: Shell, m: Panel) -> View {
                 }
                 tall.set(b.size.height.0 as f64);
             })
-            .child(scroll().max_h(move || p(size().1 - 18.0)).child(make())))
+            .child(vertical_scroll().max_h(move || p(size().1 - 18.0)).child(make())))
 }
 
 fn frame(sh: Shell, d: Dialog) -> View {
@@ -555,7 +555,7 @@ fn frame(sh: Shell, d: Dialog) -> View {
         .child(view().absolute().left(p(0.0)).top(p(0.0)).size_full().bg(rgba(0x09141275)).fade(140.0).on_press(shut))
         .child(view().enter(GROW).w(move || p((window().width.0 as f64 - 24.0).min(w))).max_h(move || p(window().height.0 as f64 - 40.0)).bg(RAISE).border(p(1.0)).border_color(LINE).rounded(p(16.0)).shadow(float()).overflow_hidden().accessible(true).role(AccessibilityRole::Dialog).label(d.title.clone())
             .child(view().flex_row().items_start().gap(p(12.0)).flex_none().pl(p(22.0)).pr(p(14.0)).pt(p(17.0)).pb(p(10.0)).child(say(d.title, 700, 18.0, 27.0).pt(p(3.0)).flex_1()).child(tool("Close", 34.0, icon("x", 16.0)).on_press(shut)))
-            .child(scroll().max_h(move || p(window().height.0 as f64 - 170.0)).child(view().px(p(22.0)).pt(p(4.0)).pb(p(20.0)).child(body)))
+            .child(vertical_scroll().max_h(move || p(window().height.0 as f64 - 170.0)).child(view().px(p(22.0)).pt(p(4.0)).pb(p(20.0)).child(body)))
             .when(!foot.is_empty(), |v| v.child(row().h(p(61.0)).flex_none().px(p(22.0)).gap(p(8.0)).justify_end().border_t(p(1.0)).border_t_color(LINE2).children(foot))))
 }
 

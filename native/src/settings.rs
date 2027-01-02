@@ -137,7 +137,7 @@ pub fn settings(sh: Shell) -> View {
     } else {
         view().flex_row().items_start().gap(p(28.0)).child(view().w(p(184.0)).flex_none().gap(p(2.0)).children(Section::ALL.map(link))).child(view().flex_1().min_w(p(0.0)).child(body()))
     }));
-    view().flex_1().child(scroll().flex_1().child(view().w(move || p((window().width.0 as f64 - 48.0).min(884.0))).self_center().pt(p(28.0)).pb(p(80.0)).child(title("Settings", "", Vec::new())).child(inside)))
+    view().flex_1().child(vertical_scroll().flex_1().child(view().w(move || p((window().width.0 as f64 - 48.0).min(884.0))).self_center().pt(p(28.0)).pb(p(80.0)).child(title("Settings", "", Vec::new())).child(inside)))
 }
 
 /// Nilai sebuah pengaturan, dan cara menggantinya.

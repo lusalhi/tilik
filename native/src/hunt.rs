@@ -123,7 +123,7 @@ pub fn hunt(all: Vec<Section>, hold: &'static str, none: &'static str, tall: f64
             at.set(first(&rows));
             shown.set(Rc::new(rows));
         })))
-        .child(scroll().element_ref(&list).h(move || p(h())).child(view().p(p(5.0)).child(body)))
+        .child(vertical_scroll().element_ref(&list).h(move || p(h())).child(view().p(p(5.0)).child(body)))
         .when_some(foot, |v, f| v.child(view().border_t(p(1.0)).border_t_color(LINE2).p(p(5.0)).child(f)))
 }
 

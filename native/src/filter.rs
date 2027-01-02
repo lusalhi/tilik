@@ -258,7 +258,7 @@ fn values(item: Pick, picked: Signal<Rc<Vec<Value>>>) -> View {
     });
     view().rounded(p(8.0)).border(p(1.0)).border_color(LINE).overflow_hidden()
         .child(row().h(p(43.0)).px(p(14.0)).gap(p(9.0)).border_b(p(1.0)).border_b_color(LINE2).text_color(INK3).child(icon("search", 16.0)).child(bound(q, if field.is_some() { "Search or type a value" } else { "Type a value, then Enter" }, true).on_submit(move |t: &str| enter(t))).child(when(move || got.with(|g| g.busy), || spinner(14.0))))
-        .child(scroll().max_h(p(230.0)).child(view().min_h(p(43.0)).p(p(5.0)).child(body)))
+        .child(vertical_scroll().max_h(p(230.0)).child(view().min_h(p(43.0)).p(p(5.0)).child(body)))
         .when_some(named, |v, m| v.child(when(move || got.with(|g| !g.list.is_empty()), move || say(format!("Only values that match {m}."), 450, 12.5, 18.75).text_color(INK2).px(p(14.0)).py(p(8.0)).border_t(p(1.0)).border_t_color(LINE2))))
 }
 
@@ -366,7 +366,7 @@ fn quick(old: &Value, blanks: bool, save: &Save) -> View {
     } else {
         rows.pop();
     }
-    view().child(scroll().max_h(p(400.0)).child(view().p(p(5.0)).children(rows)))
+    view().child(vertical_scroll().max_h(p(400.0)).child(view().p(p(5.0)).children(rows)))
 }
 fn relative(sh: Shell, rel: Signal<Value>, many: Signal<String>, clock: bool) -> View {
     let get = move |k: &'static str| rel.with(|r| r[k].as_str().unwrap_or_default().to_string());

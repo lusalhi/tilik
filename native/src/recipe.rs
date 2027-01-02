@@ -261,7 +261,7 @@ fn column_set(d: Desk) -> View {
         let far = dynamic(move || extra.get().iter().map(|r| one(r, ref_label(r, &groups)).into_element()).collect::<Vec<_>>());
         view()
             .child(row().justify_between().px(p(14.0)).pt(p(11.0)).pb(p(6.0)).child(link("", "Select all", move || picked.set(every.clone()))).child(link("", "Clear", move || picked.set(Rc::default()))))
-            .child(scroll().max_h(p(340.0)).child(view().p(p(5.0)).children(rows).child(far)))
+            .child(vertical_scroll().max_h(p(340.0)).child(view().p(p(5.0)).children(rows).child(far)))
             .when(any, |v| v.child(view().p(p(5.0)).border_t(p(1.0)).border_t_color(LINE2).child(tap("plus", "Add columns from related tables", None, move || more.set(true)))))
             .child(row().px(p(14.0)).pt(p(10.0)).pb(p(12.0)).border_t(p(1.0)).border_t_color(LINE2).child(view().flex_1()).child(wait(button(Kind::Main, "", "Apply"), move || picked.with(|l| !l.is_empty())).on_press(move || away(&save))))
     })).when(full.is_empty(), |v| v.child(say("This table has no visible columns.", 450, 13.0, 19.5).text_color(INK2).p(p(14.0))))

@@ -50,7 +50,7 @@ pub fn kinds(s: Show, me: &ElementRef, adding: bool) {
                 })
         };
         let all: Vec<View> = (0..dress.kinds.len()).map(one).collect();
-        view().child(scroll().max_h(p(560.0)).child(view().px(p(16.0)).pt(p(14.0)).pb(p(if adding { 12.0 } else { 16.0 }))
+        view().child(vertical_scroll().max_h(p(560.0)).child(view().px(p(16.0)).pt(p(14.0)).pb(p(if adding { 12.0 } else { 16.0 }))
             .child(say(if adding { "New slide" } else { "Change the kind of slide" }, 700, 15.0, 22.0).mb(p(10.0)))
             .child(view().flex_row().flex_wrap().gap(p(12.0)).children(all))))
             .when(adding && !guest(), |v| v.child(row().flex_none().px(p(10.0)).py(p(8.0)).gap(p(6.0)).border_t(p(1.0)).border_t_color(LINE2)
@@ -517,7 +517,7 @@ fn album(s: Show, on: Rc<dyn Fn(Picture)>) -> View {
             return None;
         }
         let on = on.clone();
-        Some(view().child(say("Used before", 600, 12.5, 19.0).text_color(INK2).px(p(10.0)).pt(p(8.0)).pb(p(4.0))).child(scroll().max_h(p(300.0)).children(list.iter().map(|v| {
+        Some(view().child(say("Used before", 600, 12.5, 19.0).text_color(INK2).px(p(10.0)).pt(p(8.0)).pb(p(4.0))).child(vertical_scroll().max_h(p(300.0)).children(list.iter().map(|v| {
             let (x, on) = (Picture::read(v), on.clone());
             row().min_h(p(44.0)).px(p(10.0)).gap(p(10.0)).rounded(p(8.0)).cursor_pointer().soft().hover(|s| s.bg(WASH)).focusable(true).accessible(true).role(AccessibilityRole::Menuitem).label(x.name.clone())
                 .child(thumb(&x, 40.0, 32.0)).child(say(x.name.clone(), 550, 13.5, 20.0).flex_1().truncate()).on_press({
@@ -700,7 +700,7 @@ pub fn templates(s: Show, me: &ElementRef) {
                     s.edit("", |d| (d.template, d.look) = (worn.clone(), look));
                 })
         }).collect::<Vec<_>>();
-        view().child(scroll().max_h(p(500.0)).child(view().px(p(16.0)).py(p(14.0)).child(view().flex_row().flex_wrap().gap_x(p(12.0)).gap_y(p(14.0)).children(all))))
+        view().child(vertical_scroll().max_h(p(500.0)).child(view().px(p(16.0)).py(p(14.0)).child(view().flex_row().flex_wrap().gap_x(p(12.0)).gap_y(p(14.0)).children(all))))
             .child(row().px(p(16.0)).py(p(10.0)).border_t(p(1.0)).border_t_color(LINE2).child(link("plus", "New template", move || {
                 sh.shut();
                 sh.go(Page::Template(None));
@@ -809,7 +809,7 @@ pub fn repeat(s: Show) {
             let Some(c) = field.get() else {
                 return view().gap(p(8.0)).child(about("Choose what splits the data.")).child(by_column());
             };
-            view().gap(p(8.0)).child(row().gap(p(9.0)).child(say(c.label.clone(), 650, 14.0, 21.0).flex_1()).child(link("", "Change", move || field.set(None)))).child(scroll().max_h(p(390.0)).child(view().children(ticks())))
+            view().gap(p(8.0)).child(row().gap(p(9.0)).child(say(c.label.clone(), 650, 14.0, 21.0).flex_1()).child(link("", "Change", move || field.set(None)))).child(vertical_scroll().max_h(p(390.0)).child(view().children(ticks())))
         }));
         let small = dynamic(move || {
             let (id, all) = (param.get().map(|x| x["id"].as_str().unwrap_or_default().to_string()), ticked.get());
@@ -841,7 +841,7 @@ pub fn repeat(s: Show) {
             sh.toast(format!("{} added.", crate::format::count(all.len() as i64, "slide")), false, None);
         };
         let body = view().flex_row().gap(p(22.0)).min_h(p(420.0)).child(left)
-            .child(view().flex_1().rounded(p(12.0)).bg(WELL).p(p(16.0)).child(scroll().max_h(p(440.0)).child(view().flex_row().flex_wrap().gap(p(12.0)).justify_center().child(small))).child(when(move || field.with(Option::is_none), || about("Each slide is filtered to its own value."))));
+            .child(view().flex_1().rounded(p(12.0)).bg(WELL).p(p(16.0)).child(vertical_scroll().max_h(p(440.0)).child(view().flex_row().flex_wrap().gap(p(12.0)).justify_center().child(small))).child(when(move || field.with(Option::is_none), || about("Each slide is filtered to its own value."))));
         (body, vec![button(Kind::Bare, "", "Cancel").on_press(move || sh.dialog.set(None)), wait(button(Kind::Main, "", "Add slides"), move || !ticked.with(Vec::is_empty)).on_press(add)])
     });
 }

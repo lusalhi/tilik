@@ -10,6 +10,12 @@ use nsh_core::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Tiga baris per takik (bawaan Windows) menggeser sekitar 100 piksel.
+pub fn vertical_scroll() -> Scroll {
+    let area = scroll();
+    if cfg!(windows) { area.wheel_line_height(p(100.0 / 3.0)) } else { area }
+}
+
 /// Papan ketik Apple memakai tombol Command.
 pub fn apple() -> bool {
     #[cfg(target_arch = "wasm32")]

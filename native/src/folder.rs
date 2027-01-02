@@ -418,7 +418,7 @@ pub fn folder(sh: Shell, id: Option<i64>) -> View {
     });
     let lost = move || id.is_some() && sh.library.with(|l| l.as_ref().is_some_and(|l| path(l, id).last().is_none_or(|f| f.trashed_at.is_some())));
     view().flex_1().child(dynamic(move || lost().then(|| empty("folder", "This folder doesn't exist", "").child(button(Kind::Soft, "", "Open Library").mt(p(9.0)).on_press(move || sh.go(Page::Folder(None)))))))
-        .child(scroll().flex_1().child(sheet().child(head).child(find).child(body)))
+        .child(vertical_scroll().flex_1().child(sheet().child(head).child(find).child(body)))
 }
 
 pub fn trash(sh: Shell) -> View {
@@ -438,7 +438,7 @@ pub fn trash(sh: Shell) -> View {
             });
         });
     };
-    view().flex_1().child(scroll().flex_1().child(sheet().child(dynamic(move || {
+    view().flex_1().child(vertical_scroll().flex_1().child(sheet().child(dynamic(move || {
         let Some(lib) = sh.library.get() else { return loading() };
         let mut all: Vec<Item> = lib.iter().filter(|x| x.trashed_at.is_some()).cloned().collect();
         all.sort_by(|a, b| b.trashed_at.cmp(&a.trashed_at));

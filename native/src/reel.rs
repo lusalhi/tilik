@@ -424,7 +424,7 @@ fn rail(s: Show, small: f64) -> View {
     };
     view().w(p(small + EDGES)).flex_none().border_r(p(1.0)).border_r_color(LINE).pt(p(8.0)).pb(p(12.0)).pl(p(10.0)).pr(p(8.0))
         .when(s.tpl, |v| v.child(say("Kinds of slide", 600, 12.5, 19.0).text_color(INK2).pl(p(22.0)).pt(p(6.0))))
-        .child(scroll().element_ref(&list).flex_1().on_scroll(move |e: &ScrollEvent| down.set(e.offset.y.0 as f64)).on_layout(move |b: &Bounds<Points>| tall.set(b.size.height.0 as f64))
+        .child(vertical_scroll().element_ref(&list).flex_1().on_scroll(move |e: &ScrollEvent| down.set(e.offset.y.0 as f64)).on_layout(move |b: &Bounds<Points>| tall.set(b.size.height.0 as f64))
             .child(view().pt(p(7.0)).child(each(ids, |id| id.clone(), move |id, n| one(id.get_untracked(), n)))))
         .child({
             let me = element_ref();

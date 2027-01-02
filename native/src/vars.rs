@@ -49,7 +49,7 @@ fn plain_text(v: &Value) -> String {
 /// Pengaturan tiap variabel {{nama}} yang muncul di SQL.
 pub fn panel(d: Desk) -> View {
     let names = computed(move || d.vars_of().iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
-    view().flex_1().min_h(p(0.0)).child(scroll().flex_1().child(dynamic(move || {
+    view().flex_1().min_h(p(0.0)).child(vertical_scroll().flex_1().child(dynamic(move || {
         let all = names.get();
         if all.is_empty() { help() } else { view().children(all.into_iter().map(|k| one(d, k))) }
     })))

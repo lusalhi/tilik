@@ -168,7 +168,7 @@ fn panel(sh: Shell, open: Signal<bool>) -> View {
                             go(f);
                         }
                     })))
-            .child(scroll().element_ref(&list).max_h(move || p(window().height.0 as f64 * 0.52)).child(view().p(p(5.0)).child(rows))))
+            .child(vertical_scroll().element_ref(&list).max_h(move || p(window().height.0 as f64 * 0.52)).child(view().p(p(5.0)).child(rows))))
 }
 
 #[cfg(test)]
